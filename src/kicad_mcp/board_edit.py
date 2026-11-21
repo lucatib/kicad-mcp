@@ -46,6 +46,11 @@ def _pt(pcbnew, x: float, y: float):
     return pcbnew.VECTOR2I(_nm(pcbnew, x), _nm(pcbnew, y))
 
 
+# Take items off a board with board.Delete(item), never board.Remove(item): Remove
+# hands the C++ object back to a Python proxy that SWIG cannot destroy ("memory
+# leak ... no destructor found"), and once that proxy is collected the pcbnew
+# module in this process returns raw SwigPyObject for every later call, breaking
+# all board tools until the server restarts. See pcb_file.pcbnew_poisoned().
 def _open(path: str | Path):
     """A board of its own to change: the cached one belongs to the read tools."""
     p = pcb_file.require_board_file(path)
@@ -358,7 +363,7 @@ def update_from_schematic(install, schematic: str | Path, board: str | Path | No
                         new.SetLayerAndFlip(pcbnew.B_Cu)
                     new.SetOrientationDegrees(fp.GetOrientationDegrees())
                     new.SetPosition(fp.GetPosition())
-                    pcb.Remove(fp)
+                    pcb.Delete(fp)
                     report["replaced"].append(ref)
                 fp = new
             elif (str(fp.GetReference()), str(fp.GetValue()), fp.GetPath().AsString()) != (ref, part["value"], part["path"]):
@@ -392,7 +397,7 @@ def update_from_schematic(install, schematic: str | Path, board: str | Path | No
         for fp in list(pcb.GetFootprints()):
             if fp.m_Uuid.AsString() not in kept and fp.GetPath().AsString():
                 report["removed"].append(str(fp.GetReference()))
-                pcb.Remove(fp)
+                pcb.Delete(fp)
         _park(pcbnew, pcb, fresh)
         _save(pcbnew, pcb, target)
         nets = sorted({str(pad.GetNetname()) for fp in pcb.GetFootprints() for pad in fp.Pads() if pad.GetNetname()})
@@ -519,7 +524,7 @@ def set_outline(board: str | Path, x: float, y: float, width: float, height: flo
         old = [d for d in pcb.GetDrawings()
                if isinstance(d, pcbnew.PCB_SHAPE) and d.GetLayer() == pcbnew.Edge_Cuts]
         for d in old:
-            pcb.Remove(d)
+            pcb.Delete(d)
         rect = pcbnew.PCB_SHAPE(pcb, pcbnew.SHAPE_T_RECTANGLE)
         rect.SetLayer(pcbnew.Edge_Cuts)
         rect.SetWidth(_nm(pcbnew, 0.1))
@@ -662,7 +667,7 @@ def unroute(board: str | Path, nets: list[str] | None = None) -> dict:
         gone = 0
         for track in list(pcb.GetTracks()):
             if nets is None or any(fnmatch.fnmatchcase(str(track.GetNetname()), n) for n in nets):
-                pcb.Remove(track)
+                pcb.Delete(track)
                 gone += 1
         _save(pcbnew, pcb, path)
     return {"board": str(path), "removed": gone}
@@ -938,7 +943,7 @@ def route(
             layer_cost, allow_vias, passes, edge_clearance, keep_existing)
         if not dry_run:
             for track in taken_up:
-                pcb.Remove(track)
+                pcb.Delete(track)
             for net, layer, x1, y1, x2, y2, width in tracks:
                 track = pcbnew.PCB_TRACK(pcb)
                 track.SetStart(_pt(pcbnew, x1, y1))

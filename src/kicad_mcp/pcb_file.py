@@ -24,6 +24,30 @@ _CACHE: OrderedDict[tuple, object] = OrderedDict()
 _CACHE_SIZE = 2
 
 
+POISONED_REMEDY = ("Restart the KiCad MCP server (Reconnect it in /mcp, or restart the client). "
+                   "To take items off a board in run_kicad_script use board.Delete(item), not board.Remove(item).")
+
+
+def pcbnew_poisoned(pcbnew) -> bool:
+    """True once pcbnew's SWIG layer in this process returns raw SwigPyObject.
+
+    That state follows board.Remove(item) when the removed item's last Python
+    reference is dropped: SWIG cannot destroy it ("memory leak ... no destructor
+    found") and every later proxy comes back untyped, LoadBoard included. It
+    cannot be undone in-process. The probe makes a scratch board with one track
+    and checks it comes back as a PCB_TRACK; it takes the track off with Delete.
+    """
+    try:
+        board = pcbnew.BOARD()
+        track = pcbnew.PCB_TRACK(board)
+        board.Add(track)
+        ok = type(next(iter(board.GetTracks()))).__name__ == "PCB_TRACK"
+        board.Delete(track)
+        return not ok
+    except Exception:  # noqa: BLE001 - a failing probe is the symptom itself
+        return True
+
+
 def _pcbnew():
     try:
         import pcbnew  # noqa: PLC0415 - heavy, optional
@@ -33,6 +57,13 @@ def _pcbnew():
             remedy="Run the server with KiCad's own Python (see the README), "
                    "or open the board in KiCad and omit `path`.",
         ) from exc
+    if pcbnew_poisoned(pcbnew):
+        _CACHE.clear()
+        raise ToolInputError(
+            "pcbnew in this server process is broken (it returns raw SwigPyObject), "
+            "usually after board.Remove() of an item that was then garbage-collected.",
+            remedy=POISONED_REMEDY,
+        )
     return pcbnew
 
 

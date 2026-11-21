@@ -12,6 +12,7 @@ oversight. Run the server only against KiCad instances and files you trust.
 from __future__ import annotations
 
 import contextlib
+import gc
 import io
 import threading
 import traceback
@@ -156,4 +157,25 @@ def run_script(code: str, timeout: int = 30) -> dict:
             result["result"] = repr(env["result"])[:8000]
         except Exception as exc:  # noqa: BLE001 - repr can fail on odd objects
             result["result"] = f"<unreprable: {exc}>"
+    warning = _pcbnew_health(env)
+    if warning:
+        result["pcbnew_broken"] = warning
     return result
+
+
+def _pcbnew_health(env: dict[str, Any]) -> dict | None:
+    """Drop the script's names now, so any item it took off a board with Remove()
+    is collected here rather than poisoning a later, unrelated tool call, then
+    probe pcbnew. Once broken it stays broken for this process."""
+    from . import pcb_file
+
+    pcbnew = env.get("pcbnew")
+    env.clear()
+    gc.collect()
+    if pcbnew is None or not pcb_file.pcbnew_poisoned(pcbnew):
+        return None
+    pcb_file._CACHE.clear()
+    return {"message": "This script left pcbnew in this server process broken: board tools will "
+                       "fail with SwigPyObject errors until the server restarts. Cause: "
+                       "board.Remove(item) on an item that was then garbage-collected.",
+            "remedy": pcb_file.POISONED_REMEDY}
