@@ -88,7 +88,8 @@ def _board_commit(board, error: Exception | None):
             raise NotConnectedError(
                 f"No board to commit to: {error or 'the PCB editor is not open'}"
             )
-        commit = board.begin_commit()
+        from .pcb_live import begin_commit
+        commit = begin_commit(board)
         try:
             yield commit
         except BaseException:

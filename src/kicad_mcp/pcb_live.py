@@ -283,8 +283,41 @@ def zones(board) -> list[dict]:
 # in KiCad: each call is one undo step there.
 
 
+def _varint(n: int) -> bytes:
+    out = b""
+    while True:
+        byte, n = n & 0x7F, n >> 7
+        out += bytes([byte | (0x80 if n else 0)])
+        if not n:
+            return out
+
+
+def begin_commit(board):
+    """Open a commit on `board` that names its document.
+
+    KiCad 10 refuses a BeginCommit without a document when more than one
+    editor is open (the schematic beside the PCB, say): "BeginCommit without a
+    document specified is not allowed when multiple editors are open". kipy's
+    BeginCommit message predates that field and Board.begin_commit sends it
+    empty, so the header (field 1, an ItemHeader carrying the document) is
+    added here as raw bytes, which protobuf keeps and sends along.
+    """
+    if not (hasattr(board, "_doc") and hasattr(board, "_kicad")):
+        return board.begin_commit()  # not a kipy Board (a stand-in): use its own
+    from kipy.board import Commit
+    from kipy.proto.common.commands.editor_commands_pb2 import BeginCommit, BeginCommitResponse
+    from kipy.proto.common.types import base_types_pb2
+
+    header = base_types_pb2.ItemHeader()
+    header.document.CopyFrom(board._doc)
+    payload = header.SerializeToString()
+    command = BeginCommit()
+    command.ParseFromString(bytes([(1 << 3) | 2]) + _varint(len(payload)) + payload)
+    return Commit(board._kicad.send(command, BeginCommitResponse).id)
+
+
 def _commit(board, message: str, change) -> None:
-    commit = board.begin_commit()
+    commit = begin_commit(board)
     try:
         change()
     except BaseException:
