@@ -354,10 +354,29 @@ def _pad_points(fp) -> dict[str, tuple[int, int, str]]:
             for i, p in enumerate(fp.definition.pads)}
 
 
+def set_orientation(fp, degrees: float) -> None:
+    """Turn a kipy FootprintInstance to `degrees`, keeping all its items.
+
+    kipy's orientation setter rebuilds the footprint's items from the kinds it
+    knows how to rotate (fields, pads, texts, zones, shapes) and silently drops
+    the rest -- the 3D models among them -- so a turned footprint lost its 3D
+    model in KiCad. Models are stored relative to the footprint and need no
+    turning, so the items the setter drops are put back unchanged.
+    """
+    from kipy.board_types import BoardShape, BoardText, Field, Pad, Zone
+    from kipy.geometry import Angle
+
+    turned = (Field, Pad, BoardText, Zone, BoardShape)
+    others = [item for item in fp.definition.items if not isinstance(item, turned)]
+    fp.orientation = Angle.from_degrees(float(degrees))
+    if others:
+        fp.definition.items = list(fp.definition.items) + others
+
+
 def place(board, placements: list[dict], drag_tracks: bool = False) -> tuple[list[dict], int]:
     """Move, turn and flip footprints: see board_edit.place_footprints. Returns the
     rows and how many tracks were dragged."""
-    from kipy.geometry import Angle, Vector2
+    from kipy.geometry import Vector2
     from kipy.proto.board.board_types_pb2 import BoardLayer
 
     found = {_ref(fp): fp for fp in board.get_footprints()}
@@ -374,7 +393,7 @@ def place(board, placements: list[dict], drag_tracks: bool = False) -> tuple[lis
             if side is not None and (side == "back") != (fp.layer == BoardLayer.BL_B_Cu):
                 fp = board.flip_items([fp])[0]
             if "angle" in spec:
-                fp.orientation = Angle.from_degrees(float(spec["angle"]))
+                set_orientation(fp, spec["angle"])
             if "x" in spec:
                 fp.position = Vector2.from_xy_mm(float(spec["x"]), float(spec["y"]))
             fp = board.update_items([fp])[0]
