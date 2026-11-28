@@ -987,3 +987,136 @@ def _rule(netclass) -> autoroute.Rule:
         width=_mm(netclass.GetTrackWidth()), clearance=_mm(netclass.GetClearance()),
         via_diameter=_mm(netclass.GetViaDiameter()), via_drill=_mm(netclass.GetViaDrill()),
     )
+
+
+# --- extending the board -------------------------------------------------
+# Grow (or shrink) a board by moving the sides of its outline, leaving every
+# footprint, track and drawing where it is. Copper zones and rule areas whose
+# side runs along the board's side, within `zone_margin`, follow it, keeping
+# their inset; the others stay. The geometry here is shared with pcb_live,
+# which applies the same moves to the board open in KiCad.
+
+EDGE_TOL = 0.001  # mm: a point this close to a side lies on it
+
+
+def edge_moves(left: float, right: float, top: float, bottom: float) -> dict[str, float]:
+    moves = {"left": float(left), "right": float(right), "top": float(top), "bottom": float(bottom)}
+    if not any(moves.values()):
+        raise ToolInputError("Nothing to extend: every side moves by 0 mm.",
+                             remedy="Pass e.g. bottom=10 to add 10 mm at the bottom; negative values shrink.")
+    return moves
+
+
+def move_point(x: float, y: float, box: tuple[float, float, float, float],
+               moves: dict[str, float], tol: float = EDGE_TOL) -> tuple[float, float]:
+    """Where (x, y) goes when the sides of `box` (x0, y0, x1, y1, mm) move outwards by `moves`."""
+    x0, y0, x1, y1 = box
+    if abs(x - x0) <= tol:
+        x -= moves["left"]
+    elif abs(x - x1) <= tol:
+        x += moves["right"]
+    if abs(y - y0) <= tol:
+        y -= moves["top"]
+    elif abs(y - y1) <= tol:
+        y += moves["bottom"]
+    return x, y
+
+
+def zone_moves(zone_box, board_box, moves: dict[str, float], margin: float) -> dict[str, float]:
+    """The moves a zone takes: those of the board sides it runs along, within `margin` mm."""
+    zx0, zy0, zx1, zy1 = zone_box
+    bx0, by0, bx1, by1 = board_box
+    near = {"left": abs(zx0 - bx0), "right": abs(bx1 - zx1), "top": abs(zy0 - by0), "bottom": abs(by1 - zy1)}
+    return {side: (moves[side] if near[side] <= margin + EDGE_TOL else 0.0) for side in moves}
+
+
+def check_extension(box, moves) -> None:
+    x0, y0, x1, y1 = box
+    if (x1 - x0) + moves["left"] + moves["right"] <= 0 or (y1 - y0) + moves["top"] + moves["bottom"] <= 0:
+        raise ToolInputError("The board would vanish: a side moves past the opposite one.",
+                             remedy="Shrink by less than the board's width or height.")
+
+
+def extend_board(board: str | Path, left: float = 0.0, right: float = 0.0, top: float = 0.0,
+                 bottom: float = 0.0, zone_margin: float = 1.0, refill: bool = True) -> dict:
+    """Move the sides of the board outline in the file; see server.extend_board."""
+    moves = edge_moves(left, right, top, bottom)
+    with pcb_file._LOCK:
+        pcbnew, pcb, path = _open(board)
+        result = _extend(pcbnew, pcb, moves, zone_margin)
+        if refill and result["zones"]:
+            pcbnew.ZONE_FILLER(pcb).Fill(pcb.Zones())
+        _save(pcbnew, pcb, path)
+    return {"board": str(path), "live": False, **result}
+
+
+def _extend(pcbnew, pcb, moves, zone_margin) -> dict:
+    to_mm, nm = pcbnew.ToMM, lambda v: pcbnew.FromMM(float(v))
+    edges = [d for d in pcb.GetDrawings()
+             if isinstance(d, pcbnew.PCB_SHAPE) and d.GetLayer() == pcbnew.Edge_Cuts]
+    if not edges:
+        raise ToolInputError("The board has no outline on Edge.Cuts.",
+                             remedy="Draw one first, e.g. with set_board_outline.")
+    bb = pcb.GetBoardEdgesBoundingBox()
+    # The bounding box includes half the line width; the sides are the shape geometry.
+    half = max(d.GetWidth() for d in edges) / 2
+    box = (to_mm(bb.GetLeft() + half), to_mm(bb.GetTop() + half),
+           to_mm(bb.GetRight() - half), to_mm(bb.GetBottom() - half))
+    check_extension(box, moves)
+
+    def mv(p, b=box, m=moves):
+        x, y = move_point(to_mm(p.x), to_mm(p.y), b, m)
+        return pcbnew.VECTOR2I(nm(x), nm(y))
+
+    moved_edges = 0
+    for d in edges:
+        shape = d.GetShape()
+        if shape in (pcbnew.SHAPE_T_SEGMENT, pcbnew.SHAPE_T_RECTANGLE):
+            s, e = mv(d.GetStart()), mv(d.GetEnd())
+            if s != d.GetStart() or e != d.GetEnd():
+                d.SetStart(s)
+                d.SetEnd(e)
+                moved_edges += 1
+        elif shape == pcbnew.SHAPE_T_POLY:
+            poly = d.GetPolyShape()
+            changed = False
+            for i in range(poly.TotalVertices()):
+                v = poly.CVertex(i)
+                w = mv(v)
+                if w != v:
+                    poly.SetVertex(i, w)
+                    changed = True
+            moved_edges += changed
+        else:
+            # Arcs, circles, beziers: fine as cutouts inside, not on a side that moves.
+            r = d.GetBoundingBox()
+            sides = {"left": to_mm(r.GetLeft() + half) - box[0], "right": box[2] - to_mm(r.GetRight() - half),
+                     "top": to_mm(r.GetTop() + half) - box[1], "bottom": box[3] - to_mm(r.GetBottom() - half)}
+            if any(moves[k] and sides[k] <= EDGE_TOL for k in sides):
+                raise ToolInputError(
+                    f"An {d.GetShapeStr()} on Edge.Cuts touches a side that moves (rounded corner?).",
+                    remedy="extend_board moves straight sides only: redraw the outline with "
+                           "set_board_outline (it takes corner_radius) at the new size instead.")
+
+    zones = []
+    for z in pcb.Zones():
+        zb = z.GetBoundingBox()
+        zbox = (to_mm(zb.GetLeft()), to_mm(zb.GetTop()), to_mm(zb.GetRight()), to_mm(zb.GetBottom()))
+        zm = zone_moves(zbox, box, moves, zone_margin)
+        if not any(zm.values()):
+            continue
+        outline = z.Outline()
+        for i in range(outline.TotalVertices()):
+            outline.SetVertex(i, mv(outline.CVertex(i), zbox, zm))
+        zones.append({"name": z.GetZoneName(), "rule_area": bool(z.GetIsRuleArea()),
+                      "layers": [pcb.GetLayerName(l) for l in z.GetLayerSet().Seq()],
+                      "moves": {k: v for k, v in zm.items() if v}})
+
+    new = (box[0] - moves["left"], box[1] - moves["top"], box[2] + moves["right"], box[3] + moves["bottom"])
+    return {"outline_before": _box_dict(box), "outline_after": _box_dict(new),
+            "edge_shapes_moved": moved_edges, "zones": zones}
+
+
+def _box_dict(b) -> dict:
+    return {"x": round(b[0], 4), "y": round(b[1], 4),
+            "width": round(b[2] - b[0], 4), "height": round(b[3] - b[1], 4)}

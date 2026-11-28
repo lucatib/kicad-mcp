@@ -464,3 +464,107 @@ def _drag(board, moves) -> int:
     if changed:
         board.update_items(changed)
     return len(changed)
+
+
+def extend_board(board, moves: dict[str, float], zone_margin: float = 1.0, refill: bool = True) -> dict:
+    """board_edit.extend_board on the board open in KiCad, as one undo step."""
+    from kipy.board_types import BoardPolygon, BoardRectangle, BoardSegment
+    from kipy.geometry import Vector2
+
+    from . import board_edit
+    from .errors import ToolInputError
+
+    edge = _layer("Edge.Cuts")
+    edges = [s for s in board.get_shapes() if s.layer == edge]
+    straight = [s for s in edges if isinstance(s, (BoardSegment, BoardRectangle, BoardPolygon))]
+    if not straight:
+        raise ToolInputError("The board has no outline on Edge.Cuts.",
+                             remedy="Draw one first, e.g. with set_board_outline.")
+
+    def points(s):
+        if isinstance(s, BoardSegment):
+            return [s.start, s.end]
+        if isinstance(s, BoardRectangle):
+            return [s.top_left, s.bottom_right]
+        return [n.point for p in s.polygons for n in p.outline.nodes]
+
+    xs = [units.nm_to_mm(p.x) for s in straight for p in points(s)]
+    ys = [units.nm_to_mm(p.y) for s in straight for p in points(s)]
+    box = (min(xs), min(ys), max(xs), max(ys))
+    board_edit.check_extension(box, moves)
+
+    def mv(p, b=box, m=moves):
+        x, y = board_edit.move_point(units.nm_to_mm(p.x), units.nm_to_mm(p.y), b, m)
+        return Vector2.from_xy_mm(x, y)
+
+    def same(a, b):
+        return a.x == b.x and a.y == b.y
+
+    changed = []
+    for s in edges:
+        if isinstance(s, BoardSegment):
+            a, b = mv(s.start), mv(s.end)
+            if not (same(a, s.start) and same(b, s.end)):
+                s.start, s.end = a, b
+                changed.append(s)
+        elif isinstance(s, BoardRectangle):
+            a, b = mv(s.top_left), mv(s.bottom_right)
+            if not (same(a, s.top_left) and same(b, s.bottom_right)):
+                s.top_left, s.bottom_right = a, b
+                changed.append(s)
+        elif isinstance(s, BoardPolygon):
+            touched = False
+            polys = s.polygons
+            for p in polys:
+                for n in p.outline.nodes:
+                    w = mv(n.point)
+                    if not same(w, n.point):
+                        n.point = w
+                        touched = True
+            if touched:
+                s.polygons = polys
+                changed.append(s)
+        else:
+            bb = s.bounding_box()
+            sb = (units.nm_to_mm(bb.pos.x), units.nm_to_mm(bb.pos.y),
+                  units.nm_to_mm(bb.pos.x + bb.size.x), units.nm_to_mm(bb.pos.y + bb.size.y))
+            w = units.nm_to_mm(s.attributes.stroke.width) / 2
+            near = {"left": sb[0] + w - box[0], "right": box[2] - sb[2] + w,
+                    "top": sb[1] + w - box[1], "bottom": box[3] - sb[3] + w}
+            if any(moves[k] and near[k] <= board_edit.EDGE_TOL for k in near):
+                raise ToolInputError(
+                    "A curved shape on Edge.Cuts touches a side that moves (rounded corner?).",
+                    remedy="extend_board moves straight sides only: redraw the outline with "
+                           "set_board_outline (it takes corner_radius) at the new size instead.")
+
+    zones, zone_rows = [], []
+    for z in board.get_zones():
+        nodes = [n for n in z.outline.outline.nodes]
+        if not nodes:
+            continue
+        zx = [units.nm_to_mm(n.point.x) for n in nodes]
+        zy = [units.nm_to_mm(n.point.y) for n in nodes]
+        zbox = (min(zx), min(zy), max(zx), max(zy))
+        zm = board_edit.zone_moves(zbox, box, moves, zone_margin)
+        if not any(zm.values()):
+            continue
+        outline = z.outline
+        for n in outline.outline.nodes:
+            n.point = mv(n.point, zbox, zm)
+        z.outline = outline
+        zones.append(z)
+        zone_rows.append({"name": z.name, "rule_area": z.type == 3,
+                          "layers": [board.get_layer_name(l) if hasattr(board, "get_layer_name") else l
+                                     for l in z.layers],
+                          "moves": {k: v for k, v in zm.items() if v}})
+
+    def change():
+        if changed or zones:
+            board.update_items(changed + zones)
+    _commit(board, "Extend board", change)
+    if refill and zones:
+        board.refill_zones()
+
+    new = (box[0] - moves["left"], box[1] - moves["top"], box[2] + moves["right"], box[3] + moves["bottom"])
+    return {"outline_before": board_edit._box_dict(box), "outline_after": board_edit._box_dict(new),
+            "edge_shapes_moved": len(changed), "zones": zone_rows}

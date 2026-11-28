@@ -1108,6 +1108,33 @@ def set_board_outline(board: str, x: float, y: float, width: float, height: floa
 
 @mcp.tool()
 @tool_result
+def extend_board(board: str, left: float = 0.0, right: float = 0.0, top: float = 0.0,
+                 bottom: float = 0.0, zone_margin: float = 1.0, refill: bool = True) -> dict:
+    """Make a .kicad_pcb bigger (or smaller) by moving the sides of its outline, in mm.
+
+    `bottom=10` adds 10 mm at the bottom; negative values shrink. Footprints,
+    mounting holes, tracks and drawings stay where they are. Copper zones and
+    rule areas whose side runs along a moving board side, within `zone_margin`
+    mm, follow it and keep their inset; the rest stay. Zones are refilled.
+
+    The outline's straight sides move: segments, rectangles and polygons on
+    Edge.Cuts. A rounded corner (an arc on a moving side) is refused; use
+    set_board_outline with corner_radius then.
+
+    When `board` is the file open in KiCad's PCB editor the change is made
+    there, live, as one undo step (save it from KiCad); otherwise the file is
+    edited, which needs KiCad closed.
+    """
+    moves = board_edit.edge_moves(left, right, top, bottom)
+    live = _live_for(board)
+    if live is not None:
+        out = pcb_live.extend_board(live, moves, zone_margin=zone_margin, refill=refill)
+        return {"board": str(Path(board).resolve()), "live": True, **out}
+    return board_edit.extend_board(board, left, right, top, bottom, zone_margin=zone_margin, refill=refill)
+
+
+@mcp.tool()
+@tool_result
 def set_net_classes(board: str, classes: list[dict]) -> dict:
     """Define net classes and the nets they take, in the project (.kicad_pro) beside a .kicad_pcb.
 
