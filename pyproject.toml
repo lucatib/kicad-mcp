@@ -26,8 +26,9 @@ packages = ["src/kicad_mcp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# The slow tests import a 12 MB Altium board end to end; run them with
-# `pytest -m slow`. A later -m on the command line replaces this one.
+# The slow tests import a 12 MB Altium board end to end or run kicad-cli
+# (ERC/DRC, end-to-end checks); run them with `pytest -m slow`, or the whole
+# suite with `pytest -m ""`. A later -m on the command line replaces this one.
 # -n auto runs the suite on up to 8 processes (tests/conftest.py caps it): it
 # mostly waits on kicad-cli. Pass -n0 to run in one process, e.g. to debug.
 addopts = "-m 'not slow' -n auto"

@@ -66,6 +66,7 @@ def test_type_filter_takes_globs():
     assert out["matching"] == 22
 
 
+@pytest.mark.slow  # kicad-cli run: run with -m slow
 @pytest.mark.requires_kicad
 def test_run_drc_on_a_board_with_a_broken_outline_reports_it(tmp_path):
     path = build_board(tmp_path / "b.kicad_pcb")

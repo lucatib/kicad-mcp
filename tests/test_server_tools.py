@@ -250,6 +250,7 @@ def test_a_placed_unit_cannot_be_placed_twice_or_under_another_part(sch):
     assert missing["error"] == "ToolInputError" and "no unit 4" in missing["message"]
 
 
+@pytest.mark.slow  # kicad-cli run: run with -m slow
 def test_mark_pins_unused_finds_a_pin_on_a_later_unit(sch):
     server.add_symbol_to_schematic(str(sch), "Valve:ECC83", {}, reference="V1", unit=1, x=60.96, y=60.96)
     server.add_symbol_to_schematic(str(sch), "Valve:ECC83", {}, reference="V1", unit=2, x=101.6, y=60.96)
@@ -298,6 +299,7 @@ def test_library_fields_keeps_the_reference_where_the_library_draws_it(sch):
     assert reference_at("R2")[0] > 127.0, "library: beside the body"
 
 
+@pytest.mark.slow  # kicad-cli run: run with -m slow
 def test_a_derived_symbol_is_embedded_as_the_library_has_it(sch):
     # Valve:ECC83 extends ECC81 and D:1N4007 extends 1N4001; fields only the base
     # declares must come along, or ERC reports the copy as differing from the library.

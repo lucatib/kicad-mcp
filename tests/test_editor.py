@@ -90,6 +90,7 @@ class TestMarkPinsUnused:
         # dedicated accessor, so check the raw tree for the literal string.
         assert "/RES" in base_sch.read_text(encoding="utf-8")
 
+    @pytest.mark.slow  # kicad-cli run: run with -m slow
     def test_no_connect_silences_erc(self, install, index, base_sch):
         # Pick a pin ERC actually flags -- GND-named pins on this symbol share
         # a coordinate with each other and are never reported unconnected, so
@@ -145,6 +146,7 @@ class TestPlaceSymbol:
         assert after["symbols"] == before["symbols"] + 1
         assert after["wires"] >= before["wires"]
 
+    @pytest.mark.slow  # kicad-cli run: run with -m slow
     def test_result_reparses_and_kicad_accepts_it(self, install, index, base_sch):
         from kicad_mcp import sexpr
 
@@ -270,6 +272,7 @@ class TestRemoveSymbols:
         assert _connectivity(install, base_sch) == nets_before
         assert _labels(base_sch) == ["LED"], "U1's own LED label still serves U1"
 
+    @pytest.mark.slow  # kicad-cli run: run with -m slow
     def test_a_decoupling_cap_takes_its_rail_symbols_with_it(self, install, index, base_sch):
         before = _counts(base_sch)
         cap = add_decoupling_capacitors(index, base_sch, rails=["power:+3V3"])["added"][0]["reference"]
@@ -282,6 +285,7 @@ class TestRemoveSymbols:
         assert _counts(base_sch) == before
         assert "Failed to load" not in _erc_text(install, base_sch)
 
+    @pytest.mark.slow  # kicad-cli run: run with -m slow
     def test_removing_the_only_part_clears_everything_hung_off_it(self, install, index, base_sch):
         editor = SchematicEditor.load(base_sch)
         editor.remove_symbols(index, ["U1"])
@@ -411,6 +415,7 @@ class TestDisconnectPins:
         assert labelled["already_connected"] == []
         assert ("U1", "9") in _connectivity(install, base_sch)["/SDA"]
 
+    @pytest.mark.slow  # kicad-cli run: run with -m slow
     def test_a_rail_serving_only_this_pin_goes_with_it(self, install, index, base_sch):
         res = self._disconnect(index, base_sch, "U1", name_contains="3V3")
 
@@ -626,6 +631,7 @@ class TestEditNotes:
         editor.save()
         return res
 
+    @pytest.mark.slow  # kicad-cli run: run with -m slow
     def test_rewrites_a_fragment_and_keeps_the_rest_of_the_note(self, install, base_sch):
         from kicad_mcp import sexpr
 
@@ -650,6 +656,7 @@ class TestEditNotes:
         self._edit(base_sch, {"X6": "X7", "X7": "X6"})
         assert _notes(base_sch)[0][1] == "X7 left, X6 right"
 
+    @pytest.mark.slow  # kicad-cli run: run with -m slow
     def test_a_text_box_is_a_note_too_and_warns_when_it_grows(self, install, base_sch):
         _add_notes(base_sch, box=True)
         res = self._edit(base_sch, {"1x4 header": "1x4 header (+5V_RLY, GND_E2, SDA_5V, SCL_5V)"})
@@ -726,6 +733,7 @@ class TestMoveSymbolFields:
         editor.save()
         return res
 
+    @pytest.mark.slow  # kicad-cli run: run with -m slow
     def test_moves_a_field_to_absolute_coordinates(self, install, base_sch):
         res = self._move(base_sch, "U1", {"Reference": {"x": 120.65, "y": 60.96}})
 

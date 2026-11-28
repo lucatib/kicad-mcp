@@ -94,6 +94,7 @@ def install():
         pytest.skip(f"KiCad not installed: {exc}")
 
 
+@pytest.mark.slow  # kicad-cli run: run with -m slow
 @pytest.mark.requires_kicad
 def test_edp_variant_reaches_schematic_board_and_bom(install, tmp_path):
     import csv

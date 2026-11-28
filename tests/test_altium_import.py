@@ -97,6 +97,7 @@ def edp(install, tmp_path_factory):
     return src, before, result
 
 
+@pytest.mark.slow  # kicad-cli run: run with -m slow
 @pytest.mark.requires_kicad
 def test_edp_end_to_end(edp):
     src, before, result = edp
@@ -111,6 +112,7 @@ def test_edp_end_to_end(edp):
     assert importer.Path(result["output_dir"]) == src / "eDP_adapter_dvt1_kicad"
 
 
+@pytest.mark.slow  # shares the eDP import fixture: run with -m slow
 @pytest.mark.requires_kicad
 def test_edp_references_identical_on_both_sides(install, edp):
     _, _, result = edp
@@ -124,6 +126,7 @@ def test_edp_references_identical_on_both_sides(install, edp):
     assert {r for r in sch_refs if not r.startswith("#")} - board_refs <= {"C22P"}
 
 
+@pytest.mark.slow  # kicad-cli run: run with -m slow
 @pytest.mark.requires_kicad
 def test_rerun_refused_then_overwrite(install, edp):
     src, _, result = edp
@@ -133,6 +136,7 @@ def test_rerun_refused_then_overwrite(install, edp):
     assert "error" not in forced and forced["output_dir"] == result["output_dir"]
 
 
+@pytest.mark.slow  # kicad-cli run: run with -m slow
 @pytest.mark.requires_kicad
 def test_schematics_only(install, tmp_path):
     src = _copy("qa/issue16903", tmp_path)
@@ -143,6 +147,7 @@ def test_schematics_only(install, tmp_path):
     assert "HARNESS_PORT" in records
 
 
+@pytest.mark.slow  # kicad-cli run: run with -m slow
 @pytest.mark.requires_kicad
 def test_board_only(install, tmp_path):
     src = _copy("eDP", tmp_path, {"eDP_adapter_dvt1.PcbDoc"})
@@ -174,6 +179,7 @@ def test_sampler_end_to_end(install, tmp_path):
     assert {f"C17{x}" for x in "ABCDEFGH"} <= set(std["not_fitted"])
 
 
+@pytest.mark.slow  # kicad-cli run: run with -m slow
 @pytest.mark.requires_kicad
 def test_flat_schematics_only_keeps_every_sheet(install, tmp_path):
     # The default project name is a sheet's stem; the root must not overwrite it.
@@ -186,6 +192,7 @@ def test_flat_schematics_only_keeps_every_sheet(install, tmp_path):
     assert len(list(out.glob("*.kicad_sch"))) == 3
 
 
+@pytest.mark.slow  # kicad-cli run: run with -m slow
 @pytest.mark.requires_kicad
 def test_unannotated_parts_are_reported_as_such(install, tmp_path):
     # Altium's "R?" means annotation was never run: two of them are not a

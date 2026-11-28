@@ -214,6 +214,7 @@ class TestVerifiedTool:
 
         return server.route_nets(str(sch), **kwargs)
 
+    @pytest.mark.slow  # kicad-cli run: run with -m slow
     def test_routes_verifies_and_writes(self, install, index, sch):
         _place(index, sch, CONN, {"1": "LED"}, "J1")
         before = _connectivity(install, sch)
@@ -227,6 +228,7 @@ class TestVerifiedTool:
         assert _connectivity(install, sch) == before
         assert len(_labels(sch, "LED")) == 1
 
+    @pytest.mark.slow  # kicad-cli run: run with -m slow
     def test_dry_run_verifies_but_never_writes(self, index, sch):
         _place(index, sch, CONN, {"1": "LED"}, "J1")
         before = sch.read_bytes()
@@ -237,6 +239,7 @@ class TestVerifiedTool:
         assert res["verification"].startswith("passed")
         assert sch.read_bytes() == before
 
+    @pytest.mark.slow  # kicad-cli run: run with -m slow
     def test_changed_connectivity_is_refused_and_file_untouched(self, index, sch, monkeypatch):
         _place(index, sch, CONN, {"1": "LED"}, "J1")
         before = sch.read_bytes()
@@ -258,6 +261,7 @@ class TestVerifiedTool:
         assert "connectivity" in res["verification"]
         assert sch.read_bytes() == before
 
+    @pytest.mark.slow  # kicad-cli run: run with -m slow
     def test_more_erc_violations_is_refused_and_file_untouched(self, index, sch, monkeypatch):
         _place(index, sch, CONN, {"1": "LED"}, "J1")
         before = sch.read_bytes()
@@ -286,6 +290,7 @@ class TestVerifiedTool:
 
 
 class TestPlacementPlusRouting:
+    @pytest.mark.slow  # kicad-cli run: run with -m slow
     def test_connected_parts_route_without_looping_around_the_mcu(self, install, index, tmp_path):
         """The demo that motivated connection-aware placement.
 

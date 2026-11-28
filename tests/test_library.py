@@ -146,6 +146,7 @@ class TestCreateSymbol:
         assert cli["returncode"] == 0, cli
         assert list(out.glob("*.svg"))
 
+    @pytest.mark.slow  # kicad-cli run: run with -m slow
     def test_a_placed_copy_connects_its_pins(self, install, project):
         sheet = project / "proj.kicad_sch"
         stock = SymbolIndex(install)
