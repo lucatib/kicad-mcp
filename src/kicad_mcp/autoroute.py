@@ -17,6 +17,14 @@ after. When connections fail, bounded reroute passes move failed nets ahead
 and vary the competing net order. Each pass starts from an empty route set;
 the best result is kept by failed connections first, then estimated route cost.
 
+Speed: obstacles are marked with numpy, whole windows of nodes at once (a
+filled zone of thousands of vertices costs a fraction of a second, not hours).
+A pass of a large job routes its nets in parallel processes, in fixed windows
+of `WINDOW` nets over the copper laid before the window; a net whose copper
+then comes too close to one accepted earlier in its window is routed again
+over everything. The result depends on the window size, never on the number
+of processes, and is the same if no process pool can be started.
+
 What it does not do: interactively shove individual tracks aside, route
 differential pairs, or tune lengths. It is a maze router: complete enough for
 through-hole boards and sparse SMD ones, with every track at the width and
@@ -27,7 +35,15 @@ from __future__ import annotations
 
 import heapq
 import math
+import os
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
+import multiprocessing
+
+try:  # vectorised obstacle marking; the pure-Python loops below stay as fallback
+    import numpy as np
+except ImportError:  # pragma: no cover - numpy ships with the venv
+    np = None
 
 SQRT2 = math.sqrt(2.0)
 #: (dx, dy, length in grid steps)
@@ -210,6 +226,18 @@ class _Lattice:
         ix1 = min(self.nx - 1, int(math.ceil((bx1 + reach - self.x0) / g)))
         iy0 = max(0, int(math.floor((by0 - reach - self.y0) / g)))
         iy1 = min(self.ny - 1, int(math.ceil((by1 + reach - self.y0) / g)))
+        if ix0 > ix1 or iy0 > iy1:
+            return
+        if np is not None:
+            view = np.frombuffer(mask, dtype=np.uint8).reshape(self.ny, self.nx)
+            xs = self.x0 + np.arange(ix0, ix1 + 1) * g
+            ys = self.y0 + np.arange(iy0, iy1 + 1) * g
+            if shape.kind == "polygon":
+                hit = _polygon_hits(shape.geometry, xs, ys, reach, g)
+            else:
+                hit = _distance_grid(shape, xs[None, :], ys[:, None]) < reach
+            view[iy0:iy1 + 1, ix0:ix1 + 1] |= hit
+            return
         distance = shape.distance
         for iy in range(iy0, iy1 + 1):
             y = self.y0 + iy * g
@@ -231,6 +259,97 @@ class _Lattice:
                 x = self.x0 + ix * self.grid
                 if x - bx0 < reach or bx1 - x < reach:
                     mask[row + ix] = 1
+
+
+def _distance_grid(shape: Shape, X, Y):
+    """`Shape.distance` for every node of a grid at once (X a row, Y a column)."""
+    g = shape.geometry
+    if shape.kind == "circle":
+        return np.hypot(X - g[0], Y - g[1]) - g[2]
+    if shape.kind == "capsule":
+        x1, y1, x2, y2, r = g
+        dx, dy = x2 - x1, y2 - y1
+        span = dx * dx + dy * dy
+        if span == 0:
+            return np.hypot(X - x1, Y - y1) - r
+        t = np.clip(((X - x1) * dx + (Y - y1) * dy) / span, 0.0, 1.0)
+        return np.hypot(X - x1 - t * dx, Y - y1 - t * dy) - r
+    a = math.radians(g[4])
+    ca, sa = math.cos(a), math.sin(a)
+    dx, dy = X - g[0], Y - g[1]
+    u = np.abs(dx * ca + dy * sa) - g[2]
+    v = np.abs(-dx * sa + dy * ca) - g[3]
+    outside = np.hypot(np.maximum(u, 0.0), np.maximum(v, 0.0))
+    return np.where((u <= 0) & (v <= 0), np.maximum(u, v), outside)
+
+
+def _even_odd(ring, xs, ys):
+    """Which nodes lie inside `ring`, by the same ray cast as `_inside_polygon`."""
+    P = np.asarray(ring, dtype=float)
+    xi, yi = P[:, 0], P[:, 1]
+    xj, yj = np.roll(xi, 1), np.roll(yi, 1)      # ring[j]: the previous point
+    out = np.zeros((len(ys), len(xs)), dtype=bool)
+    for row, y in enumerate(ys):
+        crosses = (yi > y) != (yj > y)
+        if not crosses.any():
+            continue
+        a, b, c, d = xi[crosses], yi[crosses], xj[crosses], yj[crosses]
+        cx = np.sort((c - a) * (y - b) / (d - b) + a)
+        # x < crossing_x for an odd number of crossings
+        greater = len(cx) - np.searchsorted(cx, xs, side="right")
+        out[row] = (greater & 1).astype(bool)
+    return out
+
+
+def _polygon_hits(rings, xs, ys, reach: float, grid: float):
+    """Nodes closer than `reach` to a polygon with holes, or inside it."""
+    hit = _even_odd(rings[0], xs, ys)
+    for hole in rings[1:]:
+        hit &= ~_even_odd(hole, xs, ys)
+    x0, y0, w, h = xs[0], ys[0], len(xs), len(ys)
+    longest = 8 * grid
+    for ring in rings:
+        P = np.asarray(ring, dtype=float)
+        if len(P) < 2:
+            continue
+        A, B = P, np.roll(P, -1, axis=0)
+        # Long edges in short pieces, so no edge searches a large box.
+        n = np.maximum(1, np.ceil(np.hypot(*(B - A).T) / longest)).astype(np.int64)
+        e = np.repeat(np.arange(len(A)), n)
+        k = np.arange(len(e)) - np.repeat(np.cumsum(n) - n, n)
+        f0, f1 = k / n[e], (k + 1) / n[e]
+        D = B[e] - A[e]
+        ax, ay = A[e, 0] + D[:, 0] * f0, A[e, 1] + D[:, 1] * f0
+        bx, by = A[e, 0] + D[:, 0] * f1, A[e, 1] + D[:, 1] * f1
+        jx0 = np.clip(np.floor((np.minimum(ax, bx) - reach - x0) / grid), 0, w - 1).astype(np.int64)
+        jx1 = np.clip(np.ceil((np.maximum(ax, bx) + reach - x0) / grid), 0, w - 1).astype(np.int64)
+        jy0 = np.clip(np.floor((np.minimum(ay, by) - reach - y0) / grid), 0, h - 1).astype(np.int64)
+        jy1 = np.clip(np.ceil((np.maximum(ay, by) + reach - y0) / grid), 0, h - 1).astype(np.int64)
+        wx, wy = jx1 - jx0 + 1, jy1 - jy0 + 1
+        # Edges whose box misses the window entirely.
+        keep = (np.maximum(ax, bx) + reach >= xs[0]) & (np.minimum(ax, bx) - reach <= xs[-1]) \
+            & (np.maximum(ay, by) + reach >= ys[0]) & (np.minimum(ay, by) - reach <= ys[-1])
+        cells = np.where(keep, wx * wy, 0)
+        for start in range(0, len(cells), 4096):
+            sl = slice(start, start + 4096)
+            cnt = cells[sl]
+            total = int(cnt.sum())
+            if not total:
+                continue
+            idx = np.repeat(np.arange(len(cnt)), cnt)
+            local = np.arange(total) - np.repeat(np.cumsum(cnt) - cnt, cnt)
+            wxs = wx[sl][idx]
+            cx = jx0[sl][idx] + local % wxs
+            cy = jy0[sl][idx] + local // wxs
+            px, py = xs[cx], ys[cy]
+            sx, sy = ax[sl][idx], ay[sl][idx]
+            dx, dy = bx[sl][idx] - sx, by[sl][idx] - sy
+            span = dx * dx + dy * dy
+            t = np.where(span > 0, ((px - sx) * dx + (py - sy) * dy) / np.where(span > 0, span, 1.0), 0.0)
+            t = np.clip(t, 0.0, 1.0)
+            near = np.hypot(px - sx - t * dx, py - sy - t * dy) < reach
+            hit[cy[near], cx[near]] = True
+    return hit
 
 
 def _pieces(shape: Shape, longest: float) -> list[Shape]:
@@ -260,15 +379,70 @@ class _Router:
     def rule(self, net: str | None) -> Rule:
         return self.policy.rule(net)
 
-    def run(self, order: list[str]) -> Result:
+    def run(self, order: list[str], pool=None, windows: bool = False) -> Result:
+        """One pass over `order`. With a process `pool`, nets go in windows of
+        `WINDOW`: each net of a window is routed in parallel over the copper
+        laid before the window, then accepted in order if it keeps its
+        clearance to what the window accepted before it; otherwise it is
+        routed again here, over everything. The outcome depends on `WINDOW`,
+        never on how many processes the pool has: `windows` without a pool
+        routes the same windows here, one net after another."""
         result = Result()
         copper: list[Shape] = []        # what this pass has laid down
-        for net in order:
-            pads = [p for p in self.pads if p.net == net]
-            if _joins(pads) < 1:
-                continue
-            self._route_net(net, pads, copper, result)
+        todo = [(net, [p for p in self.pads if p.net == net]) for net in order]
+        todo = [(net, pads) for net, pads in todo if _joins(pads) >= 1]
+        if not (windows or pool is not None) or len(todo) < 2:
+            for net, pads in todo:
+                self._route_net(net, pads, copper, result)
+            return result
+        for start in range(0, len(todo), WINDOW):
+            window = todo[start:start + WINDOW]
+            snapshot = tuple(copper)
+            if pool is not None:
+                futures = [pool.submit(_route_one, net, snapshot) for net, _ in window]
+                outcomes = (future.result() for future in futures)
+            else:
+                outcomes = (self.route_one(net, snapshot) for net, _ in window)
+            accepted: list[Shape] = []
+            for (net, pads), (part, new) in zip(window, outcomes):
+                if self._conflict(net, new, accepted):
+                    part, before = Result(), len(copper)
+                    self._route_net(net, pads, copper, part)
+                    new = copper[before:]
+                else:
+                    copper.extend(new)
+                accepted.extend(new)
+                result.tracks.extend(part.tracks)
+                result.vias.extend(part.vias)
+                result.failed.extend(part.failed)
         return result
+
+    def route_one(self, net: str, copper) -> tuple[Result, list[Shape]]:
+        """One net over `copper`: what it lays and the shapes it adds."""
+        part, copper = Result(), list(copper)
+        before = len(copper)
+        pads = [p for p in self.pads if p.net == net]
+        self._route_net(net, pads, copper, part)
+        return part, copper[before:]
+
+    def _conflict(self, net: str, new: list[Shape], others: list[Shape]) -> bool:
+        """Whether copper `new` of `net` comes closer to `others` than allowed."""
+        if not new or not others:
+            return False
+        policy = self.policy
+        for a in new:
+            ab = a.bounds()
+            for b in others:
+                if b.net == net or not set(a.layers) & set(b.layers):
+                    continue
+                gap = max(policy.clearance(net, b), policy.clearance(b.net, a)) if b.net else policy.clearance(net, b)
+                bb = b.bounds()
+                if (ab[2] + gap < bb[0] or bb[2] + gap < ab[0]
+                        or ab[3] + gap < bb[1] or bb[3] + gap < ab[1]):
+                    continue
+                if _shape_gap(a, b) < gap - 1e-9:
+                    return True
+        return False
 
     # --- one net -------------------------------------------------------
 
@@ -552,6 +726,56 @@ class _Router:
         return runs
 
 
+#: Nets routed side by side in one parallel window. Fixed, so a result never
+#: depends on the number of processes.
+WINDOW = 32
+#: Below this many lattice nodes times nets a pool costs more than it saves.
+PARALLEL_MIN_WORK = 2_000_000
+
+_WORKER: _Router | None = None
+
+
+def _worker_init(args) -> None:
+    global _WORKER
+    _WORKER = _Router(*args)
+
+
+def _route_one(net: str, copper):
+    return _WORKER.route_one(net, copper)
+
+
+def _seg_seg(ax, ay, bx, by, cx, cy, dx, dy) -> float:
+    """Distance between segments AB and CD."""
+    def cross(ox, oy, px, py, qx, qy):
+        return (px - ox) * (qy - oy) - (py - oy) * (qx - ox)
+    d1, d2 = cross(cx, cy, dx, dy, ax, ay), cross(cx, cy, dx, dy, bx, by)
+    d3, d4 = cross(ax, ay, bx, by, cx, cy), cross(ax, ay, bx, by, dx, dy)
+    if ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0)) and d1 and d2 and d3 and d4:
+        return 0.0
+    return min(_to_segment(ax, ay, cx, cy, dx, dy), _to_segment(bx, by, cx, cy, dx, dy),
+               _to_segment(cx, cy, ax, ay, bx, by), _to_segment(dx, dy, ax, ay, bx, by))
+
+
+def _shape_gap(a: Shape, b: Shape) -> float:
+    """Edge-to-edge distance between routed copper `a` (circle or capsule) and `b`."""
+    def core(s):
+        g = s.geometry
+        if s.kind == "circle":
+            return (g[0], g[1], g[0], g[1]), g[2]
+        if s.kind == "capsule":
+            return (g[0], g[1], g[2], g[3]), g[4]
+        return None, 0.0
+    sa, ra = core(a)
+    sb, rb = core(b)
+    if sa is None or sb is None:   # not routed copper: fall back to point samples
+        x1, y1, x2, y2 = sa if sa is not None else sb
+        other = b if sa is not None else a
+        r = ra if sa is not None else rb
+        n = max(1, math.ceil(math.hypot(x2 - x1, y2 - y1) / 0.05))
+        return min(other.distance(x1 + (x2 - x1) * i / n, y1 + (y2 - y1) * i / n) for i in range(n + 1)) - r
+    return _seg_seg(*sa, *sb) - ra - rb
+
+
 def _span(pads: list[Pad]) -> float:
     xs, ys = [p.x for p in pads], [p.y for p in pads]
     return (max(xs) - min(xs)) + (max(ys) - min(ys))
@@ -583,6 +807,7 @@ def route(
     passes: int = 4,
     policy: Policy | None = None,
     preferred: list[str] | None = None,
+    workers: int | None = None,
 ) -> Result:
     """Route `nets` (all nets with two pads or more when None), first to last.
 
@@ -594,6 +819,8 @@ def route(
     Pads sharing a `group` are joined already and are connected as one.
     `policy` replaces `rules`, `default_rule`, `edge_clearance` and
     `allow_vias` with whatever a board's own rules ask.
+    `workers` processes route the nets of a pass in parallel windows (None:
+    one per CPU; 1: one after another, here). Small jobs stay in this process.
     """
     if policy is None:
         policy = Policy(rules, default_rule, edge_clearance, allow_vias)
@@ -605,7 +832,42 @@ def route(
     else:
         order = [n for n in dict.fromkeys(nets) if _joins(by_net.get(n, [])) > 0]
     layer_cost = tuple(layer_cost) if layer_cost else (1.0,) * layers
-    router = _Router(bounds, list(pads), list(obstacles), policy, grid, layers, via_cost, layer_cost)
+    args = (bounds, list(pads), list(obstacles), policy, grid, layers, via_cost, layer_cost)
+    router = _Router(*args)
+    workers = (os.cpu_count() or 1) if workers is None else max(1, int(workers))
+    work = router.lattice.nx * router.lattice.ny * layers * len(order)
+    if not (workers > 1 and len(order) > 1 and work >= PARALLEL_MIN_WORK):
+        return _passes(router, order, None, False, passes, preferred, layer_cost, via_cost)
+    pool = _pool(min(workers, WINDOW, len(order)), args)
+    try:
+        # Without a pool the same windows are routed here: the same result, slower.
+        return _passes(router, order, pool, True, passes, preferred, layer_cost, via_cost)
+    finally:
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)
+
+
+def _pool(workers: int, args):
+    """A process pool with a `_Router` built in every process, or None if it will not start
+    (e.g. a __main__ the processes cannot import)."""
+    context = multiprocessing.get_context("forkserver" if os.name == "posix" else "spawn")
+    pool = None
+    try:
+        pool = ProcessPoolExecutor(max_workers=workers, mp_context=context,
+                                   initializer=_worker_init, initargs=(args,))
+        pool.submit(_ready).result(timeout=120)
+        return pool
+    except Exception:
+        if pool is not None:
+            pool.shutdown(wait=False, cancel_futures=True)
+        return None
+
+
+def _ready() -> bool:
+    return _WORKER is not None
+
+
+def _passes(router: _Router, order, pool, windows, passes, preferred, layer_cost, via_cost) -> Result:
 
     base_order = list(order)
     preferred_order = [n for n in dict.fromkeys(preferred or []) if n in base_order]
@@ -618,7 +880,7 @@ def route(
         if order_key in tried_orders:
             break
         tried_orders.add(order_key)
-        result = router.run(order)
+        result = router.run(order, pool, windows)
         result.passes = attempt + 1
         failed_nets = len({net for net, _ in result.failed})
         route_cost = sum(
