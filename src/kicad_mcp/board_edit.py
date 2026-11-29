@@ -650,6 +650,68 @@ def _pad_shape(pcbnew, pad, layers: tuple[int, ...]) -> autoroute.Shape:
     return autoroute.Shape("rect", (x, y, sx / 2, sy / 2, -angle), layers, net)
 
 
+def _poly_contours(pcbnew, polygons):
+    """Yield each filled polygon as an outer ring followed by its holes, in mm."""
+    for i in range(polygons.OutlineCount()):
+        outline = polygons.Outline(i)
+        outer = tuple((_mm(outline.CPoint(j).x), _mm(outline.CPoint(j).y))
+                      for j in range(outline.PointCount()))
+        if len(outer) < 3:
+            continue
+        holes = []
+        for h in range(polygons.HoleCount(i)):
+            ring = polygons.Hole(i, h)
+            points = tuple((_mm(ring.CPoint(j).x), _mm(ring.CPoint(j).y))
+                           for j in range(ring.PointCount()))
+            if len(points) >= 3:
+                holes.append(points)
+        yield (outer, *holes)
+
+
+def _zone_obstacles(pcbnew, pcb, layer_index: dict[int, int]) -> list[autoroute.Shape]:
+    """Read filled copper zones and track/via keepout rule areas as router obstacles.
+
+    Copper zones that have not been filled are filled on this in-memory board
+    before their copper is read. If KiCad still has no filled polygon, the zone
+    outline is used as a conservative obstacle instead of silently ignoring it.
+    """
+    zones = list(pcb.Zones())
+    if not zones:
+        return []
+    copper_zones = [z for z in zones if not z.GetIsRuleArea()]
+    needs_fill = [z for z in copper_zones if any(
+        z.GetLayerSet().Contains(layer) and not z.HasFilledPolysForLayer(layer)
+        for layer in layer_index
+    )]
+    if needs_fill:
+        pcbnew.ZONE_FILLER(pcb).Fill(needs_fill)
+
+    obstacles: list[autoroute.Shape] = []
+    for zone in zones:
+        rule_area = bool(zone.GetIsRuleArea())
+        blocks_tracks = not rule_area or bool(zone.GetDoNotAllowTracks())
+        blocks_vias = not rule_area or bool(zone.GetDoNotAllowVias())
+        if not blocks_tracks and not blocks_vias:
+            continue
+        net = None if rule_area else (str(zone.GetNetname()) or None)
+        outline = zone.Outline() if rule_area else None
+        for layer, router_layer in layer_index.items():
+            if not zone.GetLayerSet().Contains(layer):
+                continue
+            polygons = zone.GetFilledPolysList(layer) if not rule_area and zone.HasFilledPolysForLayer(layer) else None
+            contours = list(_poly_contours(pcbnew, polygons)) if polygons is not None else []
+            if not contours and outline is None:
+                outline = zone.Outline()
+            if not contours and outline is not None:
+                contours = list(_poly_contours(pcbnew, outline))
+            for polygon in contours:
+                obstacles.append(autoroute.Shape(
+                    "polygon", polygon, (router_layer,), net, None,
+                    blocks_tracks, blocks_vias,
+                ))
+    return obstacles
+
+
 def _copper_index(pcbnew, pcb) -> dict[int, int]:
     """KiCad layer id to router layer: front 0, back last, inner in order."""
     ids = [layer for layer in pcb.GetEnabledLayers().CuStack()]
@@ -830,7 +892,8 @@ def _plan_route(pcbnew, pcb, dru_path: Path | None, nets, exclude, first, grid, 
         raise ToolInputError(f"No net on the board matches {nets}.",
                              remedy="Call list_nets for the names; sheet nets start with '/'.")
 
-    taken_up, fixed, kept = [], list(holes), {}
+    zone_obstacles = _zone_obstacles(pcbnew, pcb, index)
+    taken_up, fixed, kept = [], list(holes) + zone_obstacles, {}
     for track in list(pcb.GetTracks()):
         net = str(track.GetNetname())
         if net in chosen and not keep_existing:
@@ -885,6 +948,7 @@ def _plan_route(pcbnew, pcb, dru_path: Path | None, nets, exclude, first, grid, 
     result = autoroute.route(
         bounds, pads, fixed, nets=order, grid=grid, layers=len(index), via_cost=via_cost,
         layer_cost=tuple(layer_cost) if layer_cost else None, passes=passes, policy=policy,
+        preferred=head,
     )
     layer_of = {i: layer for layer, i in index.items()}
     tracks = [(net, layer_of[layer], x1, y1, x2, y2, policy.rule(net).width)
@@ -904,6 +968,7 @@ def _plan_route(pcbnew, pcb, dru_path: Path | None, nets, exclude, first, grid, 
         "passes": result.passes,
         "taken_up": len(taken_up),
         "grid": grid,
+        "zone_obstacles": len(zone_obstacles),
         "failed": [{"net": n, "pads_left_off": ps} for n, ps in failed.items()],
     }
     if dru_path and dru.rules:
@@ -934,7 +999,8 @@ def route(
 
     `nets` and `exclude` are names or globs. Without `keep_existing` the
     tracks the chosen nets already have are taken up first; with it they stay
-    and only the missing connections are added. Zones are not seen.
+    and only the missing connections are added. Filled copper zones and track/via keepout areas
+    are obstacles; unfilled copper zones are filled on the in-memory board for planning.
     """
     with pcb_file._LOCK:
         pcbnew, pcb, path = _open(board)
@@ -959,6 +1025,9 @@ def route(
                 via.SetDrill(_nm(pcbnew, drill))
                 via.SetNet(pcb.FindNet(net))
                 pcb.Add(via)
+            copper_zones = [zone for zone in pcb.Zones() if not zone.GetIsRuleArea()]
+            if copper_zones:
+                pcbnew.ZONE_FILLER(pcb).Fill(copper_zones)
             _save(pcbnew, pcb, path)
     return {"board": str(path), "dry_run": dry_run, **out}
 

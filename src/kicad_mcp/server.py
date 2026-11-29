@@ -20,9 +20,10 @@ from typing import Any
 
 from mcp.server.mcpserver import Image, MCPServer
 
+from . import freshness  # first: its snapshot of src/ is the code this process loads
 from . import cli as kcli
 from .altium import importer as _altium_importer
-from . import board_edit, hierarchy, pcb_common, pcb_file, pcb_live, units
+from . import board_edit, hierarchy, pcb_common, pcb_file, pcb_live, selection, units
 from .discovery import find_install, find_installs
 from .editor import SchematicEditor, add_decoupling_capacitors as _add_decoupling_capacitors
 from .errors import KicadMcpError, NoEditorOpenError, ToolInputError
@@ -83,25 +84,39 @@ def _project_dir_of(path: str, project_dir: str | None) -> str:
 
 
 def tool_result(fn):
-    """Convert exceptions into structured, actionable tool output."""
+    """Convert exceptions into structured, actionable tool output.
+
+    An error from a server whose source changed on disk after it started also
+    says so: the error may be one the code on disk already fixes.
+    """
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs) -> dict:
         try:
             return fn(*args, **kwargs)
         except KicadMcpError as exc:
-            return exc.as_dict()
+            return _with_stale_hint(exc.as_dict())
         except Exception as exc:  # noqa: BLE001 - boundary: nothing may escape
             translated = translate(exc)
             if isinstance(translated, KicadMcpError):
-                return translated.as_dict()
-            return {
+                return _with_stale_hint(translated.as_dict())
+            return _with_stale_hint({
                 "error": type(exc).__name__,
                 "message": str(exc),
                 "traceback": traceback.format_exc()[-2000:],
-            }
+            })
 
     return wrapper
+
+
+def _with_stale_hint(out: dict) -> dict:
+    try:
+        stale = freshness.report()
+    except Exception:  # noqa: BLE001 - a hint must never hide the real error
+        stale = None
+    if stale:
+        out["stale_server"] = stale
+    return out
 
 
 def _cap(items: list, limit: int) -> dict:
@@ -131,7 +146,7 @@ def _match(text: str, pattern: str | None) -> bool:
 @mcp.tool()
 @tool_result
 def kicad_status() -> dict:
-    """Report the KiCad environment: install, versions, live connection, and which capabilities are available. Call this first when anything behaves unexpectedly."""
+    """Report the KiCad environment: install, versions, live connection, which capabilities are available, and whether this server still runs the code on disk (`server.code`). Call this first when anything behaves unexpectedly."""
     out: dict[str, Any] = {}
     try:
         inst = install()
@@ -159,6 +174,10 @@ def kicad_status() -> dict:
         "KiCad 10 has no schematic IPC API; schematic tools are file-based.",
         "Live PCB tools need the PCB editor open, not just KiCad running.",
     ]
+    out["server"] = freshness.status()
+    if out["server"]["code"] == "stale":
+        out["notes"].insert(0, "This server runs code older than its source on disk: "
+                               + freshness.RESTART_REMEDY)
     return out
 
 
@@ -289,9 +308,9 @@ def validate_board_outline(path: str) -> dict:
 @mcp.tool()
 @tool_result
 def get_selection() -> dict:
-    """What the user currently has selected in the KiCad GUI. Use this to act on 'the thing I'm looking at'."""
+    """What the user currently has selected in KiCad, enriched with footprint reference/value/library/layer when selection positions match the live board. The raw selected object data remains in each row."""
     board = SESSION.board()
-    items = []
+    selected = []
     for item in board.get_selection():
         entry: dict[str, Any] = {"type": type(item).__name__}
         for attr in ("reference", "name", "number"):
@@ -299,8 +318,22 @@ def get_selection() -> dict:
                 entry[attr] = str(getattr(item, attr))
         if hasattr(item, "position"):
             entry["position"] = units.point_to_mm(item.position)
-        items.append(entry)
-    return _cap(items, 200)
+        item_id = getattr(item, "id", None)
+        if item_id is not None:
+            entry["uuid"] = str(getattr(item_id, "value", item_id))
+        selected.append(entry)
+
+    footprints = []
+    for fp, row in zip(board.get_footprints(), pcb_live.footprints(board)):
+        row["uuid"] = str(getattr(getattr(fp, "id", None), "value", ""))
+        footprints.append(row)
+
+    result = selection.enrich(selected, footprints)
+    shown = _cap(result.pop("items"), 200)
+    result.update(shown)
+    result["selected"] = len(selected)
+    result["selection_empty"] = not selected
+    return result
 
 
 @mcp.tool()
@@ -1027,21 +1060,66 @@ def update_board_from_schematic(schematic: str, board: str | None = None) -> dic
     names something no library has) -- those parts are not on the board.
     A board open in KiCad must be reloaded there (File > Revert) to show it.
     """
+    sch = Path(schematic)
+    _refuse_if_open(Path(board) if board else sch.with_suffix(".kicad_pcb"))
     return board_edit.update_from_schematic(install(), schematic, board)
 
 
+def _board_lock(board: str | Path) -> Path | None:
+    """KiCad's lock beside `board` (~name.kicad_pcb.lck), present while a PCB editor has it open."""
+    try:
+        p = Path(board).resolve()
+    except OSError:
+        return None
+    lock = p.with_name(f"~{p.name}.lck")
+    return lock if lock.is_file() else None
+
+
+def _refuse_if_open(board: str | Path, why: str = "") -> None:
+    """Refuse to write a board file that a KiCad PCB editor has open.
+
+    Writing it under KiCad loses work either way: KiCad's next save
+    overwrites the file, or a later File > Revert drops the unsaved edits.
+    """
+    lock = _board_lock(board)
+    if lock is None:
+        return
+    try:
+        holder = lock.read_text(encoding="utf-8").strip()
+    except OSError:
+        holder = ""
+    raise ToolInputError(
+        f"{Path(board).name} is open in a KiCad PCB editor (lock {lock.name}"
+        + (f": {holder}" if holder else "") + ")"
+        + (f", but {why}" if why else "")
+        + "; the file is not written under it.",
+        remedy="Retry in a moment if KiCad is busy (opening an editor, refilling zones). "
+               "Otherwise save and close the PCB editor, then retry; delete the lock only "
+               "if KiCad is really closed and it was left by a crash.",
+    )
+
+
 def _live_for(board: str):
-    """The board open in KiCad when it is the file `board`; None otherwise."""
+    """The board open in KiCad when it is the file `board`; None when no editor has it.
+
+    A board KiCad holds open (its lock is there) but that cannot be reached
+    now -- KiCad busy and the request timed out, the API server off, another
+    board in the editor -- raises rather than falling back to the file.
+    """
     try:
         live = SESSION.board()
-    except Exception:  # noqa: BLE001 - no KiCad, no editor: work on the file
+    except Exception as exc:  # noqa: BLE001 - no KiCad, no editor: work on the file
+        _refuse_if_open(board, f"KiCad did not answer ({exc})")
         return None
     where = pcb_live.file_path(live)
     try:
         same = where is not None and Path(where).resolve() == Path(board).resolve()
     except OSError:
         same = False
-    return live if same else None
+    if same:
+        return live
+    _refuse_if_open(board, f"the PCB editor KiCad answered for has {Path(where).name if where else 'another board'} open")
+    return None
 
 
 @mcp.tool()
@@ -1093,6 +1171,7 @@ def add_board_footprint(board: str, lib_id: str, reference: str, x: float, y: fl
     It is marked "not in schematic", so update_board_from_schematic leaves it.
     `lib_id` is "Library:Name", e.g. "MountingHole:MountingHole_3.2mm_M3".
     """
+    _refuse_if_open(board)
     return board_edit.add_footprint(install(), board, lib_id, reference, x, y, angle=angle, value=value)
 
 
@@ -1104,6 +1183,7 @@ def set_board_outline(board: str, x: float, y: float, width: float, height: floa
 
     Every shape on Edge.Cuts goes, cutouts included. `corner_radius` rounds the corners.
     """
+    _refuse_if_open(board)
     return board_edit.set_outline(board, x, y, width, height, corner_radius=corner_radius)
 
 
@@ -1183,10 +1263,12 @@ def route_board(board: str, nets: list[str] | None = None, exclude: list[str] | 
     in mm of track; `allow_vias` False changes layer only at through-hole
     pads. `dry_run` reports what would be laid and writes nothing.
 
-    It is a maze router that rips up nothing: what finds no way is reported in
-    `failed` with the pads left off, and a retry pass routes those nets first.
-    Zones are not seen, and there is no length or differential-pair tuning.
-    Check the result with run_drc.
+    Filled copper zones and track/via keepout areas constrain the search. If a
+    pass fails, bounded retries rebuild the candidate from scratch, prioritize
+    failed nets, vary the remaining net order, and keep the result with fewer
+    failed connections (then lower estimated route cost). This can change paths
+    between passes; it does not shove individual tracks interactively. There is
+    no length or differential-pair tuning. Check the result with run_drc.
     """
     options = dict(nets=nets, exclude=exclude, first=first, grid=grid, via_cost=via_cost,
                    layer_cost=layer_cost, allow_vias=allow_vias, passes=passes,

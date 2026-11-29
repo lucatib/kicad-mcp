@@ -1,0 +1,115 @@
+"""A server whose source changed on disk after it started says so.
+
+The install is editable: a rebase under a running server left it on old code
+that still poisoned pcbnew, with the fix already in the repo.
+"""
+
+from __future__ import annotations
+
+import os
+
+from kicad_mcp import freshness, server
+from kicad_mcp.errors import ToolInputError
+
+
+def _package(tmp_path):
+    pkg = tmp_path / "pkg"
+    (pkg / "sub").mkdir(parents=True)
+    (pkg / "a.py").write_text("x = 1\n")
+    (pkg / "sub" / "b.py").write_text("y = 2\n")
+    (pkg / "notes.txt").write_text("not code\n")
+    return pkg
+
+
+def _touch_later(path):
+    st = path.stat()
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+
+
+def test_snapshot_lists_only_python_files(tmp_path):
+    pkg = _package(tmp_path)
+    assert set(freshness.snapshot(pkg)) == {"a.py", "sub/b.py"}
+
+
+def test_unchanged_code_reports_nothing(tmp_path):
+    pkg = _package(tmp_path)
+    loaded = freshness.snapshot(pkg)
+    assert freshness.report(loaded, pkg) is None
+
+
+def test_changed_added_and_removed_files_are_reported(tmp_path):
+    pkg = _package(tmp_path)
+    loaded = freshness.snapshot(pkg)
+    _touch_later(pkg / "a.py")
+    (pkg / "c.py").write_text("z = 3\n")
+    (pkg / "sub" / "b.py").unlink()
+
+    out = freshness.report(loaded, pkg)
+    assert out["changed"] == ["a.py"]
+    assert out["added"] == ["c.py"]
+    assert out["removed"] == ["sub/b.py"]
+    assert "3 source file(s)" in out["message"]
+    assert "Restart" in out["remedy"]
+
+
+def test_a_non_python_change_is_not_stale(tmp_path):
+    pkg = _package(tmp_path)
+    loaded = freshness.snapshot(pkg)
+    _touch_later(pkg / "notes.txt")
+    assert freshness.report(loaded, pkg) is None
+
+
+def test_status_is_current_for_a_fresh_snapshot(monkeypatch):
+    monkeypatch.setattr(freshness, "LOADED", freshness.snapshot())
+    status = freshness.status()
+    assert status["code"] == "current"
+    assert "stale" not in status
+    assert status["started"]
+
+
+def test_status_is_stale_when_the_loaded_snapshot_differs(monkeypatch):
+    loaded = freshness.snapshot()
+    name = next(iter(loaded))
+    loaded[name] -= 1
+    monkeypatch.setattr(freshness, "LOADED", loaded)
+    status = freshness.status()
+    assert status["code"] == "stale"
+    assert status["stale"]["changed"] == [name]
+
+
+def test_tool_errors_carry_the_stale_hint(monkeypatch):
+    @server.tool_result
+    def failing():
+        raise ToolInputError("boom", remedy="do something")
+
+    monkeypatch.setattr(freshness, "report", lambda *a, **k: {"message": "old code", "remedy": "restart"})
+    out = failing()
+    assert out["stale_server"]["message"] == "old code"
+
+    monkeypatch.setattr(freshness, "report", lambda *a, **k: None)
+    assert "stale_server" not in failing()
+
+
+def test_unexpected_errors_carry_the_stale_hint_too(monkeypatch):
+    @server.tool_result
+    def failing():
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(freshness, "report", lambda *a, **k: {"message": "old code", "remedy": "restart"})
+    out = failing()
+    assert out["error"] == "RuntimeError"
+    assert out["stale_server"]["remedy"] == "restart"
+
+
+def test_a_broken_freshness_check_never_hides_the_error(monkeypatch):
+    @server.tool_result
+    def failing():
+        raise ToolInputError("boom")
+
+    def broken(*a, **k):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(freshness, "report", broken)
+    out = failing()
+    assert out["message"] == "boom"
+    assert "stale_server" not in out

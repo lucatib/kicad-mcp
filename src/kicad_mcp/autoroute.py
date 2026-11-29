@@ -8,17 +8,19 @@ be tested on its own.
 
 The board is a lattice of nodes `grid` apart on each copper layer. For the net
 being routed, a node is blocked when a track centred on it would come closer
-to another net's copper than the larger of the two nets' clearances. A net is
+to another net's copper (including filled zones) than the larger of the two nets' clearances. A net is
 grown as a tree: from everything already connected, the cheapest path to any
 pad not yet reached (Dijkstra with a distance bound, eight directions), until
 no pad is left. A through-hole pad of the net changes layer for free; a via
 does it at a cost, where a via fits. Routed nets become obstacles for the ones
-after. When connections fail, the nets that failed go first on the next pass
-and the best pass is kept.
+after. When connections fail, bounded reroute passes move failed nets ahead
+and vary the competing net order. Each pass starts from an empty route set;
+the best result is kept by failed connections first, then estimated route cost.
 
-What it does not do: push tracks aside, route differential pairs, or follow a
-zone. It is a maze router: complete enough for through-hole boards and sparse
-SMD ones, with every track at the width and clearance of its net class.
+What it does not do: interactively shove individual tracks aside, route
+differential pairs, or tune lengths. It is a maze router: complete enough for
+through-hole boards and sparse SMD ones, with every track at the width and
+clearance of its net class.
 """
 
 from __future__ import annotations
@@ -48,11 +50,11 @@ class Rule:
 
 @dataclass(frozen=True)
 class Shape:
-    """Copper on some layers: a circle, a capsule (a segment with round ends)
-    or a rectangle turned by `angle` degrees.
+    """Copper on some layers: a circle, capsule, rotated rectangle or polygon.
 
     circle: (x, y, radius); capsule: (x1, y1, x2, y2, radius);
-    rect: (x, y, half_width, half_height, angle).
+    rect: (x, y, half_width, half_height, angle); polygon: (outer_ring, *holes),
+    where each ring is a sequence of (x, y) points.
     """
     kind: str
     geometry: tuple
@@ -60,6 +62,8 @@ class Shape:
     net: str | None = None
     #: What the copper belongs to, for a Policy that asks more than net classes.
     tag: object = field(default=None, compare=False)
+    blocks_tracks: bool = True
+    blocks_vias: bool = True
 
     def distance(self, px: float, py: float) -> float:
         """From a point to the copper's edge; negative inside it."""
@@ -68,6 +72,18 @@ class Shape:
             return math.hypot(px - g[0], py - g[1]) - g[2]
         if self.kind == "capsule":
             return _to_segment(px, py, g[0], g[1], g[2], g[3]) - g[4]
+        if self.kind == "polygon":
+            rings = g
+            if not rings or len(rings[0]) < 3:
+                return math.inf
+            nearest = min(
+                _to_segment(px, py, *ring[i], *ring[(i + 1) % len(ring)])
+                for ring in rings for i in range(len(ring))
+            )
+            inside = _inside_polygon(px, py, rings[0]) and not any(
+                _inside_polygon(px, py, hole) for hole in rings[1:]
+            )
+            return -nearest if inside else nearest
         a = math.radians(g[4])
         dx, dy = px - g[0], py - g[1]
         u = abs(dx * math.cos(a) + dy * math.sin(a)) - g[2]
@@ -83,6 +99,12 @@ class Shape:
         if self.kind == "capsule":
             return (min(g[0], g[2]) - g[4], min(g[1], g[3]) - g[4],
                     max(g[0], g[2]) + g[4], max(g[1], g[3]) + g[4])
+        if self.kind == "polygon":
+            points = g[0] if g else ()
+            if not points:
+                return math.inf, math.inf, -math.inf, -math.inf
+            xs, ys = zip(*points)
+            return min(xs), min(ys), max(xs), max(ys)
         r = math.hypot(g[2], g[3])
         return g[0] - r, g[1] - r, g[0] + r, g[1] + r
 
@@ -147,6 +169,20 @@ def _to_segment(px, py, x1, y1, x2, y2) -> float:
     return math.hypot(px - x1 - t * dx, py - y1 - t * dy)
 
 
+def _inside_polygon(x: float, y: float, ring) -> bool:
+    """Ray-cast point-in-ring test; boundary distance is handled separately."""
+    inside = False
+    j = len(ring) - 1
+    for i, (xi, yi) in enumerate(ring):
+        xj, yj = ring[j]
+        if (yi > y) != (yj > y):
+            crossing_x = (xj - xi) * (y - yi) / (yj - yi) + xi
+            if x < crossing_x:
+                inside = not inside
+        j = i
+    return inside
+
+
 class _Lattice:
     def __init__(self, bounds, grid: float, layers: int) -> None:
         self.grid = grid
@@ -206,7 +242,8 @@ def _pieces(shape: Shape, longest: float) -> list[Shape]:
     n = max(1, math.ceil(math.hypot(x2 - x1, y2 - y1) / longest))
     return [Shape("capsule", (x1 + (x2 - x1) * i / n, y1 + (y2 - y1) * i / n,
                               x1 + (x2 - x1) * (i + 1) / n, y1 + (y2 - y1) * (i + 1) / n, r),
-                  shape.layers, shape.net, shape.tag) for i in range(n)]
+                  shape.layers, shape.net, shape.tag, shape.blocks_tracks, shape.blocks_vias)
+            for i in range(n)]
 
 
 class _Router:
@@ -259,10 +296,11 @@ class _Router:
             need = gap + rule.width / 2
             reach = math.sqrt(need * need + sag)
             for piece in _pieces(shape, 8 * lat.grid):
-                for layer in piece.layers:
-                    if layer < lat.layers and allowed[layer]:
-                        lat.block(tracks[layer], piece, reach)
-                if vias is not None:
+                if piece.blocks_tracks:
+                    for layer in piece.layers:
+                        if layer < lat.layers and allowed[layer]:
+                            lat.block(tracks[layer], piece, reach)
+                if vias is not None and piece.blocks_vias:
                     lat.block(vias, piece, gap + rule.via_diameter / 2)
         return tracks, vias
 
@@ -272,7 +310,7 @@ class _Router:
         n = max(1, math.ceil(math.hypot(x2 - x1, y2 - y1) / (self.lattice.grid / 4)))
         points = [(x1 + (x2 - x1) * i / n, y1 + (y2 - y1) * i / n) for i in range(n + 1)]
         for shape in self.fixed + copper:
-            if shape.net == net or layer not in shape.layers:
+            if shape.net == net or not shape.blocks_tracks or layer not in shape.layers:
                 continue
             need = self.policy.clearance(net, shape) + rule.width / 2
             bx0, by0, bx1, by1 = shape.bounds()
@@ -418,8 +456,13 @@ class _Router:
         nx, grid = lat.nx, lat.grid
         goals = [((x0 - lat.x0) / grid, (y0 - lat.y0) / grid, (x1 - lat.x0) / grid, (y1 - lat.y0) / grid)
                  for x0, y0, x1, y1 in boxes]
+        bound_cache: dict[int, float] = {}
+        min_layer_cost = min(self.layer_cost)
 
         def bound(index: int) -> float:
+            cached = bound_cache.get(index)
+            if cached is not None:
+                return cached
             ix, iy = index % nx, index // nx
             best = math.inf
             for gx0, gy0, gx1, gy1 in goals:
@@ -429,7 +472,9 @@ class _Router:
                 if d < best:
                     best = d
             # A pad between nodes is entered one node away from its centre.
-            return max(0.0, best - SQRT2) * min(self.layer_cost)
+            estimate = max(0.0, best - SQRT2) * min_layer_cost
+            bound_cache[index] = estimate
+            return estimate
 
         cost = {node: 0.0 for node in tree}
         came: dict[tuple[int, int], tuple[int, int]] = {}
@@ -537,6 +582,7 @@ def route(
     allow_vias: bool = True,
     passes: int = 4,
     policy: Policy | None = None,
+    preferred: list[str] | None = None,
 ) -> Result:
     """Route `nets` (all nets with two pads or more when None), first to last.
 
@@ -561,18 +607,52 @@ def route(
     layer_cost = tuple(layer_cost) if layer_cost else (1.0,) * layers
     router = _Router(bounds, list(pads), list(obstacles), policy, grid, layers, via_cost, layer_cost)
 
+    base_order = list(order)
+    preferred_order = [n for n in dict.fromkeys(preferred or []) if n in base_order]
     best: Result | None = None
+    best_score: tuple[float, ...] | None = None
+    tried_orders: set[tuple[str, ...]] = set()
+    retry_variant = 1
     for attempt in range(max(1, passes)):
+        order_key = tuple(order)
+        if order_key in tried_orders:
+            break
+        tried_orders.add(order_key)
         result = router.run(order)
         result.passes = attempt + 1
-        if best is None or len(result.failed) < len(best.failed):
+        failed_nets = len({net for net, _ in result.failed})
+        route_cost = sum(
+            math.hypot(x2 - x1, y2 - y1) * layer_cost[layer]
+            for _net, layer, x1, y1, x2, y2 in result.tracks
+        ) + via_cost * len(result.vias)
+        score = (failed_nets, len(result.failed), route_cost)
+        if best_score is None or score < best_score:
             best = result
+            best_score = score
         if not result.failed:
             break
         failed = list(dict.fromkeys(net for net, _ in result.failed))
-        again = failed + [n for n in order if n not in failed]
-        if again == order:
+        priority = [n for n in preferred_order if n not in failed]
+        tail = [n for n in base_order if n not in failed and n not in priority]
+        again = None
+        while retry_variant <= max(2, passes * 2):
+            if retry_variant == 1:
+                candidate_tail = list(tail)
+            elif retry_variant == 2:
+                candidate_tail = list(reversed(tail))
+            elif tail:
+                shift = (retry_variant - 2) % len(tail)
+                candidate_tail = tail[shift:] + tail[:shift]
+            else:
+                candidate_tail = []
+            retry_variant += 1
+            candidate = failed + priority + candidate_tail
+            if tuple(candidate) not in tried_orders:
+                again = candidate
+                break
+        if again is None:
             break
         order = again
-    best.passes = attempt + 1
+    assert best is not None
+    best.passes = len(tried_orders)
     return best

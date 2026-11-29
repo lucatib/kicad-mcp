@@ -316,14 +316,47 @@ def begin_commit(board):
     return Commit(board._kicad.send(command, BeginCommitResponse).id)
 
 
+def end_commit(board, commit, message: str = "", drop: bool = False) -> None:
+    """Push (or with `drop`, cancel) a commit, naming its document.
+
+    EndCommit has the same rule as BeginCommit: with more than one editor open
+    KiCad 10 answers "EndCommit without a document specified is not allowed
+    when multiple editors are open", and the commit stays open. kipy 0.8's
+    EndCommit declares id, action and message only; the header is field 4
+    (an ItemHeader, as kicad-python 0.9 declares it), added as raw bytes.
+    """
+    if not (hasattr(board, "_doc") and hasattr(board, "_kicad")):
+        if drop:  # not a kipy Board (a stand-in): use its own
+            board.drop_commit(commit)
+        else:
+            board.push_commit(commit, message)
+        return
+    from kipy.proto.common.commands.editor_commands_pb2 import (
+        CommitAction, EndCommit, EndCommitResponse)
+    from kipy.proto.common.types import base_types_pb2
+
+    command = EndCommit()
+    command.id.CopyFrom(commit.id)
+    command.action = CommitAction.CMA_DROP if drop else CommitAction.CMA_COMMIT
+    if not drop:
+        command.message = message
+    header = base_types_pb2.ItemHeader()
+    header.document.CopyFrom(board._doc)
+    payload = header.SerializeToString()
+    raw = command.SerializeToString() + bytes([(4 << 3) | 2]) + _varint(len(payload)) + payload
+    command = EndCommit()
+    command.ParseFromString(raw)
+    board._kicad.send(command, EndCommitResponse)
+
+
 def _commit(board, message: str, change) -> None:
     commit = begin_commit(board)
     try:
         change()
     except BaseException:
-        board.drop_commit(commit)
+        end_commit(board, commit, drop=True)
         raise
-    board.push_commit(commit, message)
+    end_commit(board, commit, message)
 
 
 def _layer(name: str):
