@@ -50,7 +50,9 @@ def _build_globals() -> dict[str, Any]:
     try:
         import pcbnew
 
-        env["pcbnew"] = pcbnew
+        from .pcb_file import guard_pcbnew
+
+        env["pcbnew"] = guard_pcbnew(pcbnew)
     except Exception:  # noqa: BLE001 - optional
         env["pcbnew"] = None
 

@@ -28,6 +28,34 @@ POISONED_REMEDY = ("Restart the KiCad MCP server (Reconnect it in /mcp, or resta
                    "To take items off a board in run_kicad_script use board.Delete(item), not board.Remove(item).")
 
 
+# pcbnew functions that segfault outside the PCB editor (seen on KiCad 10.0.8):
+# a segfault cannot be caught, so one call takes the whole server down. Each
+# becomes a function that raises instead, naming what to use.
+_CRASHING = {
+    "WriteDRCReport": ("pcbnew.WriteDRCReport crashes the process outside the PCB editor "
+                       "(a NULL dereference, even on an empty BOARD()), which kills this server. "
+                       "Use the run_drc tool instead.",
+                       "Use the run_drc tool: it runs DRC through kicad-cli in its own process."),
+}
+
+
+def guard_pcbnew(pcbnew):
+    """Swap pcbnew's crashing functions for ones that raise. The module is shared
+    by the whole process, so this covers scripts that `import pcbnew` themselves."""
+    for name, (message, remedy) in _CRASHING.items():
+        original = getattr(pcbnew, name, None)
+        if original is None or getattr(original, "_kicad_mcp_guard", False):
+            continue
+
+        def refuse(*_args, _message=message, _remedy=remedy, **_kwargs):
+            raise ToolInputError(_message, remedy=_remedy)
+
+        refuse._kicad_mcp_guard = True
+        refuse.__name__ = name
+        setattr(pcbnew, name, refuse)
+    return pcbnew
+
+
 def pcbnew_poisoned(pcbnew) -> bool:
     """True once pcbnew's SWIG layer in this process returns raw SwigPyObject.
 
@@ -64,7 +92,7 @@ def _pcbnew():
             "usually after board.Remove() of an item that was then garbage-collected.",
             remedy=POISONED_REMEDY,
         )
-    return pcbnew
+    return guard_pcbnew(pcbnew)
 
 
 def require_board_file(path: str | Path) -> Path:

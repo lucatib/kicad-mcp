@@ -11,6 +11,7 @@ Errors are returned as data, never raised as protocol errors. A model can act on
 
 from __future__ import annotations
 
+import faulthandler
 import fnmatch
 import functools
 import traceback
@@ -1228,6 +1229,8 @@ def run_kicad_script(code: str, timeout: int = 30) -> dict:
     a removed item that Python later frees breaks pcbnew for the whole server process
     (every board tool then fails with SwigPyObject errors until the server restarts);
     the result reports `pcbnew_broken` if that happened.
+    For DRC use the run_drc tool: pcbnew.WriteDRCReport segfaults outside the PCB
+    editor, so here it raises instead.
 
     This runs arbitrary local code with your privileges. Do not import kipy.schematic - it is broken in kipy 0.7.1 and KiCad 10 has no schematic API anyway.
     """
@@ -1237,6 +1240,10 @@ def run_kicad_script(code: str, timeout: int = 30) -> dict:
 
 
 def main() -> None:
+    # A native crash in pcbnew kills the process without a Python traceback, and
+    # pcbnew's stripped frames make the core dump hard to read. faulthandler puts
+    # the Python stack of every thread on stderr, i.e. in the MCP server log.
+    faulthandler.enable(all_threads=True)
     mcp.run(transport="stdio")
 
 
