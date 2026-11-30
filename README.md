@@ -140,6 +140,13 @@ The server finds `KiCad.app` in `/Applications`, `/Applications/KiCad*/` and
 set `KICAD_MCP_KICAD_ROOT` to `KiCad.app` or to the folder holding it. Settings
 are read from `~/Library/Preferences/kicad`.
 
+### Updating
+
+The package is installed editable, so `git pull` updates the code. Run the
+`pip install -e .` line again after a pull that adds a dependency (`numpy` is
+one, used by the autorouter), then restart the server (see
+[A server running old code](#a-server-running-old-code)).
+
 ## MCP client configuration
 
 ```json
@@ -166,6 +173,11 @@ On Linux and macOS the command is the venv's `bin/python`, e.g.
 `list_board_shapes`; live only:
 `get_selection`; files: `validate_board_outline`, `run_drc`, `render_pcb_3d`
 
+**Board editing** — `update_board_from_schematic`, `place_footprints`,
+`add_board_footprint`, `set_board_outline`, `extend_board`, `set_net_classes`
+
+**Routing** — `route_board`, `unroute_board`
+
 **Schematic** (files; works with KiCad closed) — `open_schematic`,
 `list_schematic_symbols`, `find_project_files`, `schematic_netlist`, `run_erc`,
 `export_bom`, `export_schematic`, `list_variants`
@@ -173,7 +185,8 @@ On Linux and macOS the command is the venv's `bin/python`, e.g.
 **Symbol libraries** — `list_symbol_libraries`, `search_symbols`, `get_symbol_pins`,
 `create_library_symbol`
 
-**Footprint libraries** — `search_footprints`, `get_library_footprint`
+**Footprint libraries** — `search_footprints`, `get_library_footprint`,
+`create_library_footprint`
 
 **Generation** — `create_pinout_schematic`
 
@@ -232,6 +245,31 @@ folder is in no KiCad project.
 The schematic tools find a project's own libraries from the schematic's path,
 so `add_symbol_to_schematic` places `proj:LevelShifter_BSS138_4ch` without a
 `project_dir`.
+
+### Drawing a footprint: `create_library_footprint`
+
+For a part that needs no more than plain pads in the right places: wire pads of
+a transformer, a custom connector, test points.
+
+```json
+{
+  "project_dir": "C:/proj",
+  "library": "proj",
+  "name": "Wire_Pads_1x02",
+  "pads": [
+    {"number": "1", "x": 0, "y": 0, "size": 2.0, "drill": 1.0},
+    {"number": "2", "x": 5.08, "y": 0, "size": 2.0, "drill": 1.0}
+  ]
+}
+```
+
+Sizes are in mm, y pointing down. A pad with no `drill` is a surface pad on the
+front. `shape` is `circle`, `rect`, `oval` or `roundrect`; by default pad "1" is
+a rectangle and the others are round, or oval when their two sides differ. `outline`
+sets the silkscreen box, with the courtyard 0.25 mm outside it. The footprint
+goes to `<library>.pretty` in the project folder, and a new library is added to
+the project's `fp-lib-table`. A name the library already has, or the nickname
+of a global library, is refused.
 
 ### Generating a schematic from a pinout
 
@@ -577,6 +615,130 @@ What it reports:
   unique or channel designators worked out with no board to read them from.
 
 The full report is `import_report.json` in the project folder.
+
+### What is selected: `get_selection`
+
+Each selected item comes with its raw data. When it matches a footprint of the
+open board, by uuid or else by position, it also gets the reference, value,
+library id, layer and rotation, and `match_status` says how it matched.
+
+### From schematic to board: `update_board_from_schematic`
+
+```json
+{"schematic": "C:/proj/board.kicad_sch"}
+```
+
+KiCad's "Update PCB from Schematic", with the PCB editor closed. The board
+defaults to the `.kicad_pcb` of the same name and is created when missing.
+Footprints already there keep their place, one whose Footprint field changed is
+swapped where it stood, ones whose symbol is gone are removed, and new ones are
+parked in rows below the board. Tracks are left as they are. Parts with no
+footprint, or one no library has, are listed in `without_footprint` and
+`unresolved`.
+
+### Placing and shaping the board
+
+`place_footprints` moves, turns and flips footprints:
+
+```json
+{"board": "C:/proj/board.kicad_pcb",
+ "placements": [{"reference": "J1", "x": 100.0, "y": 80.0, "angle": 90, "side": "front"}]}
+```
+
+With `drag_tracks`, track ends sitting on the moved pads move with them. On a
+file it returns each footprint's box, to check for overlaps.
+
+`add_board_footprint` adds a part with no symbol (a mounting hole, a fiducial, a
+logo), marked "not in schematic". `set_board_outline` replaces everything on
+`Edge.Cuts`, cutouts included, with a rectangle, optionally with rounded
+corners. `extend_board` moves sides of the existing outline (`"bottom": 10` adds
+10 mm; negative values shrink). Footprints and tracks stay put; zones and rule
+areas that run along a moving side follow it. A rounded corner on a moving side
+is refused.
+
+`set_net_classes` writes net classes and their net patterns to the project:
+
+```json
+{"board": "C:/proj/board.kicad_pcb",
+ "classes": [{"name": "HiPower", "track_width": 0.8, "clearance": 0.25,
+              "nets": ["/Power supply/*"]}]}
+```
+
+It also saves the board file, so it refuses a board open in KiCad (see
+[A board open in KiCad](#a-board-open-in-kicad)).
+
+### Autorouting: `route_board`
+
+```json
+{"board": "C:/proj/board.kicad_pcb", "nets": ["/MCU/*"], "grid": 0.254,
+ "keep_existing": true, "dry_run": true}
+```
+
+A grid maze router. Tracks get their net class's width and clearance, plus the
+custom rules of the `.kicad_dru` beside the board: `clearance`,
+`physical_clearance` and `hole_clearance`, `edge_clearance`, `track_width`, and
+disallowed tracks or vias per layer and net. A rule whose condition the reader
+does not model is skipped and listed in `rules_not_understood`, so check the
+result with `run_drc`.
+
+Filled copper zones and track or via keepout areas are obstacles. Unfilled
+copper zones are filled in memory for planning, and when the router writes the
+board file it refills the zones.
+
+| Option | Meaning |
+|---|---|
+| `nets`, `exclude` | names or globs of the nets to route or leave out |
+| `keep_existing` | keep the chosen nets' tracks and add only what is missing; without it they are routed again |
+| `first` | nets to route first; otherwise short nets go first |
+| `grid` | lattice spacing in mm (default 0.635); finer finds more ways through and takes longer |
+| `layer_cost`, `via_cost` | cost per copper layer, front first; cost of a via in mm of track |
+| `allow_vias` | `false` changes layer only at through-hole pads |
+| `edge_clearance` | copper to board edge in mm; by default the board's setting |
+| `passes` | maximum number of attempts (default 4) |
+| `dry_run` | report without writing |
+
+When a pass leaves connections unrouted, the next one starts again with the
+failed nets first and the others in a different order. The best pass wins: the
+fewest failed nets, then the fewest failed connections, then the cheapest
+route. What could not be reached is listed in `failed`. The router does not
+shove tracks aside, and it does not route differential pairs or tune lengths.
+
+**Speed.** Obstacles are marked with numpy, so a large filled zone costs a
+fraction of a second per mask. Without numpy the router falls back to plain
+Python loops, which on such a zone can take hours. Large jobs also route nets in
+parallel, one process per CPU, in windows of 32 nets. A net whose copper comes
+too close to a net accepted earlier in its window is routed again, in order.
+These conflicts limit the gain: in one pass over 70 nets, 32 of them were routed
+again, and the pass took 143 s in parallel against 226 s one net at a time (a
+single measurement on a 32-thread machine under other load). Parallel passes
+give the same result with any number of processes, also when no process pool
+can start. Small jobs, and machines with one CPU, route one net after another,
+without windows.
+
+`unroute_board` removes the tracks and vias of the matching `nets`, or all of
+them.
+
+### A board open in KiCad
+
+`place_footprints`, `extend_board`, `route_board` and `unroute_board` work on
+the open board when the file they are given is the one in KiCad's PCB editor.
+The change is a single undo step, and saving it is up to you. `route_board`
+plans on a temporary copy first.
+
+KiCad's lock file (`~name.kicad_pcb.lck`) shows that an editor holds a board. If
+the lock is there and the board cannot be reached live (KiCad busy, the API
+server off, another board in the editor), these four tools refuse to edit the
+file. `update_board_from_schematic`, `add_board_footprint`,
+`set_board_outline` and `set_net_classes` only edit files, so they refuse any
+locked board. Delete a
+lock only if KiCad is really closed and left it behind.
+
+### A server running old code
+
+Python keeps the modules it loaded at start, so after a `git pull` a running
+server still runs the old code. `kicad_status` reports this as `server.code`:
+`current` or `stale`. Errors from a stale server carry a `stale_server` entry.
+Reconnect the server in `/mcp`, or restart the client.
 
 ## Two things to know about KiCad 10
 
