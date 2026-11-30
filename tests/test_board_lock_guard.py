@@ -91,6 +91,18 @@ def test_file_only_writers_refuse_a_locked_board(board):
     assert out["error"] == "ToolInputError"
 
 
+def test_set_net_classes_refuses_a_locked_board_and_writes_nothing(board):
+    project = board.with_suffix(".kicad_pro")
+    project.write_text("{}\n")
+    _lock(board)
+    before = board.read_text()
+    out = server.set_net_classes(str(board), [{"name": "HV", "track_width": 0.8, "nets": ["HV_*"]}])
+    assert out["error"] == "ToolInputError"
+    assert "open in a KiCad PCB editor" in out["message"]
+    assert board.read_text() == before
+    assert project.read_text() == "{}\n"
+
+
 def test_update_from_schematic_refuses_the_locked_board_beside_it(board):
     sch = board.with_suffix(".kicad_sch")
     sch.write_text("(kicad_sch (version 20250114) (generator test))\n")

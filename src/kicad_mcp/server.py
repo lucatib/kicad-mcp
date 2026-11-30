@@ -1227,8 +1227,10 @@ def set_net_classes(board: str, classes: list[dict]) -> dict:
     class of every other net. Classes not named in the call are left alone.
 
     Returns which nets ended up in which class. route_board and DRC both use
-    these widths and clearances.
+    these widths and clearances. The board and project files are written, so a
+    board open in KiCad's PCB editor is refused.
     """
+    _refuse_if_open(board)
     return board_edit.set_net_classes(board, classes)
 
 
