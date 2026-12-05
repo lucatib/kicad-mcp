@@ -23,7 +23,7 @@ from mcp.server.mcpserver import Image, MCPServer
 from . import freshness  # first: its snapshot of src/ is the code this process loads
 from . import cli as kcli
 from .altium import importer as _altium_importer
-from . import board_edit, hierarchy, pcb_common, pcb_file, pcb_live, selection, units
+from . import board_edit, freerouting, hierarchy, pcb_common, pcb_file, pcb_live, selection, units
 from .discovery import find_install, find_installs
 from .editor import SchematicEditor, add_decoupling_capacitors as _add_decoupling_capacitors
 from .errors import KicadMcpError, NoEditorOpenError, ToolInputError
@@ -42,7 +42,14 @@ mcp = MCPServer(
         "Tools for KiCad 10. Live PCB access needs KiCad running with the PCB "
         "editor open; schematic tools work on files and need neither. "
         "Call kicad_status first if anything is unexpected. "
-        "All PCB dimensions are millimetres."
+        "All PCB dimensions are millimetres. "
+        "Read designs through these tools (schematic_netlist, list_schematic_symbols, "
+        "get_symbol_pins, list_nets, ...), not through exported PDFs or images: "
+        "the tools give exact nets, pins and values. "
+        "route_board autoroutes with a built-in grid router or, with "
+        "router='freerouting', with Freerouting (better on dense boards); "
+        "kicad_status says whether Freerouting is installed and up to date, "
+        "and install_freerouting installs the latest release."
     ),
 )
 
@@ -164,11 +171,13 @@ def kicad_status() -> dict:
     except Exception as exc:  # noqa: BLE001
         out["pcbnew"] = {"available": False, "reason": str(exc)}
 
+    out["freerouting"] = freerouting.status()
     out["capabilities"] = {
         "live_pcb": out["live"].get("board_open", False),
         "headless_pcb": out["pcbnew"]["available"],
         "schematic_files": True,
         "schematic_ipc": False,
+        "freerouting": out["freerouting"]["installed"] is not None,
     }
     out["notes"] = [
         "KiCad 10 has no schematic IPC API; schematic tools are file-based.",
@@ -1236,12 +1245,25 @@ def set_net_classes(board: str, classes: list[dict]) -> dict:
 
 @mcp.tool()
 @tool_result
-def route_board(board: str, nets: list[str] | None = None, exclude: list[str] | None = None,
-                first: list[str] | None = None, grid: float = 0.635, via_cost: float = 10.0,
+def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
+                exclude: list[str] | None = None, first: list[str] | None = None,
+                grid: float = 0.635, via_cost: float = 10.0,
                 layer_cost: list[float] | None = None, allow_vias: bool = True,
-                passes: int = 4, edge_clearance: float | None = None,
-                keep_existing: bool = False, dry_run: bool = False) -> dict:
-    """Autoroute a .kicad_pcb with the built-in grid router.
+                passes: int | None = None, edge_clearance: float | None = None,
+                keep_existing: bool = False, threads: int | None = None,
+                optimize: bool = True, timeout: float = 600.0, dry_run: bool = False) -> dict:
+    """Autoroute a .kicad_pcb with the built-in grid router or with Freerouting.
+
+    `router` is "grid" (built in, default) or "freerouting": Freerouting
+    pushes and rips up tracks, so it completes dense SMD boards the grid router
+    cannot. It needs Freerouting installed (kicad_status says; install_freerouting
+    installs the latest). With it: every net is routed (`nets`, `exclude` and
+    `first` are refused); without `keep_existing` all tracks are taken up first;
+    `passes` caps its autorouter passes (default 100), `threads` its threads
+    (default all cores), `optimize` False skips its optimizer pass, and
+    `timeout` (s) stops it, losing the run. It follows net class widths,
+    clearances and via sizes, not the .kicad_dru custom rules. The rest of
+    this text is about the grid router.
 
     When `board` is the file open in KiCad's PCB editor the routing is planned
     on a copy and laid on the open board, live, as one undo step (save it from
@@ -1275,10 +1297,40 @@ def route_board(board: str, nets: list[str] | None = None, exclude: list[str] | 
     options = dict(nets=nets, exclude=exclude, first=first, grid=grid, via_cost=via_cost,
                    layer_cost=layer_cost, allow_vias=allow_vias, passes=passes,
                    edge_clearance=edge_clearance, keep_existing=keep_existing)
+    if router == "freerouting":
+        board_edit._check_freerouting_options(options)
+        fr = dict(keep_existing=keep_existing, passes=passes, threads=threads,
+                  optimize=optimize, timeout=timeout, dry_run=dry_run)
+        live = _live_for(board)
+        if live is not None:
+            return board_edit.freeroute_live(live, Path(board).resolve(), **fr)
+        return board_edit.freeroute(board, **fr)
+    if router != "grid":
+        raise ToolInputError(f"Unknown router {router!r}.", remedy="Use 'grid' or 'freerouting'.")
     live = _live_for(board)
     if live is not None:
         return board_edit.route_live(live, Path(board).resolve(), dry_run=dry_run, **options)
     return board_edit.route(board, dry_run=dry_run, **options)
+
+
+@mcp.tool()
+@tool_result
+def install_freerouting(force: bool = False) -> dict:
+    """Install the latest Freerouting release, for route_board(router="freerouting").
+
+    Downloads the CLI build for this platform (it brings its own Java) from
+    github.com/freerouting/freerouting, checks it against the release's
+    published SHA-256 and unpacks it in a folder of its own, one per version;
+    route_board then uses the newest. Does nothing when the latest is already
+    installed, unless `force`. kicad_status shows the installed and latest versions.
+    """
+    out = freerouting.install_latest(force=force)
+    out["install_root"] = str(freerouting.install_root())
+    inst = freerouting.find()
+    if inst is not None and inst.source == "env":
+        out["note"] = (f"KICAD_MCP_FREEROUTING is set, so route_board keeps using {inst.path}; "
+                       "unset it to use this install.")
+    return out
 
 
 @mcp.tool()

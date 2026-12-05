@@ -165,7 +165,7 @@ On Linux and macOS the command is the venv's `bin/python`, e.g.
 
 ## Tools
 
-**Environment** — `kicad_status`
+**Environment** — `kicad_status`, `install_freerouting`
 
 **PCB** (the board open in KiCad, or a saved `.kicad_pcb` via `path`) —
 `get_board_summary`, `list_footprints`, `get_footprint`, `list_nets`,
@@ -674,7 +674,8 @@ It also saves the board file, so it refuses a board open in KiCad (see
  "keep_existing": true, "dry_run": true}
 ```
 
-A grid maze router. Tracks get their net class's width and clearance, plus the
+Two routers: the built-in grid maze router (`"router": "grid"`, the default) and
+Freerouting (below). With the grid router, tracks get their net class's width and clearance, plus the
 custom rules of the `.kicad_dru` beside the board: `clearance`,
 `physical_clearance` and `hole_clearance`, `edge_clearance`, `track_width`, and
 disallowed tracks or vias per layer and net. A rule whose condition the reader
@@ -714,6 +715,26 @@ single measurement on a 32-thread machine under other load). Parallel passes
 give the same result with any number of processes, also when no process pool
 can start. Small jobs, and machines with one CPU, route one net after another,
 without windows.
+
+**Freerouting.** `router="freerouting"` hands the
+board to [Freerouting](https://github.com/freerouting/freerouting): the board
+goes out as Specctra DSN, Freerouting routes it (pushing and ripping up tracks,
+so dense boards complete), and the session comes back through pcbnew's SES
+import. It routes every net and follows net class widths, clearances and via
+sizes, not `.kicad_dru` rules, so check the result with `run_drc`.
+
+```json
+{"board": "C:/proj/board.kicad_pcb", "router": "freerouting", "keep_existing": true}
+```
+
+`install_freerouting` downloads the latest Freerouting CLI release for the
+platform (it carries its own Java), checks it against the release's SHA-256
+list and unpacks it in `%LOCALAPPDATA%\kicad-mcp\freerouting\<version>`
+(`~/.local/share/...` on Linux, `~/Library/Application Support/...` on macOS).
+`kicad_status` reports the installed version and the latest on GitHub, with
+`up_to_date`. To use another copy, set `KICAD_MCP_FREEROUTING` to a
+`freerouting-cli` executable or a Freerouting `.jar` (Java 21+ via `JAVA_HOME`
+or `PATH`). It runs with no console window.
 
 `unroute_board` removes the tracks and vias of the matching `nets`, or all of
 them.

@@ -17,11 +17,12 @@ from __future__ import annotations
 import fnmatch
 import json
 import math
+import os
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from . import autoroute, cli as kcli, drc_rules, hierarchy, pcb_file, pcb_live, sexpr
+from . import autoroute, cli as kcli, drc_rules, freerouting, hierarchy, pcb_file, pcb_live, sexpr
 from .errors import ToolInputError
 from .footprints import SUFFIX, FootprintIndex
 from .library import _before_close, _inline, _parse, _read, _usable
@@ -990,7 +991,7 @@ def route(
     via_cost: float = 10.0,
     layer_cost: list[float] | None = None,
     allow_vias: bool = True,
-    passes: int = 4,
+    passes: int | None = 4,
     edge_clearance: float | None = None,
     keep_existing: bool = False,
     dry_run: bool = False,
@@ -1002,6 +1003,7 @@ def route(
     and only the missing connections are added. Filled copper zones and track/via keepout areas
     are obstacles; unfilled copper zones are filled on the in-memory board for planning.
     """
+    passes = 4 if passes is None else passes
     with pcb_file._LOCK:
         pcbnew, pcb, path = _open(board)
         out, tracks, vias, taken_up = _plan_route(
@@ -1042,10 +1044,113 @@ def route_live(live, path: Path, dry_run: bool = False, **kwargs) -> dict:
         if pcb is None:
             raise ToolInputError("pcbnew could not load a copy of the open board.",
                                  remedy="Check that the board opens in KiCad 10.")
+        if kwargs.get("passes") is None:
+            kwargs["passes"] = 4
         out, tracks, vias, taken_up = _plan_route(pcbnew, pcb, path.with_suffix(".kicad_dru"), **kwargs)
         removed = [t.m_Uuid.AsString() for t in taken_up]
         layers = {layer: str(pcb.GetLayerName(layer)) for layer in {t[1] for t in tracks}}
         tracks = [(net, layers[layer], *rest) for net, layer, *rest in tracks]
+    if not dry_run:
+        pcb_live.apply_route(live, removed, tracks, vias)
+    return {"board": str(path), "live": True, "dry_run": dry_run, **out}
+
+
+# --- Freerouting --------------------------------------------------------------
+#
+# pcbnew exports the board as Specctra DSN (net class widths, clearances and via
+# sizes go with it), Freerouting routes it, and pcbnew's SES import replaces the
+# board's tracks and vias with the session's: those exported as existing wiring
+# come back with it.
+
+def _freeroute(pcbnew, pcb, workdir: Path, keep_existing: bool, passes: int | None,
+               threads: int | None, optimize: bool, timeout: float) -> tuple[dict, list[str]]:
+    """Route `pcb` in place with Freerouting; returns the report and the ids of the tracks it had."""
+    before = list(pcb.GetTracks())
+    ids = [t.m_Uuid.AsString() for t in before]
+    if not keep_existing:
+        for t in before:
+            pcb.Delete(t)
+    del before
+    pcb.BuildConnectivity()
+    dsn, ses = workdir / "board.dsn", workdir / "board.ses"
+    if not pcbnew.ExportSpecctraDSN(pcb, str(dsn)):
+        raise ToolInputError("pcbnew could not export the board as Specctra DSN.",
+                             remedy="Check that every footprint has pads on copper and the outline is closed "
+                                    "(validate_board_outline); try File > Export > Specctra DSN in KiCad.")
+    run = freerouting.run(dsn, ses, passes=100 if passes is None else passes,
+                          threads=threads or os.cpu_count() or 1, optimize=optimize, timeout=timeout)
+    if not pcbnew.ImportSpecctraSES(pcb, str(ses)):
+        raise ToolInputError("pcbnew could not import Freerouting's session file.",
+                             remedy="Check the Freerouting version with kicad_status.")
+    pcb.BuildConnectivity()
+    tracks = [t for t in pcb.GetTracks() if t.Type() != pcbnew.PCB_VIA_T]
+    vias = [t for t in pcb.GetTracks() if t.Type() == pcbnew.PCB_VIA_T]
+    out = {
+        "router": "freerouting",
+        "freerouting_version": run["version"],
+        "tracks": len(tracks),
+        "vias": len(vias),
+        "length_mm": round(sum(_mm(t.GetLength()) for t in tracks), 2),
+        "taken_up": 0 if keep_existing else len(ids),
+        "unrouted": run["unrouted"],
+        "violations": run["violations"],
+        "unconnected": int(pcb.GetConnectivity().GetUnconnectedCount(False)),
+        "seconds": run["seconds"],
+        "log_tail": run["log_tail"],
+        "notes": ["Freerouting follows the net classes' widths and clearances; the custom rules "
+                  "in .kicad_dru are not exported to it. Check the result with run_drc."],
+    }
+    return out, ids
+
+
+def _check_freerouting_options(options: dict) -> None:
+    grid_only = [k for k in ("nets", "exclude", "first") if options.get(k)]
+    if grid_only:
+        raise ToolInputError(
+            f"router='freerouting' routes every net; it does not take {', '.join(grid_only)}.",
+            remedy="Leave them out (keep_existing=True keeps the tracks already laid), or use router='grid'.")
+
+
+def freeroute(board: str | Path, keep_existing: bool = False, passes: int | None = None,
+              threads: int | None = None, optimize: bool = True, timeout: float = 600.0,
+              dry_run: bool = False) -> dict:
+    """Route a .kicad_pcb file with Freerouting (KiCad closed)."""
+    with pcb_file._LOCK, tempfile.TemporaryDirectory(prefix="kicad-mcp-freerouting-") as tmp:
+        pcbnew, pcb, path = _open(board)
+        out, _ = _freeroute(pcbnew, pcb, Path(tmp), keep_existing, passes, threads, optimize, timeout)
+        if not dry_run:
+            copper_zones = [zone for zone in pcb.Zones() if not zone.GetIsRuleArea()]
+            if copper_zones:
+                pcbnew.ZONE_FILLER(pcb).Fill(copper_zones)
+            _save(pcbnew, pcb, path)
+    return {"board": str(path), "dry_run": dry_run, **out}
+
+
+def freeroute_live(live, path: Path, keep_existing: bool = False, passes: int | None = None,
+                   threads: int | None = None, optimize: bool = True, timeout: float = 600.0,
+                   dry_run: bool = False) -> dict:
+    """`freeroute` on the board open in KiCad: routed on a saved copy, laid as one undo step."""
+    with pcb_file._LOCK, tempfile.TemporaryDirectory(prefix="kicad-mcp-freerouting-") as tmp:
+        copy = Path(tmp) / path.name
+        live.save_as(str(copy), overwrite=True, include_project=True)
+        pcbnew = pcb_file._pcbnew()
+        pcb = pcbnew.LoadBoard(str(copy))
+        if pcb is None:
+            raise ToolInputError("pcbnew could not load a copy of the open board.",
+                                 remedy="Check that the board opens in KiCad 10.")
+        work = Path(tmp) / "route"
+        work.mkdir()
+        out, removed = _freeroute(pcbnew, pcb, work, keep_existing, passes, threads, optimize, timeout)
+        tracks, vias = [], []
+        for t in pcb.GetTracks():
+            net = str(t.GetNetname())
+            if t.Type() == pcbnew.PCB_VIA_T:
+                p = t.GetPosition()
+                vias.append((net, _mm(p.x), _mm(p.y), _mm(t.GetWidth(pcbnew.F_Cu)), _mm(t.GetDrillValue())))
+            else:
+                a, b = t.GetStart(), t.GetEnd()
+                tracks.append((net, str(pcb.GetLayerName(t.GetLayer())),
+                               _mm(a.x), _mm(a.y), _mm(b.x), _mm(b.y), _mm(t.GetWidth())))
     if not dry_run:
         pcb_live.apply_route(live, removed, tracks, vias)
     return {"board": str(path), "live": True, "dry_run": dry_run, **out}
