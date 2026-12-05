@@ -23,7 +23,7 @@ from mcp.server.mcpserver import Image, MCPServer
 from . import freshness  # first: its snapshot of src/ is the code this process loads
 from . import cli as kcli
 from .altium import importer as _altium_importer
-from . import board_edit, freerouting, hierarchy, pcb_common, pcb_file, pcb_live, selection, units
+from . import board_edit, circuit, freerouting, hierarchy, pcb_common, pcb_file, pcb_live, selection, units
 from .discovery import find_install, find_installs
 from .editor import SchematicEditor, add_decoupling_capacitors as _add_decoupling_capacitors
 from .errors import KicadMcpError, NoEditorOpenError, ToolInputError
@@ -43,9 +43,12 @@ mcp = MCPServer(
         "editor open; schematic tools work on files and need neither. "
         "Call kicad_status first if anything is unexpected. "
         "All PCB dimensions are millimetres. "
-        "Read designs through these tools (schematic_netlist, list_schematic_symbols, "
-        "get_symbol_pins, list_nets, ...), not through exported PDFs or images: "
-        "the tools give exact nets, pins and values. "
+        "Read designs through these tools, not through exported PDFs or images: "
+        "the tools give exact nets, pins and values. For questions about parts and "
+        "nets ('what is around the shunt', 'which parts set the buck's output') use "
+        "find_parts to locate parts by description, value or value range, and "
+        "circuit_around to see what is wired to a part or net; schematic_netlist "
+        "is the whole design at once. "
         "route_board autoroutes with a built-in grid router or, with "
         "router='freerouting', with Freerouting (better on dense boards); "
         "kicad_status says whether Freerouting is installed and up to date, "
@@ -377,14 +380,39 @@ def open_schematic(path: str) -> dict:
 @mcp.tool()
 @tool_result
 def list_schematic_symbols(path: str, reference: str | None = None,
-                           value: str | None = None, limit: int = 300) -> dict:
-    """List symbols placed in a .kicad_sch file, with reference, value, lib_id, position and footprint. Filter with glob patterns."""
-    sch = Schematic.load(path)
-    items = [
-        s.to_dict() for s in sch.symbols()
-        if _match(s.reference, reference) and _match(s.value, value)
-    ]
-    return _cap(items, limit)
+                           value: str | None = None, sheet: str | None = None,
+                           hierarchy: bool = True, include_power: bool = False,
+                           limit: int = 300, offset: int = 0) -> dict:
+    """List symbols placed in a schematic and, by default, in every sheet below it.
+
+    Each has reference, value, lib_id, position, footprint, its sheet (name
+    path such as "/Motori 24V/") and file. A sheet used twice lists its
+    symbols once per use, with that use's reference. `hierarchy` False lists
+    only `path` itself. Power symbols (#PWR, #FLG) are left out unless
+    `include_power`. `reference`, `value` and `sheet` are globs. Page with
+    `offset`/`limit`. For a search by description or value range use find_parts.
+    """
+    from .schematic import hierarchy_symbols  # noqa: PLC0415
+    if hierarchy:
+        found = hierarchy_symbols(path)
+    else:
+        sch = Schematic.load(path)
+        found = [(sym, "/", str(sch.path)) for sym in sch.symbols()]
+    items = []
+    for sym, sheet_names, file in found:
+        if not include_power and sym.reference.startswith("#"):
+            continue
+        if not (_match(sym.reference, reference) and _match(sym.value, value) and _match(sheet_names, sheet)):
+            continue
+        items.append({**sym.to_dict(), "sheet": sheet_names, "file": file})
+    items.sort(key=lambda d: circuit.natural_key(d["reference"]))
+    out = _cap(items[offset:], limit)
+    out["count"] = len(items)
+    if offset:
+        out["offset"] = offset
+    if out.get("truncated"):
+        out["hint"] = f"{len(items) - offset - out['shown']} more: pass offset={offset + out['shown']}, or narrow the filter."
+    return out
 
 
 @mcp.tool()
@@ -402,24 +430,105 @@ def find_project_files(directory: str) -> dict:
 
 @mcp.tool()
 @tool_result
-def schematic_netlist(path: str, include_nodes: bool = True, limit: int = 400,
-                      variant: str | None = None) -> dict:
-    """Export and parse a schematic's netlist via kicad-cli: every component and every net with its connected pins. The most complete view of schematic connectivity available in KiCad 10. `variant` (see list_variants) netlists that design variant instead of the default."""
-    result = kcli.export_netlist(install(), path, variant=variant)
-    if not result.get("output_file"):
-        return {"error": "NetlistFailed", "message": result.get("stderr") or result.get("stdout"),
-                "remedy": "Check the schematic path and that the file is valid."}
-    parsed = kcli.parse_kicadxml_netlist(result["output_file"])
+def schematic_netlist(path: str, include_nodes: bool = True, reference: str | None = None,
+                      net: str | None = None, include_unconnected: bool = False,
+                      limit: int = 400, offset: int = 0, variant: str | None = None) -> dict:
+    """A schematic's netlist via kicad-cli, whole hierarchy: components and nets with their pins.
+
+    `reference` (glob) keeps those components and the nets they touch; `net`
+    (glob on the full name or its last part) keeps those nets and their
+    components. Single-pin "unconnected-(...)" nets are left out unless
+    `include_unconnected`. Components and nets are each paged with
+    `offset`/`limit`; `truncated` says when more remain. `variant` (see
+    list_variants) netlists that design variant. For one part's neighbourhood
+    use circuit_around, for a search find_parts.
+    """
+    import fnmatch  # noqa: PLC0415
+    import tempfile  # noqa: PLC0415
+    with tempfile.TemporaryDirectory(prefix="kicad-mcp-netlist-") as tmp:
+        result = kcli.export_netlist(install(), path, output=Path(tmp) / "netlist.xml", variant=variant)
+        if not result.get("output_file"):
+            return {"error": "NetlistFailed", "message": result.get("stderr") or result.get("stdout"),
+                    "remedy": "Check the schematic path and that the file is valid."}
+        parsed = kcli.parse_kicadxml_netlist(result["output_file"])
     nets = parsed["nets"]
+    comps = parsed["components"]
+    if not include_unconnected:
+        nets = [n for n in nets if not n["name"].startswith("unconnected-")]
+
+    def net_ok(name: str) -> bool:
+        return fnmatch.fnmatchcase(name, net) or fnmatch.fnmatchcase(name.rsplit("/", 1)[-1], net)
+
+    if reference:
+        refs = {c["reference"] for c in comps if fnmatch.fnmatchcase(c["reference"], reference)}
+        nets = [n for n in nets if any(nd["reference"] in refs for nd in n["nodes"])]
+        comps = [c for c in comps if c["reference"] in refs]
+    if net:
+        nets = [n for n in nets if net_ok(n["name"])]
+        refs = {nd["reference"] for n in nets for nd in n["nodes"]}
+        comps = [c for c in comps if c["reference"] in refs]
     if not include_nodes:
         nets = [{k: v for k, v in n.items() if k != "nodes"} for n in nets]
-    return {
-        "source": parsed["source"],
-        "component_count": parsed["component_count"],
-        "net_count": parsed["net_count"],
-        "components": parsed["components"][:limit],
-        "nets": nets[:limit],
+    out = {
+        "source": str(Path(path).resolve()),
+        "component_count": len(comps),
+        "net_count": len(nets),
+        "components": comps[offset:offset + limit],
+        "nets": nets[offset:offset + limit],
     }
+    more = max(len(comps), len(nets)) - (offset + limit)
+    if more > 0:
+        out["truncated"] = True
+        out["hint"] = (f"Showing {offset}..{offset + limit}; pass offset={offset + limit} for the next page, "
+                       "or filter with reference/net.")
+    if offset:
+        out["offset"] = offset
+    return out
+
+
+@mcp.tool()
+@tool_result
+def find_parts(path: str, query: str | None = None, reference: str | None = None,
+               sheet: str | None = None, min_value: float | None = None,
+               max_value: float | None = None, net: str | None = None,
+               limit: int = 50, variant: str | None = None) -> dict:
+    """Find parts anywhere in a design's hierarchy, and the net on each of their pins.
+
+    `path` is the root .kicad_sch. `query` holds terms, each matched as a
+    substring (or a glob with *) against reference, value, footprint, lib_id,
+    description, keywords, sheet name and every field; parts matching more
+    terms come first ("current sense amplifier", "INA*", "0R01").
+    `min_value`/`max_value` keep parts whose value parses as a number in base
+    units ("4K99" 4990, "0R01" 0.01, "100n" 1e-7): reference="R*",
+    max_value=0.1, min_value=0.0001 finds low-ohm shunts and skips 0R links.
+    `reference` and `sheet` are globs, `net` keeps parts with a pin on that net.
+    Then call circuit_around on a part to see what it is wired to.
+    """
+    c = circuit.load(install(), path, variant=variant)
+    return circuit.find_parts(c, query=query, reference=reference, sheet=sheet, min_value=min_value,
+                              max_value=max_value, net=net, limit=limit)
+
+
+@mcp.tool()
+@tool_result
+def circuit_around(path: str, reference: str | None = None, net: str | None = None,
+                   hops: int = 1, max_fanout: int = 12, include_power: bool = False,
+                   limit: int = 120, variant: str | None = None) -> dict:
+    """What is wired to a part or a net: the parts, their pins and the nets between them, `hops` out.
+
+    `path` is the root .kicad_sch; give `reference` (e.g. "R12") or `net` (full
+    hierarchical name, or the last part of it when unique). Hop 1 is the
+    parts on the part's nets (or on the net); each further hop follows the
+    nets of the parts just found. Supply and ground nets, and nets with more
+    than `max_fanout` pins, are not followed but listed in `boundary`, so a
+    shunt's answer is its sense amplifier and filter, not half the board.
+    `include_power` follows supplies too. The part asked about lists every
+    pin, unconnected ones included; the others list the pins on the nets shown.
+    Each net lists its pins as "U5.3 (IN+) INA181".
+    """
+    c = circuit.load(install(), path, variant=variant)
+    return circuit.circuit_around(c, reference=reference, net=net, hops=hops, max_fanout=max_fanout,
+                                  include_power=include_power, limit=limit)
 
 
 @mcp.tool()

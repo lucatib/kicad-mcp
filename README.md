@@ -179,7 +179,8 @@ On Linux and macOS the command is the venv's `bin/python`, e.g.
 **Routing** — `route_board`, `unroute_board`
 
 **Schematic** (files; works with KiCad closed) — `open_schematic`,
-`list_schematic_symbols`, `find_project_files`, `schematic_netlist`, `run_erc`,
+`list_schematic_symbols`, `find_project_files`, `schematic_netlist`, `find_parts`,
+`circuit_around`, `run_erc`,
 `export_bom`, `export_schematic`, `list_variants`
 
 **Symbol libraries** — `list_symbol_libraries`, `search_symbols`, `get_symbol_pins`,
@@ -432,6 +433,39 @@ labels, and `dry_run` to verify without writing.
 
 The output is a normal `.kicad_sch` you can open and keep editing. It is written
 directly, so KiCad does not need to be running.
+
+### Asking about parts and nets: `find_parts`, `circuit_around`
+
+Both read kicad-cli's netlist of the root schematic, so they cover every sheet,
+and they answer in one call what would otherwise mean reading the whole
+netlist or the PDF.
+
+`find_parts` searches reference, value, footprint, lib_id, description,
+keywords, sheet and fields, ranks by the number of terms matched, and gives the
+net on each pin. Values parse as numbers in base units (`4K99` is 4990, `0R01`
+0.01, `100n` 1e-7), so a range finds parts by value:
+
+```json
+{"path": "C:/proj/proj.kicad_sch", "reference": "R*", "max_value": 0.1, "min_value": 0.0001}
+```
+
+finds the low-ohm (shunt) resistors and skips the 0R links.
+
+`circuit_around` shows what is wired to a part or a net, `hops` out: the parts
+with their pins, and each net's pins written as `U5.3 (IN+) INA181`. Supply and
+ground nets, and nets with more than `max_fanout` pins (default 12), are not
+followed but listed in `boundary`, so the shunt's answer is its sense
+amplifier and filter, not the whole board.
+
+```json
+{"path": "C:/proj/proj.kicad_sch", "reference": "R12", "hops": 2}
+```
+
+`list_schematic_symbols` walks the hierarchy from the file it is given
+(`hierarchy: false` for that file alone), with each symbol's sheet and the
+reference of each use of a reused sheet, and leaves out power symbols unless
+`include_power`. `schematic_netlist` takes `reference` and `net` globs and
+pages with `offset`/`limit`, saying `truncated` when more remain.
 
 ### Reading a board with KiCad closed
 

@@ -65,6 +65,24 @@ def _bool(v, default: bool = False) -> bool:
     return text.lower() in ("yes", "true", "1")
 
 
+def _instance(node: sexpr.SExpr) -> SymbolInstance:
+    props = _prop_map(node)
+    at = sexpr.values(node, "at")
+    return SymbolInstance(
+        reference=props.get("Reference", ""),
+        value=props.get("Value", ""),
+        lib_id=str(sexpr.value(node, "lib_id", "")),
+        x=float(at[0]) if len(at) > 0 else 0.0,
+        y=float(at[1]) if len(at) > 1 else 0.0,
+        angle=float(at[2]) if len(at) > 2 else 0.0,
+        unit=int(sexpr.value(node, "unit", 1) or 1),
+        uuid=str(sexpr.value(node, "uuid", "")),
+        footprint=props.get("Footprint", ""),
+        dnp=_bool(sexpr.value(node, "dnp")),
+        properties=props,
+    )
+
+
 class Schematic:
     """A parsed `.kicad_sch`."""
 
@@ -131,25 +149,7 @@ class Schematic:
         Power symbols are included: they are real instances and matter for
         netlist reasoning, even though they carry no footprint.
         """
-        out: list[SymbolInstance] = []
-        for node in sexpr.children(self.tree, "symbol"):
-            props = _prop_map(node)
-            at = sexpr.values(node, "at")
-            out.append(
-                SymbolInstance(
-                    reference=props.get("Reference", ""),
-                    value=props.get("Value", ""),
-                    lib_id=str(sexpr.value(node, "lib_id", "")),
-                    x=float(at[0]) if len(at) > 0 else 0.0,
-                    y=float(at[1]) if len(at) > 1 else 0.0,
-                    angle=float(at[2]) if len(at) > 2 else 0.0,
-                    unit=int(sexpr.value(node, "unit", 1) or 1),
-                    uuid=str(sexpr.value(node, "uuid", "")),
-                    footprint=props.get("Footprint", ""),
-                    dnp=_bool(sexpr.value(node, "dnp")),
-                    properties=props,
-                )
-            )
+        out = [_instance(node) for node in sexpr.children(self.tree, "symbol")]
         out.sort(key=lambda s: s.reference)
         return out
 
@@ -257,6 +257,41 @@ class Schematic:
             "sheets": self.sheets(),
             "notes": notes,
         }
+
+
+def hierarchy_symbols(root: str | Path) -> list[tuple[SymbolInstance, str, str]]:
+    """Every placed symbol under `root`, sheet by sheet: (symbol, sheet name path, file).
+
+    A sheet used twice yields its symbols twice, each with the reference of
+    that use (from the symbol's `instances` block), as KiCad annotates them.
+    Sheets that are missing, unreadable or contain themselves are skipped.
+    """
+    out: list[tuple[SymbolInstance, str, str]] = []
+
+    def visit(sch: "Schematic", uuid_path: str, names: str, chain: tuple[str, ...]) -> None:
+        for node in sexpr.children(sch.tree, "symbol"):
+            sym = _instance(node)
+            ref = sym.reference
+            for path_node in sexpr.find_all(sexpr.child(node, "instances") or [], "path"):
+                if len(path_node) > 1 and str(path_node[1]) == uuid_path:
+                    ref = str(sexpr.value(path_node, "reference", ref))
+                    break
+            if ref != sym.reference:
+                sym = SymbolInstance(**{**sym.__dict__, "reference": ref})
+            out.append((sym, names, str(sch.path)))
+        for sheet in sch.sheets():
+            child = sheet["path"]
+            if not child or child in chain or not Path(child).is_file():
+                continue
+            try:
+                sub = Schematic.load(child)
+            except Exception:  # noqa: BLE001 - a broken sheet: KiCad reports it
+                continue
+            visit(sub, f"{uuid_path}/{sheet['uuid']}", f"{names}{sheet['name']}/", chain + (child,))
+
+    top = Schematic.load(root)
+    visit(top, f"/{top.uuid}", "/", (str(top.path.resolve()),))
+    return out
 
 
 def find_project_schematics(project_dir: str | Path) -> list[str]:
