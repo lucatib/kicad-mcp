@@ -22,6 +22,12 @@ else:
         """
         return max(1, min(os.cpu_count() or 1, 8))
 
+@pytest.fixture(autouse=True)
+def _no_alerts_on_screen(monkeypatch):
+    """Tests of failing edits must not open message boxes on the developer's PC."""
+    monkeypatch.setenv("KICAD_MCP_NOTIFY", "0")
+
+
 # pytest-xdist starts its workers as subprocesses, and on Windows that fails
 # with "WinError 6: invalid handle" when this process has no usable stdin, as
 # under some CI runners and agent shells. Give it the null device instead;

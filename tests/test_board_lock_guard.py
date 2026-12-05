@@ -1,15 +1,16 @@
-"""A board KiCad holds open is never written as a file behind its back.
+"""A board KiCad holds open is written anyway, and the person at the PC is told to reload it.
 
 On 2026-11-28 KiCad was busy opening the schematic editor, the live request
 timed out, and place_footprints / unroute_board fell back to editing the
-.kicad_pcb while the PCB editor still had it open.
+.kicad_pcb while the PCB editor still had it open, without a word. Writing the
+file is wanted; doing it silently is not. Failed edits are announced too.
 """
 
 from __future__ import annotations
 
 import pytest
 
-from kicad_mcp import pcb_live, server
+from kicad_mcp import board_edit, notify, pcb_live, server
 from kicad_mcp.errors import ToolInputError
 
 
@@ -32,21 +33,35 @@ def _no_kicad(monkeypatch, message="Could not reach KiCad: Timed out"):
     monkeypatch.setattr(server.SESSION, "board", fail)
 
 
+@pytest.fixture
+def alerts(monkeypatch):
+    seen = []
+
+    def show(title, message):
+        seen.append((title, message))
+        return True
+
+    monkeypatch.setattr(notify, "show", show)
+    return seen
+
+
+def _writer(board):
+    """Stands in for a board_edit writer: changes the file as pcbnew would."""
+    def write(*args, **kwargs):
+        board.write_text("(kicad_pcb changed)\n")
+        return {"board": str(board)}
+    return write
+
+
 def test_no_lock_and_no_kicad_works_on_the_file(monkeypatch, board):
     _no_kicad(monkeypatch)
     assert server._live_for(str(board)) is None
 
 
-def test_a_locked_board_kicad_does_not_answer_for_is_refused(monkeypatch, board):
+def test_a_locked_board_kicad_does_not_answer_for_is_edited_as_a_file(monkeypatch, board):
     _no_kicad(monkeypatch)
     _lock(board)
-    with pytest.raises(ToolInputError) as err:
-        server._live_for(str(board))
-    msg = str(err.value)
-    assert "open in a KiCad PCB editor" in msg
-    assert "Timed out" in msg
-    assert "bench" in msg
-    assert "Retry" in err.value.remedy
+    assert server._live_for(str(board)) is None
 
 
 def test_the_open_board_is_used_live(monkeypatch, board):
@@ -57,41 +72,94 @@ def test_the_open_board_is_used_live(monkeypatch, board):
     assert server._live_for(str(board)) is live
 
 
-def test_another_board_in_the_editor_with_this_one_locked_is_refused(monkeypatch, board, tmp_path):
+def test_another_board_in_the_editor_leaves_this_file_to_edit(monkeypatch, board, tmp_path):
     _lock(board)
-    monkeypatch.setattr(server.SESSION, "board", lambda: object())
-    monkeypatch.setattr(pcb_live, "file_path", lambda b: str(tmp_path / "other.kicad_pcb"))
-    with pytest.raises(ToolInputError, match="other.kicad_pcb"):
-        server._live_for(str(board))
-
-
-def test_another_board_in_the_editor_leaves_an_unlocked_file_to_edit(monkeypatch, board, tmp_path):
     monkeypatch.setattr(server.SESSION, "board", lambda: object())
     monkeypatch.setattr(pcb_live, "file_path", lambda b: str(tmp_path / "other.kicad_pcb"))
     assert server._live_for(str(board)) is None
 
 
-def test_tools_return_the_refusal_as_data_and_leave_the_file(monkeypatch, board):
-    _no_kicad(monkeypatch)
-    _lock(board)
-    before = board.read_text()
-    out = server.unroute_board(str(board), ["X"])
-    assert out["error"] == "ToolInputError"
-    assert "open in a KiCad PCB editor" in out["message"]
-    out = server.place_footprints(str(board), [{"reference": "R1", "x": 1, "y": 1}])
-    assert out["error"] == "ToolInputError"
-    assert board.read_text() == before
-
-
-def test_file_only_writers_refuse_a_locked_board(board):
+def test_writing_an_open_board_asks_the_user_to_reload(monkeypatch, board, alerts):
+    monkeypatch.setattr(board_edit, "set_outline", _writer(board))
     _lock(board)
     out = server.set_board_outline(str(board), 0, 0, 10, 10)
-    assert out["error"] == "ToolInputError"
-    out = server.add_board_footprint(str(board), "MountingHole:MountingHole_3.2mm_M3", "H9", 1, 1)
-    assert out["error"] == "ToolInputError"
+    assert board.read_text() == "(kicad_pcb changed)\n"
+    [(title, message)] = alerts
+    assert "reload" in title.lower()
+    assert board.name in message
+    assert "File > Revert" in message
+    assert "Do not save" in message
+    assert out["kicad_reload"] == {"message": message, "alert_shown": True}
 
 
-def test_set_net_classes_refuses_a_locked_board_and_writes_nothing(board):
+def test_a_fallback_to_the_file_asks_the_user_to_reload(monkeypatch, board, alerts):
+    _no_kicad(monkeypatch)
+    monkeypatch.setattr(board_edit, "unroute", _writer(board))
+    _lock(board)
+    out = server.unroute_board(str(board), ["X"])
+    assert "kicad_reload" in out
+    assert len(alerts) == 1
+
+
+def test_update_from_schematic_writes_the_open_board_beside_it(monkeypatch, board, alerts):
+    sch = board.with_suffix(".kicad_sch")
+    monkeypatch.setattr(server, "install", lambda: None)
+    monkeypatch.setattr(board_edit, "update_from_schematic", _writer(board))
+    _lock(board)
+    out = server.update_board_from_schematic(str(sch))
+    assert "kicad_reload" in out
+    assert board.name in alerts[0][1]
+
+
+def test_writing_a_closed_board_says_nothing(monkeypatch, board, alerts):
+    monkeypatch.setattr(board_edit, "set_outline", _writer(board))
+    out = server.set_board_outline(str(board), 0, 0, 10, 10)
+    assert "kicad_reload" not in out
+    assert alerts == []
+
+
+def test_a_live_edit_says_nothing(monkeypatch, board, alerts):
+    _lock(board)
+    monkeypatch.setattr(server.SESSION, "board", lambda: object())
+    monkeypatch.setattr(pcb_live, "file_path", lambda b: str(board))
+    monkeypatch.setattr(pcb_live, "unroute", lambda live, nets: 3)
+    assert server.unroute_board(str(board))["live"] is True
+    assert alerts == []
+
+
+def test_a_dry_run_says_nothing(monkeypatch, board, alerts):
+    _no_kicad(monkeypatch)
+    _lock(board)
+    monkeypatch.setattr(board_edit, "route", lambda *a, **k: {"dry_run": True})
+    out = server.route_board(str(board), dry_run=True)
+    assert "kicad_reload" not in out
+    assert alerts == []
+
+
+def test_a_failed_edit_alerts_the_user(monkeypatch, board, alerts):
+    def fail(*args, **kwargs):
+        raise ToolInputError("The board has no outline.")
+    monkeypatch.setattr(board_edit, "set_outline", fail)
+    out = server.set_board_outline(str(board), 0, 0, 10, 10)
+    assert out["error"] == "ToolInputError"
+    [(title, message)] = alerts
+    assert "failed" in title.lower()
+    assert board.name in message
+    assert "set_board_outline" in message
+    assert "The board has no outline." in message
+
+
+def test_a_failed_dry_run_says_nothing(monkeypatch, board, alerts):
+    _no_kicad(monkeypatch)
+
+    def fail(*args, **kwargs):
+        raise ToolInputError("No net on the board matches.")
+    monkeypatch.setattr(board_edit, "route", fail)
+    assert server.route_board(str(board), dry_run=True)["error"] == "ToolInputError"
+    assert alerts == []
+
+
+def test_set_net_classes_still_refuses_an_open_board_and_alerts(board, alerts):
     project = board.with_suffix(".kicad_pro")
     project.write_text("{}\n")
     _lock(board)
@@ -101,12 +169,4 @@ def test_set_net_classes_refuses_a_locked_board_and_writes_nothing(board):
     assert "open in a KiCad PCB editor" in out["message"]
     assert board.read_text() == before
     assert project.read_text() == "{}\n"
-
-
-def test_update_from_schematic_refuses_the_locked_board_beside_it(board):
-    sch = board.with_suffix(".kicad_sch")
-    sch.write_text("(kicad_sch (version 20250114) (generator test))\n")
-    _lock(board)
-    out = server.update_board_from_schematic(str(sch))
-    assert out["error"] == "ToolInputError"
-    assert board.name in out["message"]
+    assert "open in a KiCad PCB editor" in alerts[0][1]

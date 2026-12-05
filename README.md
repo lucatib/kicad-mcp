@@ -112,8 +112,14 @@ it is `up_to_date`. To use another copy, set `KICAD_MCP_FREEROUTING` to a
   and KiCad can stay closed.
 - **Edits to the open board.** `place_footprints`, `extend_board`, `route_board`
   and `unroute_board` edit the open board as one undo step, which you save. The
-  other editing tools write files. They refuse a board that KiCad has locked
-  (`~name.kicad_pcb.lck`).
+  other editing tools write files, also when KiCad has the board open
+  (`~name.kicad_pcb.lck`): use File > Revert, and don't save first. Reverting
+  drops edits you had not saved. `set_net_classes` is the exception and refuses
+  an open board, because KiCad would save its project settings over the change.
+- **Alerts on screen.** A failed board edit, or a board file written while
+  KiCad has it open, is announced on the PC (message box on Windows, alert on
+  macOS, `notify-send` on Linux). Dry runs are silent. Set
+  `KICAD_MCP_NOTIFY=0` to switch alerts off.
 - **Open the PCB editor from the project manager.** KiCad's API serves only open
   editors, and a standalone `pcbnew` is a different process.
 - **Schematics are file-based.** KiCad 10 has no schematic API. If a schematic
