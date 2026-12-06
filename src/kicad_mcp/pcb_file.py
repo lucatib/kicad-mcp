@@ -39,9 +39,30 @@ _CRASHING = {
 }
 
 
+_WX_APP = None
+
+
+def ensure_wx_app() -> None:
+    """Create this process's wx.App once, if wxPython is there.
+
+    Without one, PLOT_CONTROLLER.OpenPlotfile blocks forever (KiCad 10.0.8, any
+    thread) while holding the GIL, so no timeout fires and the server hangs."""
+    global _WX_APP
+    with _LOCK:
+        if _WX_APP is not None:
+            return
+        try:
+            import wx  # noqa: PLC0415 - ships with KiCad's Python
+        except Exception:  # noqa: BLE001 - no wx, nothing to set up
+            return
+        _WX_APP = wx.GetApp() or wx.App(False)
+
+
 def guard_pcbnew(pcbnew):
-    """Swap pcbnew's crashing functions for ones that raise. The module is shared
-    by the whole process, so this covers scripts that `import pcbnew` themselves."""
+    """Swap pcbnew's crashing functions for ones that raise, and make sure a
+    wx.App exists. The module is shared by the whole process, so this covers
+    scripts that `import pcbnew` themselves."""
+    ensure_wx_app()
     for name, (message, remedy) in _CRASHING.items():
         original = getattr(pcbnew, name, None)
         if original is None or getattr(original, "_kicad_mcp_guard", False):

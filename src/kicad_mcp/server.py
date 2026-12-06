@@ -15,6 +15,8 @@ import faulthandler
 import fnmatch
 import functools
 import inspect
+import os
+import sys
 import traceback
 from pathlib import Path
 from typing import Any
@@ -1527,6 +1529,11 @@ def main() -> None:
     # the Python stack of every thread on stderr, i.e. in the MCP server log.
     faulthandler.enable(all_threads=True)
     mcp.run(transport="stdio")
+    # After a pcbnew plot the interpreter never finishes exiting (KiCad 10.0.8,
+    # native threads left behind), which leaves orphan server processes.
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 if __name__ == "__main__":  # pragma: no cover
