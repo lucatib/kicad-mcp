@@ -1,7 +1,7 @@
 """MCP server exposing KiCad 10.
 
 Tool design principle: a curated surface for the things people actually do,
-plus `run_kicad_script` for everything else. Wrapping every API method one-to-one
+plus an opt-in `run_kicad_script` for everything else. Wrapping every API method one-to-one
 would produce hundreds of tools and measurably worse tool selection; the escape
 hatch gives full coverage without that cost.
 
@@ -1495,7 +1495,6 @@ def unroute_board(board: str, nets: list[str] | None = None) -> dict:
     return board_edit.unroute(board, nets)
 
 
-@mcp.tool()
 @tool_result
 def run_kicad_script(code: str, timeout: int = 30) -> dict:
     """Execute Python with the KiCad API pre-imported. Use this for anything the curated tools do not cover.
@@ -1521,6 +1520,10 @@ def run_kicad_script(code: str, timeout: int = 30) -> dict:
     from .sandbox import run_script
 
     return run_script(code, timeout=timeout)
+
+
+if os.environ.get("KICAD_MCP_ENABLE_SCRIPT") == "1":
+    mcp.add_tool(run_kicad_script)
 
 
 def main() -> None:

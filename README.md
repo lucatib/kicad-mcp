@@ -72,7 +72,7 @@ change, then reconnect the server.
 | Generation | `create_pinout_schematic` (MCU sheet from a firmware pin map) |
 | Libraries | `list_symbol_libraries`, `search_symbols`, `get_symbol_pins`, `create_library_symbol`, `search_footprints`, `get_library_footprint`, `create_library_footprint` |
 | Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included) |
-| Escape hatch | `run_kicad_script` |
+| Escape hatch | `run_kicad_script` (requires `KICAD_MCP_ENABLE_SCRIPT=1`) |
 
 ### Asking about a design
 
@@ -133,8 +133,9 @@ it is `up_to_date`. To use another copy, set `KICAD_MCP_FREEROUTING` to a
 - **Stale server.** After a `git pull`, a running server still has the old code.
   `kicad_status` reports `server.code: stale`. Reconnect the server or restart
   the client.
-- **`run_kicad_script` runs arbitrary Python with your privileges.** It is there
-  for full API access. Use it only with files you trust.
+- **`run_kicad_script` runs arbitrary Python with your privileges.** To expose
+  it, set `KICAD_MCP_ENABLE_SCRIPT=1` in the server's MCP `env` and restart the
+  server. Enable it only for clients and files you trust.
 
 ## Tests
 
