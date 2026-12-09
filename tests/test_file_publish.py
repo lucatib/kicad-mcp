@@ -99,3 +99,20 @@ def test_new_output_fallback_does_not_replace_another_writer(tmp_path, monkeypat
     with pytest.raises(FileExistsError):
         file_publish.publish_file(staged, output)
     assert output.read_text() == "other writer"
+
+
+def test_macos_declines_if_copied_acl_differs(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    source = tmp_path / "existing"
+    staged = tmp_path / "staged"
+
+    def copy_acl(*args):
+        return 0
+
+    libc = SimpleNamespace(copyfile=copy_acl)
+    monkeypatch.setattr(file_publish.ctypes, "CDLL", lambda *args, **kwargs: libc)
+    monkeypatch.setattr(file_publish, "_macos_acl", lambda native, path: path.name.encode())
+
+    with pytest.raises(PermissionError, match="complete ACL"):
+        file_publish._copy_macos_acl(source, staged)
