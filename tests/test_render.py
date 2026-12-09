@@ -267,6 +267,24 @@ def test_cleanup_leaves_a_preview_modified_by_another_writer(fake_cli, monkeypat
     assert path.read_bytes() == b"preview replaced in place by another writer"
 
 
+def test_cleanup_spares_an_edit_with_the_same_size_and_timestamps(fake_cli, monkeypatch, tmp_path):
+    _, board = fake_cli
+    cli.clear_previews()
+    monkeypatch.setattr(cli.tempfile, "tempdir", str(tmp_path))
+    path = Path(cli.render_pcb(INSTALL, board)["output_file"])
+    original = path.stat()
+    stamp = cli._preview_stamp(path)
+    edited = b"x" * original.st_size
+    path.write_bytes(edited)
+    os.utime(path, ns=(original.st_atime_ns, original.st_mtime_ns))
+    # Windows st_ctime can still be the original creation time after this edit.
+    monkeypatch.setattr(cli, "_preview_stamp", lambda path: stamp)
+
+    cli.clear_previews()
+
+    assert path.read_bytes() == edited
+
+
 def test_distinct_case_spelling_can_be_an_explicit_output(fake_cli, monkeypatch, tmp_path):
     _, board = fake_cli
     cli.clear_previews()

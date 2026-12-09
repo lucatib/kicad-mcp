@@ -19,8 +19,10 @@ import threading
 import xml.etree.ElementTree as ET
 from collections import deque
 from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
+from typing import NamedTuple
 
 from .errors import CliError, ToolInputError
 from .file_publish import private_mkdtemp, publish_file
@@ -396,7 +398,15 @@ def export_plot(install, schematic: str | Path, fmt: str = "pdf",
 RENDER_SIDES = ("top", "bottom", "left", "right", "front", "back")
 RENDER_QUALITIES = ("basic", "high", "user", "job_settings")
 _PREVIEW_LIMIT = 16
-_PREVIEWS: deque[tuple[Path, tuple[int, int, int, int, int]]] = deque()
+
+
+class _Preview(NamedTuple):
+    path: Path
+    stamp: tuple[int, int, int, int, int]
+    digest: bytes
+
+
+_PREVIEWS: deque[_Preview] = deque()
 _PREVIEW_LOCK = threading.Lock()
 
 
@@ -405,10 +415,19 @@ def _preview_stamp(path: Path) -> tuple[int, int, int, int, int]:
     return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size
 
 
-def _remove_preview(preview: tuple[Path, tuple[int, int, int, int, int]]) -> None:
-    path, stamp = preview
+def _preview_digest(path: Path) -> bytes:
+    digest = sha256()
+    with path.open("rb") as source:
+        for chunk in iter(lambda: source.read(128 * 1024), b""):
+            digest.update(chunk)
+    return digest.digest()
+
+
+def _remove_preview(preview: _Preview) -> None:
+    path, stamp, digest = preview
     try:
-        if _preview_stamp(path) == stamp:
+        # Some filesystems preserve the metadata across a same-length edit.
+        if _preview_stamp(path) == stamp and _preview_digest(path) == digest and _preview_stamp(path) == stamp:
             path.unlink()
     except OSError:
         pass
@@ -419,16 +438,17 @@ def _remove_preview(preview: tuple[Path, tuple[int, int, int, int, int]]) -> Non
 
 
 def _keep_preview(path: Path) -> None:
+    preview = _Preview(path.resolve(), _preview_stamp(path), _preview_digest(path))
     with _PREVIEW_LOCK:
-        _PREVIEWS.append((path.resolve(), _preview_stamp(path)))
+        _PREVIEWS.append(preview)
         if len(_PREVIEWS) > _PREVIEW_LIMIT:
             _remove_preview(_PREVIEWS.popleft())
 
 
 def _refuse_managed_preview_output(path: Path) -> None:
-    for preview, _ in _PREVIEWS:
+    for preview in _PREVIEWS:
         try:
-            same_entry = path.samefile(preview)
+            same_entry = path.samefile(preview.path)
         except FileNotFoundError:
             same_entry = False
         if same_entry:
