@@ -74,6 +74,12 @@ change, then reconnect the server.
 | Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included) |
 | Escape hatch | `run_kicad_script` |
 
+For live PCB inspection and placement only, set `KICAD_MCP_LIVE_BOARD` in the
+server's MCP `env` to the absolute path of an existing `.kicad_pcb`. This
+publishes only board summary, footprint and net listing, and placement for
+that one open board. It never falls back to editing a file. Use an operating
+system sandbox when the server process needs filesystem or network isolation.
+
 ### Asking about a design
 
 `find_parts` and `circuit_around` read kicad-cli's netlist of the root

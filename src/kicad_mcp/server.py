@@ -1272,6 +1272,27 @@ def update_board_from_schematic(schematic: str, board: str | None = None) -> dic
     return board_edit.update_from_schematic(install(), schematic, board)
 
 
+def _place_live(live, board: str, placements: list[dict], drag_tracks: bool) -> dict:
+    for i, spec in enumerate(placements):
+        if "reference" not in spec:
+            raise ToolInputError(f"Placement {i + 1} has no reference.",
+                                 remedy='Each needs "reference" and any of "x"/"y", "angle", "side".')
+        if ("x" in spec) != ("y" in spec):
+            raise ToolInputError(f"{spec['reference']}: x and y go together.",
+                                 remedy="Pass both, or neither to keep the position.")
+        if spec.get("side") not in (None, "front", "back"):
+            raise ToolInputError(f"{spec['reference']}: side is {spec['side']!r}.",
+                                 remedy='Use "front" or "back".')
+    try:
+        rows, dragged = pcb_live.place(live, placements, drag_tracks)
+    except ValueError as exc:
+        raise ToolInputError(str(exc), remedy="Call list_footprints for the references it has.") from exc
+    out = {"board": board, "live": True, "placed": rows}
+    if drag_tracks:
+        out["tracks_dragged"] = dragged
+    return out
+
+
 @mcp.tool()
 @tool_result
 @alerts_board_edit
@@ -1292,24 +1313,7 @@ def place_footprints(board: str, placements: list[dict], drag_tracks: bool = Fal
     """
     live = _live_for(board)
     if live is not None:
-        for i, spec in enumerate(placements):
-            if "reference" not in spec:
-                raise ToolInputError(f"Placement {i + 1} has no reference.",
-                                     remedy='Each needs "reference" and any of "x"/"y", "angle", "side".')
-            if ("x" in spec) != ("y" in spec):
-                raise ToolInputError(f"{spec['reference']}: x and y go together.",
-                                     remedy="Pass both, or neither to keep the position.")
-            if spec.get("side") not in (None, "front", "back"):
-                raise ToolInputError(f"{spec['reference']}: side is {spec['side']!r}.",
-                                     remedy='Use "front" or "back".')
-        try:
-            rows, dragged = pcb_live.place(live, placements, drag_tracks)
-        except ValueError as exc:
-            raise ToolInputError(str(exc), remedy="Call list_footprints for the references it has.") from exc
-        out = {"board": board, "live": True, "placed": rows}
-        if drag_tracks:
-            out["tracks_dragged"] = dragged
-        return out
+        return _place_live(live, board, placements, drag_tracks)
     return board_edit.place_footprints(board, placements, drag_tracks)
 
 
@@ -1459,6 +1463,51 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
     return board_edit.route(board, dry_run=dry_run, **options)
 
 
+def live_board_server(path: str) -> MCPServer:
+    """Expose only inspection and footprint placement for one named live board."""
+    board = pcb_file.require_board_file(path)
+    server = MCPServer(name="kicad-live-board",
+                       instructions="Inspect and place footprints on the configured open PCB. Save edits in KiCad.")
+
+    def live_board():
+        live = _live_for(str(board))
+        if live is None:
+            raise ToolInputError(f"Cannot reach the configured board {board.name}.",
+                                 remedy="Open the configured board in KiCad and enable its IPC API.")
+        return live
+
+    @server.tool()
+    @tool_result
+    def get_board_summary() -> dict:
+        """Read the configured open PCB's dimensions and item counts."""
+        return pcb_live.summary(live_board())
+
+    @server.tool()
+    @tool_result
+    def list_footprints(reference: str | None = None, limit: int = 200) -> dict:
+        """List footprint references and positions on the configured open PCB."""
+        rows = pcb_live.footprints(live_board())
+        return _cap([row for row in rows if _match(row["reference"], reference)], limit)
+
+    @server.tool()
+    @tool_result
+    def list_nets(limit: int = 300) -> dict:
+        """List nets on the configured open PCB."""
+        return _cap(pcb_live.nets(live_board()), limit)
+
+    @server.tool()
+    @tool_result
+    def place_footprints(placements: list[dict]) -> dict:
+        """Move, turn or flip footprints on the configured open PCB in one undo step.
+
+        Each placement needs a reference and x/y in millimetres, a counter-clockwise
+        angle in degrees, or a front/back side. Existing tracks stay put.
+        """
+        return _place_live(live_board(), str(board), placements, drag_tracks=False)
+
+    return server
+
+
 @mcp.tool()
 @tool_result
 def install_freerouting(force: bool = False) -> dict:
@@ -1528,7 +1577,9 @@ def main() -> None:
     # pcbnew's stripped frames make the core dump hard to read. faulthandler puts
     # the Python stack of every thread on stderr, i.e. in the MCP server log.
     faulthandler.enable(all_threads=True)
-    mcp.run(transport="stdio")
+    board_path = os.environ.get("KICAD_MCP_LIVE_BOARD")
+    server = mcp if board_path is None else live_board_server(board_path)
+    server.run(transport="stdio")
     # After a pcbnew plot the interpreter never finishes exiting (KiCad 10.0.8,
     # native threads left behind), which leaves orphan server processes.
     sys.stdout.flush()
