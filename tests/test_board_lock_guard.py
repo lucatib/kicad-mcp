@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from kicad_mcp import board_edit, notify, pcb_live, server
@@ -76,7 +78,7 @@ def test_file_only_edit_refuses_an_open_board(board, alerts):
     [(title, message)] = alerts
     assert "failed" in title.lower()
     assert board.name in message
-    assert "Save and close" in message
+    assert "save and close" in message.lower()
 
 
 def test_unavailable_ipc_cannot_fall_back_to_writing_a_locked_board(monkeypatch, board, alerts):
@@ -98,8 +100,49 @@ def test_update_from_schematic_refuses_the_open_board_beside_it(monkeypatch, boa
     _lock(board)
     out = server.update_board_from_schematic(str(sch))
     assert out["error"] == "ToolInputError"
+    assert "open in a KiCad PCB editor" in out["message"]
     assert board.read_bytes() == before
     assert board.name in alerts[0][1]
+
+
+@pytest.fixture
+def board_alias(board):
+    alias = board.with_name("alias.kicad_pcb")
+    try:
+        alias.symlink_to(board)
+    except OSError:
+        pytest.skip("the platform cannot create a symlink")
+    return alias
+
+
+def test_file_edit_respects_lock_at_the_board_alias(board_alias):
+    _lock(board_alias)
+    out = server.set_board_outline(str(board_alias), 0, 0, 10, 10)
+    assert out["error"] == "ToolInputError"
+    assert "alias.kicad_pcb is open" in out["message"]
+
+
+def test_schematic_sync_respects_lock_at_its_board_target(monkeypatch, board, board_alias):
+    sch = board_alias.with_suffix(".kicad_sch")
+    sch.touch()
+    _lock(board)
+    monkeypatch.setattr(server, "install", lambda: None)
+
+    out = server.update_board_from_schematic(str(sch))
+
+    assert out["error"] == "ToolInputError"
+    assert f"{board.name} is open" in out["message"]
+
+
+def test_save_rechecks_lock_at_the_board_alias(board, board_alias):
+    def unexpected(*args):
+        pytest.fail("save must refuse the lock that appeared after load")
+
+    _lock(board_alias)
+    pcb = SimpleNamespace(BuildConnectivity=lambda: None)
+    pcbnew = SimpleNamespace(SaveBoard=unexpected)
+    with pytest.raises(ToolInputError, match="alias.kicad_pcb is open"):
+        board_edit._save(pcbnew, pcb, board, board_alias)
 
 
 def test_writing_a_closed_board_says_nothing(monkeypatch, board, alerts):

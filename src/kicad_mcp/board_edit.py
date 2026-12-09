@@ -52,21 +52,25 @@ def _pt(pcbnew, x: float, y: float):
 # leak ... no destructor found"), and once that proxy is collected the pcbnew
 # module in this process returns raw SwigPyObject for every later call, breaking
 # all board tools until the server restarts. See pcb_file.pcbnew_poisoned().
-def _refuse_open_board(path: Path) -> None:
-    lock = path.with_name(f"~{path.name}.lck")
-    if lock.exists() or lock.is_symlink():
-        raise ToolInputError(
-            f"{path.name} is open in a KiCad PCB editor (lock {lock.name}).",
-            remedy="Save and close the PCB editor before retrying a file-based edit. "
-                   "Remove the lock only if it was left by a closed editor.",
-        )
+def _refuse_open_board(*paths: Path) -> None:
+    candidates = dict.fromkeys(candidate for path in paths
+                               for candidate in (path.parent.resolve() / path.name, path.resolve()))
+    for path in candidates:
+        lock = path.with_name(f"~{path.name}.lck")
+        if lock.exists() or lock.is_symlink():
+            raise ToolInputError(
+                f"{path.name} is open in a KiCad PCB editor (lock {lock.name}).",
+                remedy="For a live edit, check the open board and the KiCad API connection. "
+                       "For a file edit, save and close the PCB editor before retrying. "
+                       "Remove the lock only if it was left by a closed editor.",
+            )
 
 
 def _open(path: str | Path, *, writing: bool = True):
     """A board of its own to change: the cached one belongs to the read tools."""
     p = pcb_file.require_board_file(path)
     if writing:
-        _refuse_open_board(p)
+        _refuse_open_board(Path(path), p)
     pcbnew = pcb_file._pcbnew()
     board = pcbnew.LoadBoard(str(p))
     if board is None:
@@ -75,9 +79,9 @@ def _open(path: str | Path, *, writing: bool = True):
     return pcbnew, board, p
 
 
-def _save(pcbnew, board, path: Path) -> None:
+def _save(pcbnew, board, path: Path, original: str | Path | None = None) -> None:
     board.BuildConnectivity()
-    _refuse_open_board(path)
+    _refuse_open_board(path, Path(original) if original is not None else path)
     if not pcbnew.SaveBoard(str(path), board):
         raise ToolInputError(f"pcbnew could not write {path}.",
                              remedy="Check that the folder is writable and the file is not locked.")
@@ -334,11 +338,12 @@ def update_from_schematic(install, schematic: str | Path, board: str | Path | No
         raise ToolInputError(f"Expected a .kicad_sch file, got {sch}.",
                              remedy="Pass the project's root schematic.")
     sch = sch.resolve()
-    target = Path(board).resolve() if board else sch.with_suffix(".kicad_pcb")
+    original = Path(board) if board else sch.with_suffix(".kicad_pcb")
+    target = original.resolve()
     if target.suffix != ".kicad_pcb":
         raise ToolInputError(f"Expected a .kicad_pcb path, got {target.name}.",
                              remedy="Pass a .kicad_pcb path, or none for the one beside the schematic.")
-    _refuse_open_board(target)
+    _refuse_open_board(original, target)
     pcbnew = pcb_file._pcbnew()
     parts, pins = _netlist(install, sch)
     index = FootprintIndex(install, hierarchy.find_project_dir(sch) or sch.parent)
@@ -414,7 +419,7 @@ def update_from_schematic(install, schematic: str | Path, board: str | Path | No
                 report["removed"].append(str(fp.GetReference()))
                 pcb.Delete(fp)
         _park(pcbnew, pcb, fresh)
-        _save(pcbnew, pcb, target)
+        _save(pcbnew, pcb, target, original)
         nets = sorted({str(pad.GetNetname()) for fp in pcb.GetFootprints() for pad in fp.Pads() if pad.GetNetname()})
 
     out = {"board": str(target), "created": created, "footprints": len(kept), "nets": len(nets),
@@ -495,7 +500,7 @@ def place_footprints(board: str | Path, placements: list[dict], drag_tracks: boo
                         put(pcbnew.VECTOR2I(*to))
                         hit = True
                 dragged += hit
-        _save(pcbnew, pcb, path)
+        _save(pcbnew, pcb, path, board)
     out = {"board": str(path), "placed": rows}
     if drag_tracks:
         out["tracks_dragged"] = dragged
@@ -521,7 +526,7 @@ def add_footprint(install, board: str | Path, lib_id: str, reference: str, x: fl
         fp.SetAttributes(fp.GetAttributes() | pcbnew.FP_BOARD_ONLY | pcbnew.FP_EXCLUDE_FROM_BOM)
         fp.SetOrientationDegrees(float(angle))
         fp.SetPosition(_pt(pcbnew, x, y))
-        _save(pcbnew, pcb, path)
+        _save(pcbnew, pcb, path, board)
     return {"board": str(path), "reference": reference, "lib_id": lib_id, "x": x, "y": y, "angle": angle}
 
 
@@ -548,7 +553,7 @@ def set_outline(board: str | Path, x: float, y: float, width: float, height: flo
         if corner_radius:
             rect.SetCornerRadius(_nm(pcbnew, corner_radius))
         pcb.Add(rect)
-        _save(pcbnew, pcb, path)
+        _save(pcbnew, pcb, path, board)
     return {"board": str(path), "outline": {"x": x, "y": y, "width": width, "height": height,
                                             "corner_radius": corner_radius},
             "replaced_shapes": len(old)}
@@ -606,7 +611,7 @@ def set_net_classes(board: str | Path, classes: list[dict]) -> dict:
                     settings.SetNetclassPatternAssignment(str(pattern), name)
         for pattern, cls in kept:
             settings.SetNetclassPatternAssignment(pattern, cls)
-        _save(pcbnew, pcb, path)
+        _save(pcbnew, pcb, path, board)
 
         pcb = pcbnew.LoadBoard(str(path))
         assigned: dict[str, list[str]] = {}
@@ -746,7 +751,7 @@ def unroute(board: str | Path, nets: list[str] | None = None) -> dict:
             if nets is None or any(fnmatch.fnmatchcase(str(track.GetNetname()), n) for n in nets):
                 pcb.Delete(track)
                 gone += 1
-        _save(pcbnew, pcb, path)
+        _save(pcbnew, pcb, path, board)
     return {"board": str(path), "removed": gone}
 
 
@@ -1044,7 +1049,7 @@ def route(
             copper_zones = [zone for zone in pcb.Zones() if not zone.GetIsRuleArea()]
             if copper_zones:
                 pcbnew.ZONE_FILLER(pcb).Fill(copper_zones)
-            _save(pcbnew, pcb, path)
+            _save(pcbnew, pcb, path, board)
     return {"board": str(path), "dry_run": dry_run, **out}
 
 
@@ -1136,7 +1141,7 @@ def freeroute(board: str | Path, keep_existing: bool = False, passes: int | None
             copper_zones = [zone for zone in pcb.Zones() if not zone.GetIsRuleArea()]
             if copper_zones:
                 pcbnew.ZONE_FILLER(pcb).Fill(copper_zones)
-            _save(pcbnew, pcb, path)
+            _save(pcbnew, pcb, path, board)
     return {"board": str(path), "dry_run": dry_run, **out}
 
 
@@ -1234,7 +1239,7 @@ def extend_board(board: str | Path, left: float = 0.0, right: float = 0.0, top: 
         result = _extend(pcbnew, pcb, moves, zone_margin)
         if refill and result["zones"]:
             pcbnew.ZONE_FILLER(pcb).Fill(pcb.Zones())
-        _save(pcbnew, pcb, path)
+        _save(pcbnew, pcb, path, board)
     return {"board": str(path), "live": False, **result}
 
 
