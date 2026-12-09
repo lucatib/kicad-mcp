@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import shutil
 import stat
@@ -18,10 +19,44 @@ def _supports_private_directories(platform: str, version: tuple[int, ...]) -> bo
     return platform != "win32" or version[2] >= minimum.get(version[:2], 0)
 
 
+def _windows_has_acls(directory: Path) -> bool:
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    volume_path = kernel.GetVolumePathNameW
+    volume_path.argtypes = [wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD]
+    volume_path.restype = wintypes.BOOL
+    volume_information = kernel.GetVolumeInformationW
+    volume_information.argtypes = [
+        wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD),
+        wintypes.LPWSTR, wintypes.DWORD,
+    ]
+    volume_information.restype = wintypes.BOOL
+    parent = str(directory.resolve(strict=True))
+    root = ctypes.create_unicode_buffer(max(260, len(parent) + 2))
+    if not volume_path(parent, root, len(root)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    flags = wintypes.DWORD()
+    if not volume_information(root, None, 0, None, None, ctypes.byref(flags), None, 0):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return bool(flags.value & 0x8)  # FILE_PERSISTENT_ACLS
+
+
 def private_mkdtemp(*, prefix: str, directory: Path | None = None) -> Path:
-    if not _supports_private_directories(sys.platform, sys.version_info[:3]):
-        raise OSError("Private staging on Windows requires Python 3.10.15, 3.11.10, 3.12.4, or newer.")
-    return Path(tempfile.mkdtemp(prefix=prefix, dir=directory))
+    parent = Path(tempfile.gettempdir()) if directory is None else directory
+    if sys.platform == "win32":
+        if not _supports_private_directories(sys.platform, sys.version_info[:3]):
+            raise OSError("Private staging on Windows requires Python 3.10.15, 3.11.10, 3.12.4, or newer.")
+        if not _windows_has_acls(parent):
+            raise PermissionError("Private staging requires a volume that enforces ACLs.")
+    folder = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+    if os.name == "posix":
+        info = folder.stat()
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
+            folder.rmdir()
+            raise PermissionError("The staging directory does not have private permissions.")
+    return folder
 
 
 @contextmanager
@@ -86,9 +121,10 @@ def _copy_windows_access(source: Path, staged: Path) -> None:
     set_security = security.SetFileSecurityW
     set_security.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
     set_security.restype = wintypes.BOOL
-    fields = 0x17  # Owner, primary group, DACL and mandatory integrity label.
+    basic_fields = 0x17  # Owner, primary group, DACL and mandatory integrity label.
+    access_fields = basic_fields | 0x20 | 0x40  # Also resource attributes and central access policy.
 
-    def descriptor(path: Path) -> bytes:
+    def descriptor(path: Path, fields: int) -> bytes:
         size = wintypes.DWORD()
         get(str(path), fields, None, 0, ctypes.byref(size))
         if not size.value:
@@ -98,14 +134,44 @@ def _copy_windows_access(source: Path, staged: Path) -> None:
             raise ctypes.WinError(ctypes.get_last_error())
         return buffer.raw[:size.value]
 
-    expected = descriptor(source)
-    if descriptor(staged) != expected:
+    expected_access = descriptor(source, access_fields)
+    expected = descriptor(source, basic_fields)
+    if descriptor(staged, basic_fields) != expected:
         protected = int.from_bytes(expected[2:4], "little") & 0x1000  # SE_DACL_PROTECTED
         inheritance = 0x80000000 if protected else 0x20000000
-        if not set_security(str(staged), fields | inheritance, ctypes.create_string_buffer(expected)):
+        if not set_security(str(staged), basic_fields | inheritance, ctypes.create_string_buffer(expected)):
             raise ctypes.WinError(ctypes.get_last_error())
-    if descriptor(staged) != expected:
-        raise PermissionError(f"Could not preserve the security descriptor on {source.name}.")
+    if descriptor(staged, access_fields) != expected_access or descriptor(source, access_fields) != expected_access:
+        raise PermissionError(f"Could not verify the security descriptor on {source.name}.")
+
+
+def _publish_new_file(staged: Path, destination: Path) -> None:
+    if sys.platform == "win32":
+        staged.rename(destination)
+        return
+
+    try:
+        os.link(staged, destination)
+        return
+    except OSError as exc:
+        if exc.errno not in (errno.ENOTSUP, errno.ENOSYS, errno.EPERM):
+            raise
+        libc = ctypes.CDLL(None, use_errno=True)
+        if sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
+            rename = libc.renameat2
+            rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+            rename.restype = ctypes.c_int
+            status = rename(-100, os.fsencode(staged), -100, os.fsencode(destination), 1)  # AT_FDCWD, RENAME_NOREPLACE
+        elif sys.platform == "darwin" and hasattr(libc, "renamex_np"):
+            rename = libc.renamex_np
+            rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+            rename.restype = ctypes.c_int
+            status = rename(os.fsencode(staged), os.fsencode(destination), 4)  # RENAME_EXCL
+        else:
+            raise
+        if status != 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), str(destination)) from exc
 
 
 def publish_file(staged: Path, destination: Path) -> None:
@@ -113,11 +179,7 @@ def publish_file(staged: Path, destination: Path) -> None:
     try:
         info = destination.lstat()
     except FileNotFoundError:
-        # Both operations fail if another writer claims this name first.
-        if sys.platform == "win32":
-            staged.rename(destination)
-        else:
-            os.link(staged, destination)
+        _publish_new_file(staged, destination)
         return
     if not stat.S_ISREG(info.st_mode):
         raise PermissionError(f"{destination.name} is not a regular output file.")

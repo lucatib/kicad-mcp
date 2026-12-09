@@ -55,3 +55,47 @@ def test_publish_preserves_named_acl_ownership_and_mode(tmp_path):
     assert (output.stat().st_uid, output.stat().st_gid, stat.S_IMODE(output.stat().st_mode)) == (
         old.st_uid, old.st_gid, stat.S_IMODE(old.st_mode),
     )
+
+
+def test_windows_staging_refuses_a_volume_without_acls(tmp_path, monkeypatch):
+    monkeypatch.setattr(file_publish.sys, "platform", "win32")
+    monkeypatch.setattr(file_publish, "_supports_private_directories", lambda *args: True)
+    monkeypatch.setattr(file_publish, "_windows_has_acls", lambda path: False)
+    with pytest.raises(PermissionError, match="volume that enforces ACLs"):
+        file_publish.private_mkdtemp(prefix="test-", directory=tmp_path)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="checks Linux renameat2")
+def test_new_output_on_linux_when_hard_links_are_unavailable(tmp_path, monkeypatch):
+    import errno
+
+    staged = tmp_path / "staged"
+    staged.write_text("new")
+    output = tmp_path / "output"
+
+    def no_links(*args):
+        raise OSError(errno.EPERM, "hard links unavailable")
+
+    monkeypatch.setattr(file_publish.os, "link", no_links)
+    file_publish.publish_file(staged, output)
+    assert output.read_text() == "new"
+    assert not staged.exists()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="checks Linux renameat2")
+def test_new_output_fallback_does_not_replace_another_writer(tmp_path, monkeypatch):
+    import errno
+
+    staged = tmp_path / "staged"
+    staged.write_text("new")
+    output = tmp_path / "output"
+
+    def claimed_then_no_links(*args):
+        output.write_text("other writer")
+        raise OSError(errno.EPERM, "hard links unavailable")
+
+    monkeypatch.setattr(file_publish.os, "link", claimed_then_no_links)
+    with pytest.raises(FileExistsError):
+        file_publish.publish_file(staged, output)
+    assert output.read_text() == "other writer"
