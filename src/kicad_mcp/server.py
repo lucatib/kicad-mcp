@@ -18,6 +18,7 @@ import inspect
 import os
 import sys
 import traceback
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -155,6 +156,18 @@ def _match(text: str, pattern: str | None) -> bool:
     return fnmatch.fnmatch(str(text).lower(), pattern.lower())
 
 
+def _filter_footprints(rows: list[dict], reference: str | None, value: str | None, limit: int) -> dict:
+    items = [row for row in rows if _match(row["reference"], reference) and _match(row["value"], value)]
+    items.sort(key=lambda row: row["reference"])
+    return _cap(items, limit)
+
+
+def _filter_nets(rows: list[dict], name: str | None, limit: int) -> dict:
+    items = [row for row in rows if _match(row["name"], name)]
+    items.sort(key=lambda row: row["name"])
+    return _cap(items, limit)
+
+
 # --- environment ---------------------------------------------------------
 
 
@@ -232,9 +245,7 @@ def list_footprints(reference: str | None = None, value: str | None = None,
                     limit: int = 200, path: str | None = None) -> dict:
     """List footprints on a board. Filter with glob patterns on reference (e.g. 'R*') or value (e.g. '10k'). Positions are millimetres."""
     rows = pcb_file.footprints(path) if path else pcb_live.footprints(SESSION.board())
-    items = [r for r in rows if _match(r["reference"], reference) and _match(r["value"], value)]
-    items.sort(key=lambda d: d["reference"])
-    return _cap(items, limit)
+    return _filter_footprints(rows, reference, value, limit)
 
 
 @mcp.tool()
@@ -262,9 +273,7 @@ def get_footprint(reference: str, include_shapes: bool = False,
 def list_nets(name: str | None = None, limit: int = 300, path: str | None = None) -> dict:
     """List nets on a board, optionally filtered by a glob pattern on the net name."""
     rows = pcb_file.nets(path) if path else pcb_live.nets(SESSION.board())
-    items = [r for r in rows if _match(r["name"], name)]
-    items.sort(key=lambda d: d["name"])
-    return _cap(items, limit)
+    return _filter_nets(rows, name, limit)
 
 
 @mcp.tool()
@@ -1209,7 +1218,7 @@ def _live_for(board: str):
         return None
     where = pcb_live.file_path(live)
     try:
-        same = where is not None and Path(where).resolve() == Path(board).resolve()
+        same = where is not None and Path(where).is_absolute() and Path(where).resolve() == Path(board).resolve()
     except OSError:
         same = False
     return live if same else None
@@ -1463,47 +1472,82 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
     return board_edit.route(board, dry_run=dry_run, **options)
 
 
+def _server_from_env(environ: Mapping[str, str]) -> MCPServer:
+    board_path = environ.get("KICAD_MCP_LIVE_BOARD")
+    return mcp if board_path is None else live_board_server(board_path)
+
+
 def live_board_server(path: str) -> MCPServer:
     """Expose only inspection and footprint placement for one named live board."""
+    if not Path(path).is_absolute():
+        raise ToolInputError("KICAD_MCP_LIVE_BOARD must be an absolute path.")
     board = pcb_file.require_board_file(path)
-    server = MCPServer(name="kicad-live-board",
+    if board.suffix != ".kicad_pcb":
+        raise ToolInputError("KICAD_MCP_LIVE_BOARD must resolve to a .kicad_pcb file.")
+    server = MCPServer(name="kicad-live-board", version=mcp.version,
                        instructions="Inspect and place footprints on the configured open PCB. Save edits in KiCad.")
 
     def live_board():
-        live = _live_for(str(board))
-        if live is None:
-            raise ToolInputError(f"Cannot reach the configured board {board.name}.",
-                                 remedy="Open the configured board in KiCad and enable its IPC API.")
-        return live
+        live = SESSION.board()
+        where = pcb_live.file_path(live)
+        if where is None or not Path(where).is_absolute():
+            raise ToolInputError("Cannot determine the open PCB's file path.",
+                                 remedy="Open a saved PCB within the configured scope.")
+        try:
+            current = Path(where).resolve(strict=True)
+            saved = current.is_file()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ToolInputError("Cannot resolve the open PCB to a saved file.",
+                                 remedy="Open a saved PCB within the configured scope.") from exc
+        if current != board:
+            raise ToolInputError(f"The open PCB does not match the configured board {board.name}.",
+                                 remedy="Open the configured board in KiCad.")
+        if not saved:
+            raise ToolInputError("The open PCB has no saved file at the configured path.",
+                                 remedy="Save the configured board and retry.")
+        return live, str(board)
 
     @server.tool()
     @tool_result
     def get_board_summary() -> dict:
-        """Read the configured open PCB's dimensions and item counts."""
-        return pcb_live.summary(live_board())
+        """Read the open PCB's identifying path, dimensions and item counts."""
+        live, target = live_board()
+        return {**pcb_live.summary(live), "board": target}
 
     @server.tool()
     @tool_result
-    def list_footprints(reference: str | None = None, limit: int = 200) -> dict:
-        """List footprint references and positions on the configured open PCB."""
-        rows = pcb_live.footprints(live_board())
-        return _cap([row for row in rows if _match(row["reference"], reference)], limit)
+    def list_footprints(reference: str | None = None, value: str | None = None, limit: int = 200) -> dict:
+        """List footprints on the configured open PCB, filtered by reference or value glob."""
+        live, target = live_board()
+        return {**_filter_footprints(pcb_live.footprints(live), reference, value, limit), "board": target}
 
     @server.tool()
     @tool_result
-    def list_nets(limit: int = 300) -> dict:
-        """List nets on the configured open PCB."""
-        return _cap(pcb_live.nets(live_board()), limit)
+    def list_nets(name: str | None = None, limit: int = 300) -> dict:
+        """List nets on the configured open PCB, optionally filtered by a name glob."""
+        live, target = live_board()
+        return {**_filter_nets(pcb_live.nets(live), name, limit), "board": target}
+
+    def place_scoped(placements: list[dict], requested: str | None, drag_tracks: bool) -> dict:
+        if drag_tracks:
+            raise ToolInputError("Scoped placement requires drag_tracks=False.")
+        live, target = live_board()
+        if requested is not None and requested != target:
+            raise ToolInputError("The requested board does not match the open PCB.",
+                                 remedy="Read the current board summary and confirm the intended board.")
+        return _place_live(live, target, placements, drag_tracks=False)
 
     @server.tool()
     @tool_result
-    def place_footprints(placements: list[dict]) -> dict:
+    def place_footprints(placements: list[dict], board: str | None = None,
+                         drag_tracks: bool = False) -> dict:
         """Move, turn or flip footprints on the configured open PCB in one undo step.
 
         Each placement needs a reference and x/y in millimetres, a counter-clockwise
         angle in degrees, or a front/back side. Existing tracks stay put.
+        If supplied, board must match the path returned by the board summary.
         """
-        return _place_live(live_board(), str(board), placements, drag_tracks=False)
+        return place_scoped(placements, board, drag_tracks)
 
     return server
 
@@ -1577,8 +1621,7 @@ def main() -> None:
     # pcbnew's stripped frames make the core dump hard to read. faulthandler puts
     # the Python stack of every thread on stderr, i.e. in the MCP server log.
     faulthandler.enable(all_threads=True)
-    board_path = os.environ.get("KICAD_MCP_LIVE_BOARD")
-    server = mcp if board_path is None else live_board_server(board_path)
+    server = _server_from_env(os.environ)
     server.run(transport="stdio")
     # After a pcbnew plot the interpreter never finishes exiting (KiCad 10.0.8,
     # native threads left behind), which leaves orphan server processes.

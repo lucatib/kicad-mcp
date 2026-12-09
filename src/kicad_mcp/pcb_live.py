@@ -6,6 +6,7 @@ the same dicts pcb_file builds from a saved .kicad_pcb.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from . import pcb_common, units
@@ -367,10 +368,13 @@ def _layer(name: str):
 def file_path(board) -> str | None:
     """Where the open board is saved, or None when that cannot be told."""
     try:
-        import os
-        return os.path.join(board.get_project().path, board.name)
+        project = Path(board.get_project().path)
+        name = board.name
+        if project.is_absolute() and name and Path(name).name == name:
+            return str(project / name)
     except Exception:  # noqa: BLE001 - older KiCad without project info
         return None
+    return None
 
 
 def apply_route(board, removed: list[str], tracks: list[tuple], vias: list[tuple]) -> None:
