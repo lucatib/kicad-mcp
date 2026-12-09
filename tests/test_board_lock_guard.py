@@ -1,10 +1,4 @@
-"""A board KiCad holds open is written anyway, and the person at the PC is told to reload it.
-
-On 2026-11-28 KiCad was busy opening the schematic editor, the live request
-timed out, and place_footprints / unroute_board fell back to editing the
-.kicad_pcb while the PCB editor still had it open, without a word. Writing the
-file is wanted; doing it silently is not. Failed edits are announced too.
-"""
+"""File edits respect KiCad's board lock, even when IPC is unavailable."""
 
 from __future__ import annotations
 
@@ -58,12 +52,6 @@ def test_no_lock_and_no_kicad_works_on_the_file(monkeypatch, board):
     assert server._live_for(str(board)) is None
 
 
-def test_a_locked_board_kicad_does_not_answer_for_is_edited_as_a_file(monkeypatch, board):
-    _no_kicad(monkeypatch)
-    _lock(board)
-    assert server._live_for(str(board)) is None
-
-
 def test_the_open_board_is_used_live(monkeypatch, board):
     live = object()
     _lock(board)
@@ -72,49 +60,51 @@ def test_the_open_board_is_used_live(monkeypatch, board):
     assert server._live_for(str(board)) is live
 
 
-def test_another_board_in_the_editor_leaves_this_file_to_edit(monkeypatch, board, tmp_path):
+def test_another_board_in_the_editor_does_not_match(monkeypatch, board, tmp_path):
     _lock(board)
     monkeypatch.setattr(server.SESSION, "board", lambda: object())
     monkeypatch.setattr(pcb_live, "file_path", lambda b: str(tmp_path / "other.kicad_pcb"))
     assert server._live_for(str(board)) is None
 
 
-def test_writing_an_open_board_asks_the_user_to_reload(monkeypatch, board, alerts):
-    monkeypatch.setattr(board_edit, "set_outline", _writer(board))
+def test_file_only_edit_refuses_an_open_board(board, alerts):
+    before = board.read_bytes()
     _lock(board)
     out = server.set_board_outline(str(board), 0, 0, 10, 10)
-    assert board.read_text() == "(kicad_pcb changed)\n"
+    assert out["error"] == "ToolInputError"
+    assert board.read_bytes() == before
     [(title, message)] = alerts
-    assert "reload" in title.lower()
+    assert "failed" in title.lower()
     assert board.name in message
-    assert "File > Revert" in message
-    assert "Do not save" in message
-    assert out["kicad_reload"] == {"message": message, "alert_shown": True}
+    assert "Save and close" in message
 
 
-def test_a_fallback_to_the_file_asks_the_user_to_reload(monkeypatch, board, alerts):
+def test_unavailable_ipc_cannot_fall_back_to_writing_a_locked_board(monkeypatch, board, alerts):
     _no_kicad(monkeypatch)
-    monkeypatch.setattr(board_edit, "unroute", _writer(board))
+    before = board.read_bytes()
     _lock(board)
     out = server.unroute_board(str(board), ["X"])
-    assert "kicad_reload" in out
+    assert out["error"] == "ToolInputError"
+    assert "open in a KiCad PCB editor" in out["message"]
+    assert board.read_bytes() == before
     assert len(alerts) == 1
 
 
-def test_update_from_schematic_writes_the_open_board_beside_it(monkeypatch, board, alerts):
+def test_update_from_schematic_refuses_the_open_board_beside_it(monkeypatch, board, alerts):
     sch = board.with_suffix(".kicad_sch")
+    sch.touch()
+    before = board.read_bytes()
     monkeypatch.setattr(server, "install", lambda: None)
-    monkeypatch.setattr(board_edit, "update_from_schematic", _writer(board))
     _lock(board)
     out = server.update_board_from_schematic(str(sch))
-    assert "kicad_reload" in out
+    assert out["error"] == "ToolInputError"
+    assert board.read_bytes() == before
     assert board.name in alerts[0][1]
 
 
 def test_writing_a_closed_board_says_nothing(monkeypatch, board, alerts):
     monkeypatch.setattr(board_edit, "set_outline", _writer(board))
-    out = server.set_board_outline(str(board), 0, 0, 10, 10)
-    assert "kicad_reload" not in out
+    assert server.set_board_outline(str(board), 0, 0, 10, 10)["board"] == str(board)
     assert alerts == []
 
 
@@ -132,7 +122,7 @@ def test_a_dry_run_says_nothing(monkeypatch, board, alerts):
     _lock(board)
     monkeypatch.setattr(board_edit, "route", lambda *a, **k: {"dry_run": True})
     out = server.route_board(str(board), dry_run=True)
-    assert "kicad_reload" not in out
+    assert out["dry_run"]
     assert alerts == []
 
 

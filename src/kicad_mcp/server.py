@@ -46,8 +46,7 @@ mcp = MCPServer(
         "editor open; schematic tools work on files and need neither. "
         "Call kicad_status first if anything is unexpected. "
         "All PCB dimensions are millimetres. "
-        "A board edit written to the file while KiCad has the board open returns "
-        "kicad_reload: pass its message on to the user. "
+        "File-based board edits require the board to be closed in KiCad. "
         "Read designs through these tools, not through exported PDFs or images: "
         "the tools give exact nets, pins and values. For questions about parts and "
         "nets ('what is around the shunt', 'which parts set the buck's output') use "
@@ -1165,44 +1164,8 @@ def create_library_footprint(project_dir: str, library: str, name: str, pads: li
     return result
 
 
-def _board_lock(board: str | Path) -> Path | None:
-    """KiCad's lock beside `board` (~name.kicad_pcb.lck), present while a PCB editor has it open."""
-    try:
-        p = Path(board).resolve()
-    except OSError:
-        return None
-    lock = p.with_name(f"~{p.name}.lck")
-    return lock if lock.is_file() else None
-
-
-def _refuse_if_open(board: str | Path) -> None:
-    """Refuse to write a project file under a KiCad PCB editor that has its board open.
-
-    KiCad keeps the project settings in memory and saves them back over the
-    file, and reloading the board does not read them again.
-    """
-    lock = _board_lock(board)
-    if lock is None:
-        return
-    try:
-        holder = lock.read_text(encoding="utf-8").strip()
-    except OSError:
-        holder = ""
-    raise ToolInputError(
-        f"{Path(board).name} is open in a KiCad PCB editor (lock {lock.name}"
-        + (f": {holder}" if holder else "") + "); the project file is not written under it.",
-        remedy="Save and close KiCad, then retry; delete the lock only "
-               "if KiCad is really closed and it was left by a crash.",
-    )
-
-
 def _live_for(board: str):
-    """The board open in KiCad when it is the file `board`; None to edit the file.
-
-    None too when KiCad holds the board open but cannot be reached now (busy,
-    API server off, another board in the editor): the file is written and
-    `alerts_board_edit` tells the user to reload it.
-    """
+    """Return the live board only when it matches the requested file."""
     try:
         live = SESSION.board()
     except Exception:  # noqa: BLE001 - no KiCad, no editor: work on the file
@@ -1216,10 +1179,7 @@ def _live_for(board: str):
 
 
 def alerts_board_edit(fn):
-    """Tell the person at the PC what a board edit leaves them to do: look at a
-    failure, or reload a board whose file was written while KiCad had it open.
-    A dry run changes nothing and says nothing.
-    """
+    """Notify the person at the PC when a board edit fails. A dry run is silent."""
     signature = inspect.signature(fn)
 
     @functools.wraps(fn)
@@ -1229,21 +1189,13 @@ def alerts_board_edit(fn):
             return fn(*args, **kwargs)
         board = Path(call.get("board") or Path(call["schematic"]).with_suffix(".kicad_pcb"))
         try:
-            out = fn(*args, **kwargs)
+            return fn(*args, **kwargs)
         except Exception as exc:
             message = f"{fn.__name__} on {board.name} failed: {exc}"
             remedy = getattr(exc, "remedy", "")
             notify.show("KiCad MCP: board edit failed",
                         "\n\n".join(part for part in (message, remedy) if part))
             raise
-        if not out.get("live") and _board_lock(board) is not None:
-            message = (f"{board.name} was changed on disk while KiCad has it open. "
-                       "In the PCB editor use File > Revert to reload it. "
-                       "Do not save first: saving overwrites the change. "
-                       "Reloading drops edits not saved in KiCad.")
-            shown = notify.show("KiCad MCP: reload the board", message)
-            out["kicad_reload"] = {"message": message, "alert_shown": shown}
-        return out
 
     return wrapper
 
@@ -1265,10 +1217,8 @@ def update_board_from_schematic(schematic: str, board: str | None = None) -> dic
     Returns the references added, replaced, updated and removed, plus
     `without_footprint` (empty Footprint field) and `unresolved` (the field
     names something no library has) -- those parts are not on the board.
-    A board open in KiCad is written too and must be reloaded there (File > Revert);
-    the user is alerted on screen.
+    Close the PCB editor before updating the board file.
     """
-    sch = Path(schematic)
     return board_edit.update_from_schematic(install(), schematic, board)
 
 
@@ -1279,8 +1229,8 @@ def place_footprints(board: str, placements: list[dict], drag_tracks: bool = Fal
     """Move, turn and flip footprints on a .kicad_pcb.
 
     When `board` is the file open in KiCad's PCB editor the change is made
-    there, live, as one undo step (save it from KiCad); otherwise the file is
-    edited, and if KiCad has it open the user is alerted to reload it.
+    there, live, as one undo step (save it from KiCad). File edits require the
+    board to be closed in KiCad.
 
     Each placement is {"reference", "x", "y", "angle", "side"}: `x`/`y` in mm
     put the footprint's origin there (both or neither), `angle` in degrees
@@ -1355,8 +1305,8 @@ def extend_board(board: str, left: float = 0.0, right: float = 0.0, top: float =
     set_board_outline with corner_radius then.
 
     When `board` is the file open in KiCad's PCB editor the change is made
-    there, live, as one undo step (save it from KiCad); otherwise the file is
-    edited, and if KiCad has it open the user is alerted to reload it.
+    there, live, as one undo step (save it from KiCad). File edits require the
+    board to be closed in KiCad.
     """
     moves = board_edit.edge_moves(left, right, top, bottom)
     live = _live_for(board)
@@ -1383,7 +1333,6 @@ def set_net_classes(board: str, classes: list[dict]) -> dict:
     these widths and clearances. The board and project files are written, so a
     board open in KiCad's PCB editor is refused.
     """
-    _refuse_if_open(board)
     return board_edit.set_net_classes(board, classes)
 
 
@@ -1412,8 +1361,7 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
 
     When `board` is the file open in KiCad's PCB editor the routing is planned
     on a copy and laid on the open board, live, as one undo step (save it from
-    KiCad); otherwise the file is edited, and if KiCad has it open the user is
-    alerted to reload it.
+    KiCad). File edits require the board to be closed in KiCad.
 
     Tracks get the width of their net class and keep its clearance (the larger
     of the two classes'), and the board's custom rules in the .kicad_dru beside
@@ -1486,8 +1434,7 @@ def unroute_board(board: str, nets: list[str] | None = None) -> dict:
     """Remove tracks and vias from a .kicad_pcb: those of the nets matching `nets` (names or globs), or all of them.
 
     When `board` is the file open in KiCad's PCB editor they go from the open
-    board, live, as one undo step; otherwise from the file, and if KiCad has it
-    open the user is alerted to reload it.
+    board, live, as one undo step. File edits require the board to be closed in KiCad.
     """
     live = _live_for(board)
     if live is not None:

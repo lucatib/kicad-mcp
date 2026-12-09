@@ -52,9 +52,21 @@ def _pt(pcbnew, x: float, y: float):
 # leak ... no destructor found"), and once that proxy is collected the pcbnew
 # module in this process returns raw SwigPyObject for every later call, breaking
 # all board tools until the server restarts. See pcb_file.pcbnew_poisoned().
-def _open(path: str | Path):
+def _refuse_open_board(path: Path) -> None:
+    lock = path.with_name(f"~{path.name}.lck")
+    if lock.exists() or lock.is_symlink():
+        raise ToolInputError(
+            f"{path.name} is open in a KiCad PCB editor (lock {lock.name}).",
+            remedy="Save and close the PCB editor before retrying a file-based edit. "
+                   "Remove the lock only if it was left by a closed editor.",
+        )
+
+
+def _open(path: str | Path, *, writing: bool = True):
     """A board of its own to change: the cached one belongs to the read tools."""
     p = pcb_file.require_board_file(path)
+    if writing:
+        _refuse_open_board(p)
     pcbnew = pcb_file._pcbnew()
     board = pcbnew.LoadBoard(str(p))
     if board is None:
@@ -65,6 +77,7 @@ def _open(path: str | Path):
 
 def _save(pcbnew, board, path: Path) -> None:
     board.BuildConnectivity()
+    _refuse_open_board(path)
     if not pcbnew.SaveBoard(str(path), board):
         raise ToolInputError(f"pcbnew could not write {path}.",
                              remedy="Check that the folder is writable and the file is not locked.")
@@ -325,6 +338,7 @@ def update_from_schematic(install, schematic: str | Path, board: str | Path | No
     if target.suffix != ".kicad_pcb":
         raise ToolInputError(f"Expected a .kicad_pcb path, got {target.name}.",
                              remedy="Pass a .kicad_pcb path, or none for the one beside the schematic.")
+    _refuse_open_board(target)
     pcbnew = pcb_file._pcbnew()
     parts, pins = _netlist(install, sch)
     index = FootprintIndex(install, hierarchy.find_project_dir(sch) or sch.parent)
@@ -1005,7 +1019,7 @@ def route(
     """
     passes = 4 if passes is None else passes
     with pcb_file._LOCK:
-        pcbnew, pcb, path = _open(board)
+        pcbnew, pcb, path = _open(board, writing=not dry_run)
         out, tracks, vias, taken_up = _plan_route(
             pcbnew, pcb, path.with_suffix(".kicad_dru"), nets, exclude, first, grid, via_cost,
             layer_cost, allow_vias, passes, edge_clearance, keep_existing)
@@ -1116,7 +1130,7 @@ def freeroute(board: str | Path, keep_existing: bool = False, passes: int | None
               dry_run: bool = False) -> dict:
     """Route a .kicad_pcb file with Freerouting (KiCad closed)."""
     with pcb_file._LOCK, tempfile.TemporaryDirectory(prefix="kicad-mcp-freerouting-") as tmp:
-        pcbnew, pcb, path = _open(board)
+        pcbnew, pcb, path = _open(board, writing=not dry_run)
         out, _ = _freeroute(pcbnew, pcb, Path(tmp), keep_existing, passes, threads, optimize, timeout)
         if not dry_run:
             copper_zones = [zone for zone in pcb.Zones() if not zone.GetIsRuleArea()]
