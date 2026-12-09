@@ -253,3 +253,33 @@ def test_cleanup_does_not_delete_a_replacement_at_a_preview_path(fake_cli, monke
     cli.clear_previews()
 
     assert path.read_bytes() == b"explicit export by another process"
+
+
+def test_cleanup_leaves_a_preview_modified_by_another_writer(fake_cli, monkeypatch, tmp_path):
+    _, board = fake_cli
+    cli.clear_previews()
+    monkeypatch.setattr(cli.tempfile, "tempdir", str(tmp_path))
+    path = Path(cli.render_pcb(INSTALL, board)["output_file"])
+    path.write_bytes(b"preview replaced in place by another writer")
+
+    cli.clear_previews()
+
+    assert path.read_bytes() == b"preview replaced in place by another writer"
+
+
+def test_distinct_case_spelling_can_be_an_explicit_output(fake_cli, monkeypatch, tmp_path):
+    _, board = fake_cli
+    cli.clear_previews()
+    monkeypatch.setattr(cli.tempfile, "tempdir", str(tmp_path))
+    preview = Path(cli.render_pcb(INSTALL, board)["output_file"])
+    explicit = preview.with_name(preview.name.upper())
+    try:
+        if explicit.exists():
+            pytest.skip("requires a case-sensitive directory")
+        explicit.write_bytes(b"old")
+
+        result = cli.render_pcb(INSTALL, board, output=explicit)
+        assert result["output_file"] == str(explicit)
+    finally:
+        cli.clear_previews()
+    assert explicit.is_file()

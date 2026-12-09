@@ -396,15 +396,19 @@ def export_plot(install, schematic: str | Path, fmt: str = "pdf",
 RENDER_SIDES = ("top", "bottom", "left", "right", "front", "back")
 RENDER_QUALITIES = ("basic", "high", "user", "job_settings")
 _PREVIEW_LIMIT = 16
-_PREVIEWS: deque[tuple[Path, tuple[int, int]]] = deque()
+_PREVIEWS: deque[tuple[Path, tuple[int, int, int, int, int]]] = deque()
 _PREVIEW_LOCK = threading.Lock()
 
 
-def _remove_preview(preview: tuple[Path, tuple[int, int]]) -> None:
-    path, identity = preview
+def _preview_stamp(path: Path) -> tuple[int, int, int, int, int]:
+    info = path.lstat()
+    return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns, info.st_size
+
+
+def _remove_preview(preview: tuple[Path, tuple[int, int, int, int, int]]) -> None:
+    path, stamp = preview
     try:
-        info = path.lstat()
-        if (info.st_dev, info.st_ino) == identity:
+        if _preview_stamp(path) == stamp:
             path.unlink()
     except OSError:
         pass
@@ -415,18 +419,16 @@ def _remove_preview(preview: tuple[Path, tuple[int, int]]) -> None:
 
 
 def _keep_preview(path: Path) -> None:
-    info = path.stat()
     with _PREVIEW_LOCK:
-        _PREVIEWS.append((path.resolve(), (info.st_dev, info.st_ino)))
+        _PREVIEWS.append((path.resolve(), _preview_stamp(path)))
         if len(_PREVIEWS) > _PREVIEW_LIMIT:
             _remove_preview(_PREVIEWS.popleft())
 
 
 def _refuse_managed_preview_output(path: Path) -> None:
-    resolved = path.resolve()
     for preview, _ in _PREVIEWS:
         try:
-            same_entry = resolved == preview or resolved.samefile(preview)
+            same_entry = path.samefile(preview)
         except FileNotFoundError:
             same_entry = False
         if same_entry:
