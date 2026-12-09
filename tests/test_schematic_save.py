@@ -181,7 +181,8 @@ def test_schematic_save_through_an_unlocked_alias_keeps_the_link(schematic):
     assert not list(schematic.parent.glob("~*.lck"))
 
 
-def test_symlinked_child_discovers_project_annotation_and_root_lock(schematic):
+@pytest.mark.parametrize("alias_kind", ["file", "directory_with_parent"])
+def test_symlinked_child_discovers_project_annotation_and_root_lock(schematic, tmp_path, alias_kind):
     from kicad_mcp import sexpr
 
     root = _parent_sheet(schematic.with_name("root.kicad_sch"), schematic, project=True)
@@ -189,13 +190,23 @@ def test_symlinked_child_discovers_project_annotation_and_root_lock(schematic):
     editor.tree.append(sexpr.parse('(symbol (property "Reference" "R1"))'))
     editor.save()
 
-    alias = schematic.with_name("alias.kicad_sch")
     try:
-        alias.symlink_to(schematic)
+        if alias_kind == "file":
+            alias = schematic.with_name("alias.kicad_sch")
+            alias.symlink_to(schematic)
+        else:
+            directory = schematic.parent / "inside"
+            directory.mkdir()
+            outside = tmp_path / "outside"
+            outside.mkdir()
+            link = outside / "link"
+            link.symlink_to(directory, target_is_directory=True)
+            alias = link / ".." / schematic.name
     except OSError:
         pytest.skip("the platform cannot create a symlink")
+    assert alias.resolve() == schematic.resolve()
     child = SchematicEditor.load(alias)
-    assert child.place.root == root
+    assert child.place.root is not None and child.place.root.resolve() == root.resolve()
     assert child.next_reference("R") == "R2"
     root.with_name(f"~{root.name}.lck").touch()
 

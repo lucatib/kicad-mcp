@@ -82,10 +82,10 @@ def locate(path: str | Path, tree: sexpr.SExpr | None = None) -> SheetPlace:
     existing symbols' project and paths are kept, so editing a standalone
     sheet writes what it already holds.
     """
-    path = Path(os.path.abspath(path))
+    path = Path(path).absolute()
+    key = _norm(path)
     for root in _project_roots(path):
         uses, trees, _ = _walk(root)
-        key = _norm(path)
         if key in uses:
             others = {p: t for k, (p, t) in trees.items() if k != key and t is not None}
             return SheetPlace(path, root.stem, uses[key], root, others)
@@ -174,7 +174,7 @@ def _walk(root: Path) -> tuple[
             uid = sexpr.value(sheet, "uuid")
             if not name or not uid:
                 continue
-            child = Path(os.path.abspath(file.parent / name))
+            child = file.parent / name
             key = _norm(child)
             if any(key == _norm(parent) for parent in chain):
                 continue  # a sheet that contains itself; KiCad refuses to load it
