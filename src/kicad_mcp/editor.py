@@ -17,8 +17,6 @@ import json
 import math
 import os
 import socket
-import stat
-import tempfile
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from hashlib import sha256
@@ -27,6 +25,7 @@ from uuid import uuid4
 
 from . import hierarchy, sexpr
 from .errors import KicadMcpError, ToolInputError
+from .file_publish import private_staging, publish_file
 from .footprints import FootprintIndex, footprint_warning
 from .generator import (
     GRID, LABEL_STUB, Join, PlacedSymbol, SchematicBuilder, _local_points, _normalise_key,
@@ -91,7 +90,8 @@ def _lock_schematic(path: Path):
         username = getpass.getuser()
     except (OSError, ImportError, KeyError):
         username = "kicad-mcp"
-    owner = json.dumps({"username": username, "hostname": socket.gethostname(),
+    # A KiCad editor can reclaim a lock whose username and host match its own.
+    owner = json.dumps({"username": f"KiCad MCP ({username})", "hostname": socket.gethostname(),
                         "pid": os.getpid(), "token": uuid4().hex})
     try:
         handle = lock.open("x", encoding="utf-8")
@@ -1388,31 +1388,33 @@ class SchematicEditor:
 
     def save(self) -> Path:
         target = self._target
-        root = self.place.root or self.path
-        root_alias = root.parent.resolve() / root.name
-        target_alias = self.path.parent.resolve() / self.path.name
+        prepared = self.__dict__.get("place")
+        scope = hierarchy.containing_sheets(self.path)
         with ExitStack() as locks:
-            for path in dict.fromkeys((root.resolve(), root_alias, target, target_alias)):
+            for path in sorted(scope, key=os.path.normcase):
                 locks.enter_context(_lock_schematic(path))
-            with tempfile.TemporaryDirectory(prefix=".kicad-mcp-sch-", dir=target.parent) as tmp:
-                fresh = Path(tmp) / target.name
+            with private_staging(prefix=".kicad-mcp-sch-", directory=target.parent) as tmp:
+                fresh = tmp / target.name
                 with fresh.open("w", encoding="utf-8") as handle:
                     handle.write(sexpr.dumps(self.tree))
                     handle.flush()
                     os.fsync(handle.fileno())
-                current = _revision(target)
-                if (self.path.resolve() != target or current != self._revision
+                if hierarchy.containing_sheets(self.path) != scope:
+                    raise _changed_schematic(self.path)
+                if prepared is not None:
+                    latest = hierarchy.locate(self.path, self.tree)
+                    if (prepared.root != latest.root or prepared.project != latest.project
+                            or (prepared.root is not None and prepared != latest)):
+                        raise ToolInputError("The schematic hierarchy changed during the edit.",
+                                             remedy="Read the current project sheets and retry the edit.")
+                if (self.path.resolve() != target or _revision(target) != self._revision
                         or _content_digest(target) != self._source_digest):
                     raise _changed_schematic(self.path)
-                if current is not None:
-                    if not os.access(target, os.W_OK):
-                        raise ToolInputError(f"{self.path.name} is read-only.",
-                                             remedy="Make the schematic writable before saving.")
-                    fresh.chmod(stat.S_IMODE(target.stat().st_mode) & 0o777)
                 digest = _content_digest(fresh)
-                fresh.replace(target)
+                publish_file(fresh, target)
                 self._revision = _revision(target)
                 self._source_digest = digest
+                self.__dict__.pop("place", None)
         return self.path
 
 

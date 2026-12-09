@@ -123,10 +123,11 @@ it is `up_to_date`. To use another copy, set `KICAD_MCP_FREEROUTING` to a
 - **Open the PCB editor from the project manager.** KiCad's API serves only open
   editors, and a standalone `pcbnew` is a different process.
 - **Schematics are file-based.** KiCad 10 has no schematic API. Save and close
-  the schematic editor before an agent edits the file. The schematic edit
-  tools refuse locked files and files that changed since they were loaded.
-  Generate new schematics into a new file, or close the editor before asking
-  the generator to replace an existing file.
+  the schematic editor before an agent edits the file. The editor checks the
+  target sheet and enclosing sheets found through nearby project roots and
+  open schematic locks. If a sheet or the hierarchy used to prepare an edit
+  changes, re-read the project before retrying. The generator uses a separate
+  write path, so generate into a new file alongside other edits.
 - **Hierarchy.** Symbols are annotated per sheet use, and references are unique
   across the project. A local label stays on its sheet; rails become power
   symbols, and global nets become global labels.

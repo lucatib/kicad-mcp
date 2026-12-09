@@ -83,17 +83,12 @@ def locate(path: str | Path, tree: sexpr.SExpr | None = None) -> SheetPlace:
     sheet writes what it already holds.
     """
     path = Path(os.path.abspath(path))
-    folders = [path.parent, *path.parent.parents][: PROJECT_SEARCH_DEPTH + 1]
-    for folder in folders:
-        for pro in sorted(folder.glob("*.kicad_pro")):
-            root = pro.with_suffix(".kicad_sch")
-            if not root.is_file():
-                continue
-            uses, trees = _walk(root)
-            key = _norm(path)
-            if key in uses:
-                others = {p: t for k, (p, t) in trees.items() if k != key and t is not None}
-                return SheetPlace(path, pro.stem, uses[key], root, others)
+    for root in _project_roots(path):
+        uses, trees, _ = _walk(root)
+        key = _norm(path)
+        if key in uses:
+            others = {p: t for k, (p, t) in trees.items() if k != key and t is not None}
+            return SheetPlace(path, root.stem, uses[key], root, others)
     return _standalone(path, tree)
 
 
@@ -111,7 +106,48 @@ def find_project_dir(path: str | Path) -> Path | None:
     return None
 
 
-def _walk(root: Path) -> tuple[dict[str, list[str]], dict[str, tuple[Path, sexpr.SExpr | None]]]:
+def _nearby_folders(path: Path) -> list[Path]:
+    folders = {}
+    for parent in (path.absolute().parent, path.resolve().parent):
+        for folder in [parent, *parent.parents][: PROJECT_SEARCH_DEPTH + 1]:
+            folders[folder] = None
+    return list(folders)
+
+
+def _project_roots(path: Path):
+    for folder in _nearby_folders(path):
+        for project in sorted(folder.glob("*.kicad_pro")):
+            root = project.with_suffix(".kicad_sch")
+            if root.is_file():
+                yield root
+
+
+def containing_sheets(path: Path) -> set[Path]:
+    """Find sheets to lock in the nearby projects that contain this edit."""
+    roots = set(_project_roots(path))
+    locked = {
+        lock.with_name(lock.name[1:-4])
+        for folder in _nearby_folders(path)
+        for lock in folder.glob("~*.kicad_sch.lck")
+    }
+    key = _norm(path)
+    scope = {path.absolute()}
+    for root in roots | locked:
+        uses, trees, parents = _walk(root)
+        if key in uses:
+            scope.add(root)
+            scope.update(parents.get(key, ()))
+        elif root in locked and (not trees or any(tree is None for _, tree in trees.values())):
+            # A locked hierarchy in the search scope may be mid-write. Without
+            # a complete graph we cannot establish that it excludes this sheet.
+            scope.add(root)
+    return {candidate for sheet in scope
+            for candidate in (sheet.resolve(), sheet.parent.resolve() / sheet.name)}
+
+
+def _walk(root: Path) -> tuple[
+    dict[str, list[str]], dict[str, tuple[Path, sexpr.SExpr | None]], dict[str, set[Path]]
+]:
     """Instance paths of every file under `root`, and each file parsed.
 
     Sheet file names are relative to the schematic holding the sheet symbol,
@@ -120,6 +156,7 @@ def _walk(root: Path) -> tuple[dict[str, list[str]], dict[str, tuple[Path, sexpr
     """
     uses: dict[str, list[str]] = {}
     trees: dict[str, tuple[Path, sexpr.SExpr | None]] = {}
+    parents: dict[str, set[Path]] = {}
 
     def load(file: Path) -> sexpr.SExpr | None:
         key = _norm(file)
@@ -130,7 +167,7 @@ def _walk(root: Path) -> tuple[dict[str, list[str]], dict[str, tuple[Path, sexpr
                 trees[key] = (file, None)  # a missing or broken sheet: KiCad reports it
         return trees[key][1]
 
-    def visit(file: Path, prefix: str, chain: tuple[str, ...]) -> None:
+    def visit(file: Path, prefix: str, chain: tuple[Path, ...]) -> None:
         tree = load(file)
         for sheet in sexpr.children(tree or [], "sheet"):
             name = _property(sheet, "Sheetfile") or _property(sheet, "Sheet file")
@@ -138,19 +175,21 @@ def _walk(root: Path) -> tuple[dict[str, list[str]], dict[str, tuple[Path, sexpr
             if not name or not uid:
                 continue
             child = Path(os.path.abspath(file.parent / name))
-            if _norm(child) in chain:
+            key = _norm(child)
+            if any(key == _norm(parent) for parent in chain):
                 continue  # a sheet that contains itself; KiCad refuses to load it
             sheet_path = f"{prefix}/{uid}"
-            uses.setdefault(_norm(child), []).append(sheet_path)
-            visit(child, sheet_path, chain + (_norm(child),))
+            uses.setdefault(key, []).append(sheet_path)
+            parents.setdefault(key, set()).update(chain)
+            visit(child, sheet_path, chain + (child,))
 
     root_tree = load(root)
     if root_tree is None:
-        return {}, {}
+        return {}, trees, {}
     root_path = f"/{sexpr.value(root_tree, 'uuid', '')}"
     uses[_norm(root)] = [root_path]
-    visit(root, root_path, (_norm(root),))
-    return uses, trees
+    visit(root, root_path, (root,))
+    return uses, trees, parents
 
 
 def _standalone(path: Path, tree: sexpr.SExpr | None) -> SheetPlace:

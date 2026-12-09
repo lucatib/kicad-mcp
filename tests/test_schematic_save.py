@@ -105,3 +105,77 @@ def test_failed_atomic_replace_keeps_original_and_releases_lock(schematic, monke
 
     assert schematic.read_bytes() == original
     assert list(schematic.parent.iterdir()) == [schematic]
+
+
+def _parent_sheet(path, child, *, project=False):
+    if project:
+        path.with_suffix(".kicad_pro").write_text("{}", encoding="utf-8")
+    path.write_text(
+        f'(kicad_sch (uuid "{path.stem}") (sheet (uuid "child") (property "Sheetfile" "{child.name}")))',
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_mcp_lock_owner_is_distinct_from_current_kicad_user(schematic, monkeypatch):
+    import json
+
+    monkeypatch.setattr(editor_module.getpass, "getuser", lambda: "reviewer")
+    lock = schematic.with_name(f"~{schematic.name}.lck")
+    with editor_module._lock_schematic(schematic):
+        owner = json.loads(lock.read_text(encoding="utf-8"))
+        assert owner["username"] != "reviewer"
+        assert "KiCad MCP" in owner["username"]
+    assert not lock.exists()
+
+
+def test_open_intermediate_blocks_a_subsheet_edit(schematic):
+    intermediate = _parent_sheet(schematic.with_name("intermediate.kicad_sch"), schematic)
+    _parent_sheet(schematic.with_name("root.kicad_sch"), intermediate, project=True)
+    intermediate.with_name(f"~{intermediate.name}.lck").touch()
+
+    with pytest.raises(ToolInputError, match="intermediate.kicad_sch is locked"):
+        SchematicEditor.load(schematic).save()
+
+
+def test_other_root_of_shared_sheet_blocks_edits(schematic):
+    _parent_sheet(schematic.with_name("first.kicad_sch"), schematic, project=True)
+    other = _parent_sheet(schematic.with_name("second.kicad_sch"), schematic, project=True)
+    other.with_name(f"~{other.name}.lck").touch()
+
+    with pytest.raises(ToolInputError, match="second.kicad_sch is locked"):
+        SchematicEditor.load(schematic).save()
+
+
+def test_changes_to_other_sheets_invalidate_prepared_annotation(schematic):
+    from kicad_mcp import sexpr
+
+    root = _parent_sheet(schematic.with_name("root.kicad_sch"), schematic, project=True)
+    first = SchematicEditor.load(root)
+    second = SchematicEditor.load(schematic)
+    for editor in (first, second):
+        reference = editor.next_reference("R")
+        assert reference == "R1"
+        editor.tree.append(sexpr.parse(f'(symbol (property "Reference" "{reference}"))'))
+    first.save()
+
+    with pytest.raises(ToolInputError, match="hierarchy changed"):
+        second.save()
+
+    assert 'Reference" "R1' not in schematic.read_text(encoding="utf-8")
+
+
+def test_schematic_save_through_an_unlocked_alias_keeps_the_link(schematic):
+    alias = schematic.with_name("alias.kicad_sch")
+    try:
+        alias.symlink_to(schematic)
+    except OSError:
+        pytest.skip("the platform cannot create a symlink")
+    editor = SchematicEditor.load(alias)
+    editor.edit_notes({"Original note": "Edit through alias"})
+
+    editor.save()
+
+    assert alias.is_symlink()
+    assert "Edit through alias" in schematic.read_text(encoding="utf-8")
+    assert not list(schematic.parent.glob("~*.lck"))
