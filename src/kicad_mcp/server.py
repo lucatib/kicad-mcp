@@ -571,15 +571,18 @@ def render_pcb_3d(path: str, output: str | None = None, side: str = "top",
     `side`: top, bottom, left, right, front or back. `rotate` takes 'X,Y,Z'
     degrees ('-45,0,45' is isometric). `quality`: basic, high, user or
     job_settings. `output` is a .png/.jpg path; by default the image goes to
-    the temp folder. Returns the file path, and with `inline` (default) the
+    the temp folder, where only the most recent 16 renders from the current
+    server are kept. Returns the file path, and with `inline` (default) the
     image itself to look at. `variant` (see list_variants) renders that design
     variant, without the parts it does not fit.
     """
     result = kcli.render_pcb(install(), path, output=output, side=side, width=width,
                              height=height, quality=quality, rotate=rotate, zoom=zoom,
-                             perspective=perspective, variant=variant)
-    if inline and result.get("output_file"):
-        return [result, Image(path=result["output_file"])]
+                             perspective=perspective, variant=variant, include_image=inline)
+    data = result.pop("image_bytes", None)
+    if data is not None:
+        fmt = Path(result["output_file"]).suffix.lower().lstrip(".")
+        return [result, Image(data=data, format="jpeg" if fmt == "jpg" else fmt)]
     return result
 
 
@@ -1531,6 +1534,7 @@ def main() -> None:
     mcp.run(transport="stdio")
     # After a pcbnew plot the interpreter never finishes exiting (KiCad 10.0.8,
     # native threads left behind), which leaves orphan server processes.
+    kcli.clear_previews()
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(0)

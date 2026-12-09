@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from kicad_mcp import cli, server
-from kicad_mcp.errors import ToolInputError
+from kicad_mcp.errors import CliError, ToolInputError
 from mcp.server.mcpserver import Image
 from pcb_fixture import pcb_file  # noqa: F401 - fixture
 
@@ -58,11 +58,14 @@ def test_render_passes_the_view_through(fake_cli, tmp_path):
     assert args[-1] == str(board)
     assert out["output_file"] == str(tmp_path / "iso.png")
     assert len(out["stdout"]) < 400  # progress chatter trimmed
+    assert not list(tmp_path.glob(".kicad-mcp-render-*"))
 
 
 def test_render_defaults_to_distinct_private_paths(fake_cli, monkeypatch, tmp_path):
     _, board = fake_cli
-    monkeypatch.setattr(cli.tempfile, "tempdir", str(tmp_path))
+    temp_root = tmp_path / "previews"
+    temp_root.mkdir()
+    monkeypatch.setattr(cli.tempfile, "tempdir", str(temp_root))
     other = tmp_path / "other" / board.name
     other.parent.mkdir()
     other.write_text("(kicad_pcb)", encoding="utf-8")
@@ -70,11 +73,12 @@ def test_render_defaults_to_distinct_private_paths(fake_cli, monkeypatch, tmp_pa
     second = cli.render_pcb(INSTALL, other)
 
     path = Path(out["output_file"])
-    assert path.parent != board.parent
+    assert path.parent.parent == temp_root
     assert path.name == "b-top.png"
     assert path != Path(second["output_file"])
     if os.name == "posix":
         assert path.parent.stat().st_mode & 0o077 == 0
+        assert Path(second["output_file"]).parent.stat().st_mode & 0o077 == 0
 
 
 def test_render_failure_keeps_previous_output_and_returns_no_image(fake_cli, monkeypatch, tmp_path):
@@ -91,7 +95,65 @@ def test_render_failure_keeps_previous_output_and_returns_no_image(fake_cli, mon
 
     assert out["output_file"] is None
     assert existing.read_bytes() == b"previous image"
-    assert not list(tmp_path.glob("kicad-mcp-render-*"))
+    assert not list(tmp_path.glob(".kicad-mcp-render-*"))
+
+
+@pytest.mark.skipif(os.name != "posix", reason="checks POSIX output permissions")
+def test_explicit_render_preserves_existing_file_permissions(fake_cli, tmp_path):
+    _, board = fake_cli
+    output = tmp_path / "private.png"
+    output.write_bytes(b"previous image")
+    output.chmod(0o600)
+    result = cli.render_pcb(INSTALL, board, output=output)
+
+    assert result["output_file"] == str(output)
+    assert output.stat().st_mode & 0o777 == 0o600
+
+
+def test_default_previews_are_retained_up_to_the_limit(fake_cli, monkeypatch, tmp_path):
+    _, board = fake_cli
+    cli.clear_previews()
+    monkeypatch.setattr(cli.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(cli, "_PREVIEW_LIMIT", 2)
+    try:
+        paths = [Path(cli.render_pcb(INSTALL, board)["output_file"]) for _ in range(3)]
+        assert not paths[0].parent.exists()
+        assert paths[1].is_file() and paths[2].is_file()
+    finally:
+        cli.clear_previews()
+    assert not list(tmp_path.glob(".kicad-mcp-render-*"))
+
+
+def test_failed_default_render_keeps_primary_error_and_cleans_up(fake_cli, monkeypatch, tmp_path):
+    _, board = fake_cli
+    monkeypatch.setattr(cli.tempfile, "tempdir", str(tmp_path))
+
+    def fail(install, args):
+        raise CliError("render timed out")
+
+    monkeypatch.setattr(cli, "run_cli", fail)
+    with pytest.raises(CliError, match="render timed out"):
+        cli.render_pcb(INSTALL, board)
+    assert not list(tmp_path.glob(".kicad-mcp-render-*"))
+
+
+def test_inline_render_uses_bytes_captured_before_publishing(fake_cli, monkeypatch, tmp_path):
+    _, board = fake_cli
+    output = tmp_path / "top.png"
+    render = cli.render_pcb
+
+    def publish_then_replace(*args, **kwargs):
+        result = render(*args, **kwargs)
+        output.write_bytes(b"another image")
+        return result
+
+    monkeypatch.setattr(cli, "render_pcb", publish_then_replace)
+    monkeypatch.setattr(server, "install", lambda: INSTALL)
+    info, image = server.render_pcb_3d(str(board), output=str(output))
+
+    assert info["output_file"] == str(output)
+    assert image.data == b"\x89PNG\r\n\x1a\n"
+    assert "image_bytes" not in info
 
 
 @pytest.mark.parametrize("kwargs", [

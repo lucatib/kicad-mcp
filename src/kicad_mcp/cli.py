@@ -8,13 +8,18 @@ and footprints, which is enough to reason about a design without a GUI.
 
 from __future__ import annotations
 
+import atexit
 import fnmatch
 import json
+import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
+import threading
 import xml.etree.ElementTree as ET
+from collections import deque
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
@@ -391,16 +396,37 @@ def export_plot(install, schematic: str | Path, fmt: str = "pdf",
 
 RENDER_SIDES = ("top", "bottom", "left", "right", "front", "back")
 RENDER_QUALITIES = ("basic", "high", "user", "job_settings")
+_PREVIEW_LIMIT = 16
+_PREVIEW_DIRS: deque[Path] = deque()
+_PREVIEW_LOCK = threading.Lock()
+
+
+def _keep_preview(folder: Path) -> None:
+    with _PREVIEW_LOCK:
+        _PREVIEW_DIRS.append(folder)
+        oldest = _PREVIEW_DIRS.popleft() if len(_PREVIEW_DIRS) > _PREVIEW_LIMIT else None
+    if oldest is not None:
+        shutil.rmtree(oldest, ignore_errors=True)
+
+
+@atexit.register
+def clear_previews() -> None:
+    with _PREVIEW_LOCK:
+        folders = tuple(_PREVIEW_DIRS)
+        _PREVIEW_DIRS.clear()
+    for folder in folders:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def render_pcb(install, board: str | Path, output: str | Path | None = None,
                side: str = "top", width: int = 1600, height: int = 1200,
                quality: str = "basic", rotate: str | None = None,
-               zoom: float = 1.0, perspective: bool = False, variant: str | None = None) -> dict:
+               zoom: float = 1.0, perspective: bool = False, variant: str | None = None,
+               *, include_image: bool = False) -> dict:
     """Render the board in 3D to PNG or JPEG, as the 3D viewer would show it.
 
-    Default renders are kept in a private temporary directory for the caller.
-    An explicit output is replaced only once KiCad produces the new image.
+    The most recent default renders are kept in private temporary directories
+    until the process exits. An explicit output persists after the server exits.
     """
     src = _require_file(board, ".kicad_pcb")
     if side not in RENDER_SIDES:
@@ -415,6 +441,9 @@ def render_pcb(install, board: str | Path, output: str | Path | None = None,
     if out is not None and out.suffix.lower() not in (".png", ".jpg", ".jpeg"):
         raise ToolInputError(f"Cannot render to {out.name}.",
                              remedy="Use a .png, .jpg or .jpeg output file.")
+    if out is not None and out.is_dir():
+        raise ToolInputError(f"The render destination {out} is a directory.",
+                             remedy="Choose an image file in the directory.")
     args = ["--side", side, "--width", str(width),
             "--height", str(height), "--quality", quality, "--zoom", str(zoom),
             *_variant_args(src, variant)]
@@ -422,9 +451,13 @@ def render_pcb(install, board: str | Path, output: str | Path | None = None,
         args += ["--rotate", rotate]
     if perspective:
         args.append("--perspective")
-    if out is not None:
-        out.parent.mkdir(parents=True, exist_ok=True)
-    folder = Path(tempfile.mkdtemp(prefix="kicad-mcp-render-", dir=out.parent if out else None))
+    try:
+        if out is not None:
+            out.parent.mkdir(parents=True, exist_ok=True)
+        folder = Path(tempfile.mkdtemp(prefix=".kicad-mcp-render-", dir=out.parent if out else None))
+    except OSError as exc:
+        raise CliError(f"Could not create a render directory: {exc}",
+                       remedy="Choose an output in a writable folder.") from exc
     fresh = folder / (out.name if out else f"{src.stem}-{side}.png")
     keep_folder = False
     try:
@@ -433,16 +466,30 @@ def render_pcb(install, board: str | Path, output: str | Path | None = None,
         result["stdout"] = "\n".join(result["stdout"].splitlines()[-3:])
         result["output_file"] = None
         if result["returncode"] == 0 and fresh.is_file():
+            if include_image:
+                result["image_bytes"] = fresh.read_bytes()
             if out is not None:
-                fresh.replace(out)
+                try:
+                    if os.name == "posix":
+                        try:
+                            mode = out.lstat().st_mode
+                        except FileNotFoundError:
+                            mode = 0
+                        if stat.S_ISREG(mode):
+                            fresh.chmod(mode & 0o777)
+                    fresh.replace(out)
+                except OSError as exc:
+                    raise CliError(f"Could not write render to {out}: {exc}",
+                                   remedy="Close any viewer using the destination or choose another file.") from exc
             else:
                 out = fresh
+                _keep_preview(folder)
                 keep_folder = True
             result["output_file"] = str(out)
         return result
     finally:
         if not keep_folder:
-            shutil.rmtree(folder)
+            shutil.rmtree(folder, ignore_errors=True)
 
 
 def summarize_drc_report(report: dict, violation_type: str | None = None,
