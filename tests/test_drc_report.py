@@ -74,7 +74,8 @@ def test_type_filter_takes_globs():
 def test_run_drc_distinguishes_requested_parity(monkeypatch, tmp_path, schematic_parity):
     path = tmp_path / "board.kicad_pcb"
     path.touch()
-    path.with_suffix(".kicad_sch").write_text("(kicad_sch)")
+    path.with_suffix(".kicad_sch").write_text("(kicad_sch (version 20250114))")
+    monkeypatch.setattr(cli, "_detected_schematic_format_version", lambda install: 20250114)
 
     def run(install, args):
         assert ("--schematic-parity" in args) is schematic_parity
@@ -145,15 +146,18 @@ def test_run_drc_on_a_board_with_a_broken_outline_reports_it(tmp_path):
     assert out["report_file"].endswith(".drc.json")
 
 
-@pytest.mark.parametrize("problem", ["missing_child", "legacy_root"])
+@pytest.mark.parametrize("problem", ["missing_child", "legacy_root", "newer_child"])
 @pytest.mark.requires_kicad
 def test_without_complete_modern_hierarchy_real_kicad_still_reports_board_drc(tmp_path, problem):
     path = build_board(tmp_path / "board.kicad_pcb")
-    if problem == "missing_child":
+    if problem in {"missing_child", "newer_child"}:
         path.with_suffix(".kicad_sch").write_text(
-            '(kicad_sch (sheet (property "Sheetfile" "missing.kicad_sch")))', encoding="utf-8",
+            '(kicad_sch (version 20250114) (sheet (property "Sheetfile" "child.kicad_sch")))',
+            encoding="utf-8",
         )
-        expected = "missing.kicad_sch"
+        if problem == "newer_child":
+            (tmp_path / "child.kicad_sch").write_text("(kicad_sch (version 99999999))", encoding="utf-8")
+        expected = "child.kicad_sch"
     else:
         path.with_suffix(".sch").write_text("EESchema Schematic File Version 4", encoding="utf-8")
         expected = "modern"
@@ -183,3 +187,31 @@ def test_drc_keeps_existing_private_report_mode(monkeypatch, tmp_path):
 
     assert result["report_file"] == str(output)
     assert output.stat().st_mode & 0o777 == 0o600
+
+
+def test_failed_parity_retries_board_only_with_separate_staging(monkeypatch, tmp_path):
+    path = tmp_path / "board.kicad_pcb"
+    path.touch()
+    schematic = path.with_suffix(".kicad_sch")
+    schematic.write_text("(kicad_sch (version 20250114))", encoding="utf-8")
+    monkeypatch.setattr(cli, "_detected_schematic_format_version", lambda install: 20250114)
+    outputs = []
+
+    def run(install, args):
+        fresh = Path(args[args.index("-o") + 1])
+        outputs.append(fresh)
+        if "--schematic-parity" in args:
+            schematic.write_text("(kicad_sch (version 99999999))", encoding="utf-8")
+            fresh.write_text("incomplete report", encoding="utf-8")
+            return {"returncode": 255}
+        fresh.write_text(json.dumps(REPORT), encoding="utf-8")
+        return {"returncode": 0}
+
+    monkeypatch.setattr(cli, "run_cli", run)
+    result = cli.pcb_drc(None, path, output=path.with_name("board-only.drc.json"),
+                         schematic_parity=True)
+
+    assert len(outputs) == 2 and outputs[0] != outputs[1]
+    assert result["report_file"]
+    assert result["schematic_parity_count"] is None
+    assert "exit 255" in result["schematic_parity_error"]

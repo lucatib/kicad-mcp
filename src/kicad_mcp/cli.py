@@ -84,15 +84,19 @@ def schematic_format_version(install) -> int:
     a hardcoded number goes stale with every update. Asked of kicad-cli once
     per install by upgrading a throwaway file -- ~0.3 s -- then cached.
     """
+    return _detected_schematic_format_version(install) or FALLBACK_SCH_VERSION
+
+
+def _detected_schematic_format_version(install) -> int | None:
     try:
         stamp = install.cli_path.stat().st_mtime_ns
     except OSError:
-        return FALLBACK_SCH_VERSION
+        return None
     return _format_version_cached(str(install.cli_path), stamp)
 
 
 @lru_cache(maxsize=4)
-def _format_version_cached(cli_path: str, stamp: int) -> int:
+def _format_version_cached(cli_path: str, stamp: int) -> int | None:
     with tempfile.TemporaryDirectory(prefix="kicad-mcp-") as tmp:
         probe = Path(tmp) / "probe.kicad_sch"
         probe.write_text(_MINIMAL_SCH, encoding="utf-8")
@@ -100,10 +104,10 @@ def _format_version_cached(cli_path: str, stamp: int) -> int:
             result = run_cli(SimpleNamespace(cli_path=Path(cli_path)),
                              ["sch", "upgrade", "--force", str(probe)], timeout=60)
         except CliError:
-            return FALLBACK_SCH_VERSION
+            return None
         match = re.search(r"\(version (\d+)\)", probe.read_text(encoding="utf-8"))
     if result["returncode"] != 0 or not match:
-        return FALLBACK_SCH_VERSION
+        return None
     return int(match.group(1))
 
 
@@ -479,12 +483,16 @@ def summarize_drc_report(report: dict, violation_type: str | None = None,
     return out
 
 
-def _parity_inputs(board: Path) -> tuple[dict[Path, bytes], str | None]:
+def _parity_inputs(install, board: Path) -> tuple[dict[Path, bytes], str | None]:
     root = board.with_suffix(".kicad_sch")
     if not root.is_file():
         if board.with_suffix(".sch").is_file():
             return {}, "Schematic parity requires a modern .kicad_sch schematic."
         return {}, "No schematic with the board's filename was found."
+
+    latest_version = _detected_schematic_format_version(install)
+    if latest_version is None:
+        return {}, "Could not determine the installed KiCad schematic format version."
 
     sources: dict[Path, bytes] = {}
 
@@ -498,6 +506,9 @@ def _parity_inputs(board: Path) -> tuple[dict[Path, bytes], str | None]:
         tree = sexpr.parse(source.decode("utf-8"))
         if path.suffix != ".kicad_sch" or not tree or str(tree[0]) != "kicad_sch":
             raise ValueError(f"{path.name} must be a modern KiCad schematic.")
+        version = sexpr.value(tree, "version")
+        if not isinstance(version, int) or not 0 < version <= latest_version:
+            raise ValueError(f"{path.name} has an unsupported schematic format version ({version}).")
         sources[path] = sha256(source).digest()
         for sheet in Schematic(path, tree).sheets():
             filename = sheet["file"]
@@ -517,15 +528,20 @@ def pcb_drc(install, board: str | Path, output: str | Path | None = None,
             limit: int = 100, schematic_parity: bool = False) -> dict:
     src = _require_file(board, ".kicad_pcb")
     out = Path(output) if output else src.with_suffix(".drc.json")
-    sources, parity_error = _parity_inputs(src) if schematic_parity else ({}, None)
+    sources, parity_error = _parity_inputs(install, src) if schematic_parity else ({}, None)
     out.parent.mkdir(parents=True, exist_ok=True)
     with private_staging(prefix=".kicad-mcp-drc-", directory=out.parent) as tmp:
-        fresh = tmp / out.name
+        fresh = tmp / "drc.json"
         args = ["pcb", "drc", "--format", "json", "-o", str(fresh)]
-        if schematic_parity and parity_error is None:
-            args.append("--schematic-parity")
-        result = run_cli(install, [*args, str(src)])
+        compare = schematic_parity and parity_error is None
+        result = run_cli(install, [*args, *(["--schematic-parity"] if compare else []), str(src)])
+        if compare and result["returncode"] != 0:
+            parity_error = f"KiCad could not complete schematic parity (exit {result['returncode']})."
+            fresh = tmp / "board-only.drc.json"
+            result = run_cli(install, ["pcb", "drc", "--format", "json", "-o", str(fresh), str(src)])
         result["report_file"] = None
+        if parity_error:
+            result["schematic_parity_error"] = parity_error
         if result["returncode"] != 0:
             return result
         try:
@@ -536,7 +552,7 @@ def pcb_drc(install, board: str | Path, output: str | Path | None = None,
             result["report_error"] = f"KiCad did not produce a readable DRC report: {exc}"
             return result
         summary = summarize_drc_report(report, violation_type, severity, limit)
-        if sources:
+        if sources and not parity_error:
             try:
                 unchanged = all(sha256(sheet.read_bytes()).digest() == digest for sheet, digest in sources.items())
             except OSError:
