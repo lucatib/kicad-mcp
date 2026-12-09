@@ -73,6 +73,52 @@ def _linux_access(path: Path) -> dict[str, bytes]:
             if key.startswith(("system.", "security."))}
 
 
+def _macos_acl(libc, path: Path) -> bytes | None:
+    get = libc.acl_get_file
+    get.argtypes = [ctypes.c_char_p, ctypes.c_int]
+    get.restype = ctypes.c_void_p
+    to_text = libc.acl_to_text
+    to_text.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ssize_t)]
+    to_text.restype = ctypes.c_void_p
+    free = libc.acl_free
+    free.argtypes = [ctypes.c_void_p]
+    free.restype = ctypes.c_int
+
+    acl = get(os.fsencode(path), 0x100)  # ACL_TYPE_EXTENDED
+    if not acl:
+        error = ctypes.get_errno()
+        if error == errno.ENOENT:
+            path.stat()  # Distinguish an absent ACL from a missing file.
+            return None
+        raise OSError(error, "Could not inspect the destination ACL", str(path))
+
+    try:
+        length = ctypes.c_ssize_t()
+        text = to_text(acl, ctypes.byref(length))
+        if not text:
+            error = ctypes.get_errno()
+            raise OSError(error, "Could not compare the destination ACL", str(path))
+        try:
+            return ctypes.string_at(text, length.value)
+        finally:
+            free(text)
+    finally:
+        free(acl)
+
+
+def _copy_macos_acl(source: Path, staged: Path) -> None:
+    libc = ctypes.CDLL(None, use_errno=True)
+    expected = _macos_acl(libc, source)
+    copy_acl = libc.copyfile
+    copy_acl.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint]
+    copy_acl.restype = ctypes.c_int
+    if copy_acl(os.fsencode(source), os.fsencode(staged), None, 1) != 0:  # COPYFILE_ACL
+        error = ctypes.get_errno()
+        raise OSError(error, "Could not copy the destination ACL", str(source))
+    if _macos_acl(libc, staged) != expected:
+        raise PermissionError(f"Could not preserve the complete ACL on {source.name}.")
+
+
 def _copy_posix_access(source: Path, staged: Path, info: os.stat_result) -> None:
     if not os.access(source, os.W_OK):
         raise PermissionError(f"{source.name} is read-only.")
@@ -97,12 +143,7 @@ def _copy_posix_access(source: Path, staged: Path, info: os.stat_result) -> None
         if _linux_access(staged) != expected:
             raise PermissionError(f"Could not preserve access attributes on {source.name}.")
     elif sys.platform == "darwin":
-        copy_acl = ctypes.CDLL(None, use_errno=True).copyfile
-        copy_acl.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_void_p, ctypes.c_uint]
-        copy_acl.restype = ctypes.c_int
-        if copy_acl(os.fsencode(source), os.fsencode(staged), None, 1) != 0:  # COPYFILE_ACL
-            error = ctypes.get_errno()
-            raise OSError(error, "Could not copy the destination ACL", str(source))
+        _copy_macos_acl(source, staged)
     else:
         raise PermissionError(f"Cannot preserve ACLs on {sys.platform}.")
     actual = staged.stat()
@@ -175,7 +216,11 @@ def _publish_new_file(staged: Path, destination: Path) -> None:
 
 
 def publish_file(staged: Path, destination: Path) -> None:
-    """Publish a staged file, preserving access or refusing the replacement."""
+    """Publish a staged file with the last verified destination access controls.
+
+    Callers should avoid concurrent out-of-band writes to the destination.
+    The metadata check and final rename are separate filesystem operations.
+    """
     try:
         info = destination.lstat()
     except FileNotFoundError:
