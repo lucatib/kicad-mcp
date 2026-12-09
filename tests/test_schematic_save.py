@@ -179,3 +179,25 @@ def test_schematic_save_through_an_unlocked_alias_keeps_the_link(schematic):
     assert alias.is_symlink()
     assert "Edit through alias" in schematic.read_text(encoding="utf-8")
     assert not list(schematic.parent.glob("~*.lck"))
+
+
+def test_symlinked_child_discovers_project_annotation_and_root_lock(schematic):
+    from kicad_mcp import sexpr
+
+    root = _parent_sheet(schematic.with_name("root.kicad_sch"), schematic, project=True)
+    editor = SchematicEditor.load(root)
+    editor.tree.append(sexpr.parse('(symbol (property "Reference" "R1"))'))
+    editor.save()
+
+    alias = schematic.with_name("alias.kicad_sch")
+    try:
+        alias.symlink_to(schematic)
+    except OSError:
+        pytest.skip("the platform cannot create a symlink")
+    child = SchematicEditor.load(alias)
+    assert child.place.root == root
+    assert child.next_reference("R") == "R2"
+    root.with_name(f"~{root.name}.lck").touch()
+
+    with pytest.raises(ToolInputError, match="root.kicad_sch is locked"):
+        child.save()

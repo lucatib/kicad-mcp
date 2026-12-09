@@ -271,4 +271,4 @@ def _property(node: sexpr.SExpr, name: str) -> str:
 
 
 def _norm(path: Path) -> str:
-    return os.path.normcase(str(path))
+    return os.path.normcase(str(path.resolve()))
