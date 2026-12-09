@@ -21,7 +21,9 @@ import stat
 import tempfile
 from collections import defaultdict
 from contextlib import ExitStack, contextmanager
+from hashlib import sha256
 from pathlib import Path
+from uuid import uuid4
 
 from . import hierarchy, sexpr
 from .errors import KicadMcpError, ToolInputError
@@ -74,6 +76,13 @@ def _changed_schematic(path: Path) -> ToolInputError:
     )
 
 
+def _content_digest(path: Path) -> bytes | None:
+    try:
+        return sha256(path.read_bytes()).digest()
+    except FileNotFoundError:
+        return None
+
+
 @contextmanager
 def _lock_schematic(path: Path):
     """Take KiCad's lock for a file-based schematic write."""
@@ -82,7 +91,8 @@ def _lock_schematic(path: Path):
         username = getpass.getuser()
     except (OSError, ImportError, KeyError):
         username = "kicad-mcp"
-    owner = json.dumps({"username": username, "hostname": socket.gethostname(), "pid": os.getpid()})
+    owner = json.dumps({"username": username, "hostname": socket.gethostname(),
+                        "pid": os.getpid(), "token": uuid4().hex})
     try:
         handle = lock.open("x", encoding="utf-8")
     except FileExistsError as exc:
@@ -110,19 +120,21 @@ def _lock_schematic(path: Path):
 class SchematicEditor:
     """Loads a `.kicad_sch`, appends content, writes it back."""
 
-    def __init__(self, path: Path, tree: sexpr.SExpr) -> None:
+    def __init__(self, path: Path, tree: sexpr.SExpr, source_digest: bytes | None = None) -> None:
         self.path = Path(path)
         self.tree = tree
         self._target = self.path.resolve()
         self._revision = _revision(self._target)
+        self._source_digest = source_digest if source_digest is not None else _content_digest(self._target)
 
     @classmethod
     def load(cls, path: str | Path) -> "SchematicEditor":
         target = Path(path).resolve()
         revision = _revision(target)
         sch = Schematic.load(path)
-        editor = cls(sch.path, sch.tree)
-        if editor._target != target or editor._revision != revision:
+        editor = cls(sch.path, sch.tree, sch.source_digest)
+        if (editor._target != target or editor._revision != revision
+                or _content_digest(target) != editor._source_digest):
             raise _changed_schematic(sch.path)
         return editor
 
@@ -1384,14 +1396,23 @@ class SchematicEditor:
                 locks.enter_context(_lock_schematic(path))
             with tempfile.TemporaryDirectory(prefix=".kicad-mcp-sch-", dir=target.parent) as tmp:
                 fresh = Path(tmp) / target.name
-                fresh.write_text(sexpr.dumps(self.tree), encoding="utf-8")
+                with fresh.open("w", encoding="utf-8") as handle:
+                    handle.write(sexpr.dumps(self.tree))
+                    handle.flush()
+                    os.fsync(handle.fileno())
                 current = _revision(target)
-                if self.path.resolve() != target or current != self._revision:
+                if (self.path.resolve() != target or current != self._revision
+                        or _content_digest(target) != self._source_digest):
                     raise _changed_schematic(self.path)
                 if current is not None:
-                    fresh.chmod(stat.S_IMODE(target.stat().st_mode))
+                    if not os.access(target, os.W_OK):
+                        raise ToolInputError(f"{self.path.name} is read-only.",
+                                             remedy="Make the schematic writable before saving.")
+                    fresh.chmod(stat.S_IMODE(target.stat().st_mode) & 0o777)
+                digest = _content_digest(fresh)
                 fresh.replace(target)
                 self._revision = _revision(target)
+                self._source_digest = digest
         return self.path
 
 

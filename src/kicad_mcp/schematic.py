@@ -10,6 +10,7 @@ Everything here is read-only. Generation lives in `generator.py`.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from hashlib import sha256
 from pathlib import Path
 
 from . import sexpr
@@ -86,9 +87,10 @@ def _instance(node: sexpr.SExpr) -> SymbolInstance:
 class Schematic:
     """A parsed `.kicad_sch`."""
 
-    def __init__(self, path: Path, tree: sexpr.SExpr) -> None:
+    def __init__(self, path: Path, tree: sexpr.SExpr, source_digest: bytes | None = None) -> None:
         self.path = path
         self.tree = tree
+        self.source_digest = source_digest
 
     @classmethod
     def load(cls, path: str | Path) -> "Schematic":
@@ -103,14 +105,15 @@ class Schematic:
                 f"Not a schematic file: {p.name}",
                 remedy="Schematic files have the .kicad_sch extension.",
             )
+        source = p.read_bytes()
         try:
-            tree = sexpr.parse(p.read_text(encoding="utf-8"))
+            tree = sexpr.parse(source.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
         except SyntaxError as exc:
             raise ToolInputError(
                 f"Could not parse {p.name}: {exc}",
                 remedy="The file may be corrupt or from an incompatible KiCad version.",
             ) from exc
-        return cls(p, tree)
+        return cls(p, tree, sha256(source).digest())
 
     # --- header ---------------------------------------------------------
 

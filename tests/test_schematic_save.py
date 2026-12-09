@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from kicad_mcp import editor as editor_module
 from kicad_mcp.editor import SchematicEditor
 from kicad_mcp.errors import ToolInputError
 
@@ -29,6 +30,21 @@ def test_stale_editor_cannot_overwrite_a_newer_save(schematic):
 
     assert schematic.read_bytes() == latest
     assert list(schematic.parent.iterdir()) == [schematic]
+
+
+def test_same_size_edit_with_unchanged_metadata_is_refused(schematic, monkeypatch):
+    editor = SchematicEditor.load(schematic)
+    editor.edit_notes({"Original note": "Prepared edit"})
+    captured = editor_module._revision(schematic)
+    external = schematic.read_bytes().replace(b"Original note", b"DifferentNote")
+    assert len(external) == schematic.stat().st_size
+    schematic.write_bytes(external)
+    monkeypatch.setattr(editor_module, "_revision", lambda path: captured)
+
+    with pytest.raises(ToolInputError, match="changed since it was loaded"):
+        editor.save()
+
+    assert schematic.read_bytes() == external
 
 
 def test_schematic_editor_lock_is_preserved(schematic):
