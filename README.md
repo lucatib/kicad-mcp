@@ -122,9 +122,9 @@ it is `up_to_date`. To use another copy, set `KICAD_MCP_FREEROUTING` to a
   `KICAD_MCP_NOTIFY=0` to switch alerts off.
 - **Open the PCB editor from the project manager.** KiCad's API serves only open
   editors, and a standalone `pcbnew` is a different process.
-- **Schematics are file-based.** KiCad 10 has no schematic API. If a schematic
-  is open while a tool edits it, use File > Revert in KiCad, and don't save
-  first. Save your own edits before asking for a file-based change.
+- **Schematics are file-based.** KiCad 10 has no schematic API. Save and close
+  the schematic editor before an agent edits the file. The tools refuse
+  locked schematics and files that changed since they were loaded.
 - **Hierarchy.** Symbols are annotated per sheet use, and references are unique
   across the project. A local label stays on its sheet; rails become power
   symbols, and global nets become global labels.

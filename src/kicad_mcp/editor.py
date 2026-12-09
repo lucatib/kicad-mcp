@@ -5,16 +5,22 @@ place, which is a different problem: existing content must survive untouched,
 and new symbols must join the same project and sheet instance as the old ones or
 KiCad treats them as unannotated strays.
 
-Edits append rather than rewrite. Anything the user drew by hand between our
-edits is preserved, because we touch only the nodes an edit is about and never
-regenerate the document.
+Edits change only the relevant nodes. A save checks that the file still
+matches the version loaded by the editor before replacing it.
 """
 
 from __future__ import annotations
 
 import functools
+import getpass
+import json
 import math
+import os
+import socket
+import stat
+import tempfile
 from collections import defaultdict
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 from . import hierarchy, sexpr
@@ -53,17 +59,71 @@ PLACE_MARGIN = 12.7
 Box = tuple[float, float, float, float]  # x0, y0, x1, y1 in canvas mm
 
 
+def _revision(path: Path) -> tuple[int, ...] | None:
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+
+
+def _changed_schematic(path: Path) -> ToolInputError:
+    return ToolInputError(
+        f"{path.name} changed since it was loaded.",
+        remedy="Read the current schematic and retry the edit.",
+    )
+
+
+@contextmanager
+def _lock_schematic(path: Path):
+    """Share KiCad's exclusive lock so another editor cannot open the sheet mid-save."""
+    lock = path.with_name(f"~{path.name}.lck")
+    try:
+        username = getpass.getuser()
+    except (OSError, ImportError, KeyError):
+        username = "kicad-mcp"
+    owner = json.dumps({"username": username, "hostname": socket.gethostname(), "pid": os.getpid()})
+    try:
+        handle = lock.open("x", encoding="utf-8")
+    except FileExistsError as exc:
+        raise ToolInputError(
+            f"{path.name} is locked by KiCad or another schematic edit.",
+            remedy="Save and close the schematic editor, or wait for the other edit, then retry.",
+        ) from exc
+    try:
+        with handle:
+            handle.write(owner)
+    except OSError:
+        lock.unlink(missing_ok=True)
+        raise
+    try:
+        yield
+    finally:
+        try:
+            if lock.read_text(encoding="utf-8") == owner:
+                lock.unlink(missing_ok=True)
+        except (FileNotFoundError, UnicodeDecodeError):
+            pass  # KiCad can explicitly override a lock.
+
+
 class SchematicEditor:
     """Loads a `.kicad_sch`, appends content, writes it back."""
 
     def __init__(self, path: Path, tree: sexpr.SExpr) -> None:
         self.path = Path(path)
         self.tree = tree
+        self._target = self.path.resolve()
+        self._revision = _revision(self._target)
 
     @classmethod
     def load(cls, path: str | Path) -> "SchematicEditor":
+        target = Path(path).resolve()
+        revision = _revision(target)
         sch = Schematic.load(path)
-        return cls(sch.path, sch.tree)
+        editor = cls(sch.path, sch.tree)
+        if editor._target != target or editor._revision != revision:
+            raise _changed_schematic(sch.path)
+        return editor
 
     # --- identity -------------------------------------------------------
 
@@ -1314,7 +1374,21 @@ class SchematicEditor:
         self.tree.extend(trailing)
 
     def save(self) -> Path:
-        self.path.write_text(sexpr.dumps(self.tree), encoding="utf-8")
+        target = self._target
+        root = self.place.root.resolve() if self.place.root else target
+        with ExitStack() as locks:
+            for path in dict.fromkeys((root, target)):
+                locks.enter_context(_lock_schematic(path))
+            with tempfile.TemporaryDirectory(prefix=".kicad-mcp-sch-", dir=target.parent) as tmp:
+                fresh = Path(tmp) / target.name
+                fresh.write_text(sexpr.dumps(self.tree), encoding="utf-8")
+                current = _revision(target)
+                if self.path.resolve() != target or current != self._revision:
+                    raise _changed_schematic(self.path)
+                if current is not None:
+                    fresh.chmod(stat.S_IMODE(target.stat().st_mode))
+                fresh.replace(target)
+                self._revision = _revision(target)
         return self.path
 
 
