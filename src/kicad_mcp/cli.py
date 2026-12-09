@@ -396,29 +396,42 @@ def export_plot(install, schematic: str | Path, fmt: str = "pdf",
 RENDER_SIDES = ("top", "bottom", "left", "right", "front", "back")
 RENDER_QUALITIES = ("basic", "high", "user", "job_settings")
 _PREVIEW_LIMIT = 16
-_PREVIEWS: deque[Path] = deque()
+_PREVIEWS: deque[tuple[Path, tuple[int, int]]] = deque()
 _PREVIEW_LOCK = threading.Lock()
 
 
-def _remove_preview(path: Path) -> None:
+def _remove_preview(preview: tuple[Path, tuple[int, int]]) -> None:
+    path, identity = preview
     try:
-        path.unlink(missing_ok=True)
+        info = path.lstat()
+        if (info.st_dev, info.st_ino) == identity:
+            path.unlink()
+    except OSError:
+        pass
+    try:
         path.parent.rmdir()
     except OSError:
         pass  # Explicit exports can keep the directory in use.
 
 
 def _keep_preview(path: Path) -> None:
+    info = path.stat()
     with _PREVIEW_LOCK:
-        _PREVIEWS.append(path.resolve())
+        _PREVIEWS.append((path.resolve(), (info.st_dev, info.st_ino)))
         if len(_PREVIEWS) > _PREVIEW_LIMIT:
             _remove_preview(_PREVIEWS.popleft())
 
 
 def _refuse_managed_preview_output(path: Path) -> None:
-    if path.resolve() in _PREVIEWS:
-        raise ToolInputError("The output is a managed default preview.",
-                             remedy="Choose a different filename for the explicit render.")
+    resolved = path.resolve()
+    for preview, _ in _PREVIEWS:
+        try:
+            same_entry = resolved == preview or resolved.samefile(preview)
+        except FileNotFoundError:
+            same_entry = False
+        if same_entry:
+            raise ToolInputError("The output is a managed default preview.",
+                                 remedy="Choose a different filename for the explicit render.")
 
 
 @atexit.register

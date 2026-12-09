@@ -224,3 +224,32 @@ def test_explicit_render_cannot_replace_a_managed_preview(fake_cli, monkeypatch,
 
     assert path.read_bytes() == before
     cli.clear_previews()
+
+
+def test_explicit_output_rejects_an_alias_of_a_managed_preview(fake_cli, monkeypatch, tmp_path):
+    _, board = fake_cli
+    cli.clear_previews()
+    monkeypatch.setattr(cli.tempfile, "tempdir", str(tmp_path))
+    path = Path(cli.render_pcb(INSTALL, board)["output_file"])
+    alias = path.with_name("alias.png")
+    try:
+        os.link(path, alias)
+    except OSError:
+        pytest.skip("the test volume cannot create a hard link")
+    with pytest.raises(ToolInputError, match="managed default preview"):
+        cli.render_pcb(INSTALL, board, output=alias)
+    cli.clear_previews()
+
+
+def test_cleanup_does_not_delete_a_replacement_at_a_preview_path(fake_cli, monkeypatch, tmp_path):
+    _, board = fake_cli
+    cli.clear_previews()
+    monkeypatch.setattr(cli.tempfile, "tempdir", str(tmp_path))
+    path = Path(cli.render_pcb(INSTALL, board)["output_file"])
+    replacement = path.with_name("replacement.png")
+    replacement.write_bytes(b"explicit export by another process")
+    replacement.replace(path)
+
+    cli.clear_previews()
+
+    assert path.read_bytes() == b"explicit export by another process"
