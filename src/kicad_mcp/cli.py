@@ -463,7 +463,8 @@ def summarize_drc_report(report: dict, violation_type: str | None = None,
         "counts_by_type": dict(sorted(by_type.items(), key=lambda kv: -kv[1])),
         "counts_by_severity": by_severity,
         "unconnected_count": len(report.get("unconnected_items", [])),
-        "schematic_parity_count": len(report.get("schematic_parity", [])),
+        "schematic_parity_count": (len(report["schematic_parity"])
+                                   if isinstance(report.get("schematic_parity"), list) else None),
         "matching": len(matching),
         "violations": matching[:limit],
     }
@@ -476,14 +477,29 @@ def summarize_drc_report(report: dict, violation_type: str | None = None,
 
 def pcb_drc(install, board: str | Path, output: str | Path | None = None,
             violation_type: str | None = None, severity: str | None = None,
-            limit: int = 100) -> dict:
+            limit: int = 100, schematic_parity: bool = False) -> dict:
     src = _require_file(board, ".kicad_pcb")
     out = Path(output) if output else src.with_suffix(".drc.json")
-    result = run_cli(install, ["pcb", "drc", "--format", "json", "-o", str(out), str(src)])
-    result["report_file"] = str(out) if out.is_file() else None
-    try:
-        report = json.loads(out.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return result  # kicad-cli's stderr says why there is no report
-    result.update(summarize_drc_report(report, violation_type, severity, limit))
+    with tempfile.TemporaryDirectory(prefix=".kicad-mcp-drc-", dir=out.parent) as tmp:
+        fresh = Path(tmp) / out.name
+        args = ["pcb", "drc", "--format", "json", "-o", str(fresh)]
+        if schematic_parity:
+            args.append("--schematic-parity")
+        result = run_cli(install, [*args, str(src)])
+        result["report_file"] = None
+        if result["returncode"] != 0:
+            return result
+        try:
+            report = json.loads(fresh.read_text(encoding="utf-8"))
+            if not isinstance(report, dict) or not isinstance(report.get("violations"), list):
+                raise ValueError("missing violations array")
+        except (OSError, ValueError) as exc:
+            result["report_error"] = f"KiCad did not produce a readable DRC report: {exc}"
+            return result
+        summary = summarize_drc_report(report, violation_type, severity, limit)
+        if not schematic_parity:
+            summary["schematic_parity_count"] = None
+        fresh.replace(out)
+    result["report_file"] = str(out)
+    result.update(summary)
     return result

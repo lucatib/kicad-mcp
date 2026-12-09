@@ -8,6 +8,9 @@ filterable list, keep every kind of violation visible.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from kicad_mcp import cli, server
@@ -64,6 +67,40 @@ def test_type_filter_takes_globs():
     out = cli.summarize_drc_report(REPORT, violation_type="invalid_*")
 
     assert out["matching"] == 22
+
+
+@pytest.mark.parametrize("schematic_parity", [False, True])
+def test_run_drc_distinguishes_requested_parity(monkeypatch, tmp_path, schematic_parity):
+    path = tmp_path / "board.kicad_pcb"
+    path.touch()
+
+    def run(install, args):
+        assert ("--schematic-parity" in args) is schematic_parity
+        Path(args[args.index("-o") + 1]).write_text(json.dumps(REPORT), encoding="utf-8")
+        return {"returncode": 0}
+
+    monkeypatch.setattr(cli, "run_cli", run)
+    out = cli.pcb_drc(None, path, schematic_parity=schematic_parity)
+
+    assert out["schematic_parity_count"] == (2 if schematic_parity else None)
+    assert json.loads(Path(out["report_file"]).read_text(encoding="utf-8")) == REPORT
+
+
+@pytest.mark.parametrize("returncode", [0, 3])
+def test_run_drc_never_returns_an_old_report(monkeypatch, tmp_path, returncode):
+    path = tmp_path / "board.kicad_pcb"
+    path.touch()
+    old = path.with_suffix(".drc.json")
+    old.write_text(json.dumps(REPORT), encoding="utf-8")
+    monkeypatch.setattr(cli, "run_cli", lambda install, args: {"returncode": returncode})
+
+    out = cli.pcb_drc(None, path)
+
+    assert out["returncode"] == returncode
+    assert out["report_file"] is None
+    assert "violation_count" not in out
+    assert ("report_error" in out) is (returncode == 0)
+    assert json.loads(old.read_text(encoding="utf-8")) == REPORT
 
 
 @pytest.mark.slow  # kicad-cli run: run with -m slow
