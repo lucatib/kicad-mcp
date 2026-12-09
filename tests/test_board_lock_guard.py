@@ -203,3 +203,90 @@ def test_set_net_classes_still_refuses_an_open_board_and_alerts(board, alerts):
     assert board.read_text() == before
     assert project.read_text() == "{}\n"
     assert "open in a KiCad PCB editor" in alerts[0][1]
+
+
+@pytest.mark.requires_kicad
+def test_new_board_sync_refusal_leaves_board_and_project_files_untouched(monkeypatch, tmp_path):
+    pytest.importorskip("pcbnew")
+    sch = tmp_path / "new.kicad_sch"
+    sch.touch()
+    target = sch.with_suffix(".kicad_pcb")
+    prior = {}
+    for extension in (".kicad_pro", ".kicad_prl"):
+        path = sch.with_suffix(extension)
+        path.write_text('{}\n', encoding="utf-8")
+        prior[path] = path.read_bytes()
+
+    def netlist(*args):
+        _lock(target)
+        return [], {}
+
+    monkeypatch.setattr(board_edit, "_netlist", netlist)
+    monkeypatch.setattr(board_edit, "FootprintIndex", lambda *args: None)
+    monkeypatch.setattr(server, "install", lambda: None)
+
+    result = server.update_board_from_schematic(str(sch))
+
+    assert "open in a KiCad PCB editor" in result["message"]
+    assert not target.exists()
+    assert {path: path.read_bytes() for path in prior} == prior
+
+
+@pytest.mark.requires_kicad
+def test_new_board_sync_uses_existing_project_settings(monkeypatch, tmp_path):
+    import json
+
+    pytest.importorskip("pcbnew")
+    sch = tmp_path / "new.kicad_sch"
+    sch.touch()
+    project = sch.with_suffix(".kicad_pro")
+    project.write_text(json.dumps({"text_variables": {"REVIEW": "keep this value"}}), encoding="utf-8")
+    monkeypatch.setattr(board_edit, "_netlist", lambda *args: ([], {}))
+    monkeypatch.setattr(board_edit, "FootprintIndex", lambda *args: None)
+    monkeypatch.setattr(server, "install", lambda: None)
+
+    result = server.update_board_from_schematic(str(sch))
+
+    assert result["created"]
+    assert sch.with_suffix(".kicad_pcb").is_file()
+    assert json.loads(project.read_text(encoding="utf-8"))["text_variables"]["REVIEW"] == "keep this value"
+
+
+@pytest.mark.parametrize("router", ["grid", "freerouting"])
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.requires_kicad
+def test_public_router_checks_late_alias_locks_and_allows_saved_preview(monkeypatch, tmp_path, router, dry_run):
+    pytest.importorskip("pcbnew")
+    from pcb_fixture import build_board
+
+    target = build_board(tmp_path / "board.kicad_pcb")
+    alias = target.with_name("alias.kicad_pcb")
+    try:
+        alias.symlink_to(target)
+    except OSError:
+        pytest.skip("the platform cannot create a symlink")
+    _no_kicad(monkeypatch)
+    if dry_run:
+        _lock(alias)
+    project = target.with_suffix(".kicad_pro")
+    before = target.read_bytes(), project.read_bytes() if project.exists() else None
+
+    def grid_plan(pcbnew, board, *args, **kwargs):
+        if not dry_run:
+            _lock(alias)
+        return {"nets_failed": 0}, [], [], list(board.GetTracks())[:1]
+
+    def freerouting_plan(*args, **kwargs):
+        if not dry_run:
+            _lock(alias)
+        return {"unconnected": 0, "unrouted": 0, "violations": 0}, []
+
+    monkeypatch.setattr(board_edit, "_plan_route", grid_plan)
+    monkeypatch.setattr(board_edit, "_freeroute", freerouting_plan)
+    result = server.route_board(str(alias), router=router, dry_run=dry_run)
+
+    if dry_run:
+        assert result["dry_run"]
+    else:
+        assert "alias.kicad_pcb is open" in result["message"]
+    assert (target.read_bytes(), project.read_bytes() if project.exists() else None) == before

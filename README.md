@@ -112,8 +112,10 @@ it is `up_to_date`. To use another copy, set `KICAD_MCP_FREEROUTING` to a
   and KiCad can stay closed.
 - **Edits to the open board.** `place_footprints`, `extend_board`, `route_board`
   and `unroute_board` edit the open board as one undo step, which you save.
-  File-based writes are refused while KiCad holds the board's lock, including
-  when the live API is unavailable. Save and close the editor to edit the file.
+  The board-editing tools check the PCB lock before editing and before
+  writing, including when the live API is unavailable. Save and close the
+  editor to edit the file. The Altium importer and opt-in scripts have
+  separate write paths.
 - **Alerts on screen.** A failed board edit is announced on the PC (message box on Windows, alert on
   macOS, `notify-send` on Linux). Dry runs are silent. Set
   `KICAD_MCP_NOTIFY=0` to switch alerts off.

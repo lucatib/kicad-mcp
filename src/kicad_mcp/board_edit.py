@@ -18,8 +18,10 @@ import fnmatch
 import json
 import math
 import os
+import shutil
 import tempfile
 import xml.etree.ElementTree as ET
+from contextlib import ExitStack
 from pathlib import Path
 
 from . import autoroute, cli as kcli, drc_rules, freerouting, hierarchy, pcb_file, pcb_live, sexpr
@@ -348,9 +350,20 @@ def update_from_schematic(install, schematic: str | Path, board: str | Path | No
     parts, pins = _netlist(install, sch)
     index = FootprintIndex(install, hierarchy.find_project_dir(sch) or sch.parent)
 
-    with pcb_file._LOCK:
+    with pcb_file._LOCK, ExitStack() as staging:
         created = not target.is_file()
-        pcb = pcbnew.NewBoard(str(target)) if created else pcbnew.LoadBoard(str(target))
+        if created:
+            # NewBoard immediately saves the board and its project. Keep both
+            # writes off the destination until the guarded save below.
+            folder = Path(staging.enter_context(tempfile.TemporaryDirectory(prefix="kicad-mcp-new-board-")))
+            temporary_board = folder / target.name
+            for extension in (".kicad_pro", ".kicad_prl"):
+                settings = target.with_suffix(extension)
+                if settings.is_file():
+                    shutil.copyfile(settings, temporary_board.with_suffix(extension))
+            pcb = pcbnew.NewBoard(str(temporary_board))
+        else:
+            pcb = pcbnew.LoadBoard(str(target))
         by_path = {fp.GetPath().AsString(): fp for fp in pcb.GetFootprints() if fp.GetPath().AsString()}
         by_ref = _by_reference(pcb)
 
@@ -419,6 +432,9 @@ def update_from_schematic(install, schematic: str | Path, board: str | Path | No
                 report["removed"].append(str(fp.GetReference()))
                 pcb.Delete(fp)
         _park(pcbnew, pcb, fresh)
+        if created and os.path.lexists(target):
+            raise ToolInputError(f"{target.name} was created while the board was being prepared.",
+                                 remedy="Read the current board before retrying schematic synchronization.")
         _save(pcbnew, pcb, target, original)
         nets = sorted({str(pad.GetNetname()) for fp in pcb.GetFootprints() for pad in fp.Pads() if pad.GetNetname()})
 

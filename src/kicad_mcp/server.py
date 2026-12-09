@@ -46,7 +46,7 @@ mcp = MCPServer(
         "editor open; schematic tools work on files and need neither. "
         "Call kicad_status first if anything is unexpected. "
         "All PCB dimensions are millimetres. "
-        "File-based board edits require the board to be closed in KiCad. "
+        "The board-editing tools require the board to be closed for file edits. "
         "Read designs through these tools, not through exported PDFs or images: "
         "the tools give exact nets, pins and values. For questions about parts and "
         "nets ('what is around the shunt', 'which parts set the buck's output') use "
