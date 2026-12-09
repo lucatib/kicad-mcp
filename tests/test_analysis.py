@@ -1,0 +1,110 @@
+"""Manufacturability, impedance, current capacity, net lengths and SPICE."""
+
+from __future__ import annotations
+
+import shutil
+
+import pytest
+
+from kicad_mcp import analysis
+from kicad_mcp.errors import ToolInputError
+
+from project_fixture import _demo_template, demo  # noqa: F401 - fixtures
+
+
+@pytest.fixture(scope="module")
+def install():
+    from kicad_mcp.discovery import find_install
+    return find_install()
+
+
+# Reference values: Saturn PCB Toolkit / published IPC-2221 tables, within a few percent.
+
+def test_microstrip_and_differential():
+    z = analysis.impedance("microstrip", 0.3, 0.2, 4.3, 0.035)
+    assert 50 < z["z0_ohm"] < 57
+    w = analysis.width_for("microstrip", 50, 0.2, 4.3, 0.035)
+    assert analysis.impedance("microstrip", w, 0.2, 4.3, 0.035)["z0_ohm"] == pytest.approx(50, abs=0.05)
+    wd = analysis.width_for("microstrip", 90, 0.2, 4.3, 0.035, spacing=0.15)
+    assert analysis.impedance("microstrip", wd, 0.2, 4.3, 0.035, 0.15)["zdiff_ohm"] == pytest.approx(90, abs=0.05)
+    assert wd < w  # coupling lowers the impedance, so the pair's traces are narrower than 50 Ω ones would give
+    s = analysis.impedance("stripline", 0.15, 0.5, 4.3, 0.035)
+    assert 45 < s["z0_ohm"] < 60 and s["delay_ps_per_mm"] > z["delay_ps_per_mm"]
+    assert analysis.width_for("microstrip", 500, 0.2, 4.3, 0.035) is None
+
+
+def test_ipc2221():
+    out = analysis.current_width(current=1.0, temp_rise=10, copper_oz=1)
+    assert out["min_width_mm"] == pytest.approx(0.30, abs=0.02)
+    inner = analysis.current_width(current=1.0, temp_rise=10, copper_oz=1, internal=True)
+    assert inner["min_width_mm"] > 2.4 * out["min_width_mm"]
+    back = analysis.current_width(width=out["min_width_mm"], temp_rise=10, copper_oz=1)
+    assert back["max_current_a"] == pytest.approx(1.0, abs=0.01)
+    drop = analysis.current_width(current=2, width=1, length_mm=100)
+    assert drop["resistance_mohm"] == pytest.approx(52, rel=0.1) and drop["voltage_drop_mv"] > 90
+    with pytest.raises(ToolInputError):
+        analysis.current_width()
+
+
+@pytest.mark.requires_kicad
+def test_layer_geometry_without_stackup(demo):  # noqa: F811
+    geo = analysis.layer_geometry(demo / "demo.kicad_pcb", "F.Cu")
+    assert geo["kind"] == "microstrip" and 1.4 < geo["height_mm"] < 1.6 and "stackup" in geo
+
+
+@pytest.mark.requires_kicad
+def test_dfm_passes_then_fails_a_tighter_fab(install, demo):  # noqa: F811
+    board = demo / "demo.kicad_pcb"
+    ok = analysis.check_dfm(install, board, "jlcpcb")
+    assert ok["ok"] and ok["measured"]["min_track_mm"] == pytest.approx(0.2)
+    strict = analysis.check_dfm(install, board, "pcbway", overrides={"track": 0.25, "clearance": 2.0})
+    assert not strict["ok"]
+    assert any(p["check"] == "track width" for p in strict["problems"])
+    assert strict["by_type"].get("clearance", 0) > 0
+    with pytest.raises(ToolInputError):
+        analysis.check_dfm(install, board, "nobody")
+
+
+@pytest.mark.requires_kicad
+def test_net_lengths(demo):  # noqa: F811
+    out = analysis.net_lengths(demo / "demo.kicad_pcb", current=1.0)
+    nets = {n["net"]: n for n in out["nets"]}
+    assert {"/VIN", "/OUT", "GND"} <= set(nets)
+    assert nets["/OUT"]["length_mm"] > 0 and nets["/OUT"]["voltage_drop_mv_worst"] > 0
+    only = analysis.net_lengths(demo / "demo.kicad_pcb", nets=["VIN", "NOPE"])
+    assert [n["net"] for n in only["nets"]] == ["/VIN"] and only["not_routed"] == ["NOPE"]
+
+
+def test_diff_pair_matching():
+    m = analysis._PAIR.match("USB_D+")
+    assert m and m.group(1) == "USB_D"
+
+
+@pytest.mark.requires_kicad
+@pytest.mark.skipif(not shutil.which("ngspice"), reason="ngspice not installed")
+def test_spice_rc(install, tmp_path):
+    from kicad_mcp import project
+    from kicad_mcp.editor import SchematicEditor
+    from kicad_mcp.symbols import SymbolIndex
+    project.create_project(install, tmp_path, "rc")
+    root = tmp_path / "rc.kicad_sch"
+    index = SymbolIndex(install, tmp_path)
+    e = SchematicEditor.load(root)
+    e.place_symbol(index, "Simulation_SPICE:VDC", {"1": "IN", "2": "GND"}, reference="V1", value="5")
+    e.place_symbol(index, "Device:R", {"1": "IN", "2": "MID"}, reference="R1", value="10k")
+    e.place_symbol(index, "Device:R", {"1": "MID", "2": "GND"}, reference="R2", value="10k")
+    e.place_symbol(index, "Device:C", {"1": "MID", "2": "GND"}, reference="C1", value="1u")
+    e.save()
+    op = analysis.simulate(install, root, ".op")
+    assert op["operating_point"]["/mid"] == pytest.approx(2.5)
+    tran = analysis.simulate(install, root, ".tran 0.1m 50m uic", probes=["/MID"])
+    sig = tran["results"]["signals"]["v(/MID)"]
+    assert sig["initial"] < 0.1 and sig["final"] == pytest.approx(2.5, abs=0.01)
+    e = SchematicEditor.load(root)
+    e.set_fields("V1", {"Sim.Params": "dc=5 ac=1"})
+    e.save()
+    ac = analysis.simulate(install, root, ".ac dec 10 1 100k", probes=["vdb(/MID)"])
+    db = ac["results"]["signals"]["db(v(/MID))"]
+    assert db["initial"] == pytest.approx(-6.02, abs=0.1) and db["final"] < -60
+    with pytest.raises(ToolInputError):
+        analysis.simulate(install, tmp_path / "rc.kicad_sch")  # no analysis anywhere

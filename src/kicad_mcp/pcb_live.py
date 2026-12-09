@@ -373,7 +373,8 @@ def file_path(board) -> str | None:
         return None
 
 
-def apply_route(board, removed: list[str], tracks: list[tuple], vias: list[tuple]) -> None:
+def apply_route(board, removed: list[str], tracks: list[tuple], vias: list[tuple],
+                message: str = "Autoroute") -> None:
     """Take up the tracks with ids in `removed`, lay `tracks` (net, layer name,
     x1, y1, x2, y2, width) and `vias` (net, x, y, diameter, drill), in mm."""
     from kipy.board_types import Track, Via
@@ -388,13 +389,15 @@ def apply_route(board, removed: list[str], tracks: list[tuple], vias: list[tuple
         t.start, t.end = Vector2.from_xy_mm(x1, y1), Vector2.from_xy_mm(x2, y2)
         t.width = units.mm_to_nm(width)
         t.layer = _layer(layer)
-        t.net = nets[net]
+        if net:
+            t.net = nets[net]
         new.append(t)
     for net, x, y, diameter, drill in vias:
         v = Via()
         v.position = Vector2.from_xy_mm(x, y)
         v.diameter, v.drill_diameter = units.mm_to_nm(diameter), units.mm_to_nm(drill)
-        v.net = nets[net]
+        if net:
+            v.net = nets[net]
         new.append(v)
 
     def change():
@@ -402,7 +405,7 @@ def apply_route(board, removed: list[str], tracks: list[tuple], vias: list[tuple
             board.remove_items(old)
         if new:
             board.create_items(new)
-    _commit(board, "Autoroute", change)
+    _commit(board, message, change)
 
 
 def unroute(board, nets: list[str] | None = None) -> int:

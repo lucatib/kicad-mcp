@@ -15,8 +15,11 @@ import faulthandler
 import fnmatch
 import functools
 import inspect
+import json
 import os
+import re
 import sys
+import tempfile
 import traceback
 from pathlib import Path
 from typing import Any
@@ -26,7 +29,7 @@ from mcp.server.mcpserver import Image, MCPServer
 from . import freshness  # first: its snapshot of src/ is the code this process loads
 from . import cli as kcli
 from .altium import importer as _altium_importer
-from . import board_edit, circuit, freerouting, hierarchy, notify, pcb_common, pcb_file, pcb_live, selection, units
+from . import analysis, board_edit, circuit, copper, fab, freerouting, parts, project, hierarchy, notify, pcb_common, pcb_file, pcb_live, selection, units
 from .discovery import find_install, find_installs
 from .editor import SchematicEditor, add_decoupling_capacitors as _add_decoupling_capacitors
 from .errors import KicadMcpError, NoEditorOpenError, ToolInputError
@@ -40,7 +43,7 @@ from . import wiring
 
 mcp = MCPServer(
     name="kicad",
-    version="0.2.0",
+    version="0.3.0",
     instructions=(
         "Tools for KiCad 10. Live PCB access needs KiCad running with the PCB "
         "editor open; schematic tools work on files and need neither. "
@@ -57,7 +60,13 @@ mcp = MCPServer(
         "route_board autoroutes with a built-in grid router or, with "
         "router='freerouting', with Freerouting (better on dense boards); "
         "kicad_status says whether Freerouting is installed and up to date, "
-        "and install_freerouting installs the latest release."
+        "and install_freerouting installs the latest release. "
+        "For production files use export_manufacturing: one call writes the "
+        "complete package (Gerbers, drill with map and report, BOM, positions, "
+        "assembly PDFs, KiKit panel, schematic PDF, zip); do not assemble it from "
+        "export_pcb calls. Check with run_drc (schematic_parity) and check_dfm first. "
+        "For real parts, stock and prices use search_parts, assign_lcsc_parts and "
+        "price_bom; new projects start with create_project."
     ),
 )
 
@@ -180,12 +189,19 @@ def kicad_status() -> dict:
         out["pcbnew"] = {"available": False, "reason": str(exc)}
 
     out["freerouting"] = freerouting.status()
+    out["ngspice"] = analysis.find_ngspice()
+    out["kikit"] = fab.find_kikit()
+    out["parts_providers"] = {
+        name: ("ready" if ok else "not configured: " + parts.REMEDY[name])
+        for name, ok in parts.configured().items()}
     out["capabilities"] = {
         "live_pcb": out["live"].get("board_open", False),
         "headless_pcb": out["pcbnew"]["available"],
         "schematic_files": True,
         "schematic_ipc": False,
         "freerouting": out["freerouting"]["installed"] is not None,
+        "spice": out["ngspice"] is not None,
+        "panelize": out["kikit"] is not None,
     }
     out["notes"] = [
         "KiCad 10 has no schematic IPC API; schematic tools are file-based.",
@@ -546,7 +562,7 @@ def run_erc(path: str, severity_all: bool = False) -> dict:
 @mcp.tool()
 @tool_result
 def run_drc(path: str, violation_type: str | None = None, severity: str | None = None,
-            limit: int = 100) -> dict:
+            limit: int = 100, schematic_parity: bool = False, refill_zones: bool = False) -> dict:
     """Run Design Rules Check on a .kicad_pcb file via kicad-cli.
 
     Returns counts over the whole report -- by type (e.g. invalid_outline,
@@ -554,9 +570,13 @@ def run_drc(path: str, violation_type: str | None = None, severity: str | None =
     and a list of violations capped at `limit`. Narrow the list with
     `violation_type` (glob, e.g. 'invalid_outline' or 'silk_*') and `severity`
     ('error' or 'warning'). The full JSON stays in `report_file`.
+    `schematic_parity` also checks the board against the schematic (missing
+    or extra footprints, net and field mismatches: `schematic_parity_by_type`);
+    `refill_zones` refills zones first, as KiCad's DRC dialog can.
     """
     return kcli.pcb_drc(install(), path, violation_type=violation_type,
-                        severity=severity, limit=limit)
+                        severity=severity, limit=limit, schematic_parity=schematic_parity,
+                        refill_zones=refill_zones)
 
 
 @mcp.tool()
@@ -619,6 +639,493 @@ def export_schematic(path: str, fmt: str = "pdf", output: str | None = None,
                      variant: str | None = None) -> dict:
     """Plot a schematic to pdf, svg, dxf, ps, or hpgl via kicad-cli. `variant` (see list_variants) plots that design variant."""
     return kcli.export_plot(install(), path, fmt, output, variant=variant)
+
+
+NETLIST_FORMATS = ("kicadxml", "kicadsexpr", "spice", "spicemodel", "cadstar", "orcadpcb2", "pads", "allegro")
+
+
+@mcp.tool()
+@tool_result
+def export_netlist(path: str, fmt: str = "kicadxml", output: str | None = None,
+                   variant: str | None = None) -> dict:
+    """Write the netlist of a schematic (the root sheet covers the whole hierarchy) via kicad-cli.
+
+    `fmt`: kicadxml, kicadsexpr, spice, spicemodel, cadstar, orcadpcb2, pads
+    or allegro -- for another EDA tool, a simulator, or a test-fixture house.
+    To read the design yourself use schematic_netlist; this is for a file.
+    """
+    if fmt not in NETLIST_FORMATS:
+        raise ToolInputError(f"Unknown netlist format {fmt!r}.", remedy="Use one of: " + ", ".join(NETLIST_FORMATS))
+    src = Path(path)
+    ext = {"kicadxml": ".net.xml", "kicadsexpr": ".net", "spice": ".cir", "spicemodel": ".lib",
+           "cadstar": ".frp", "orcadpcb2": ".net", "pads": ".asc", "allegro": ".txt"}[fmt]
+    out = output or str(src.with_name(f"{src.stem}-{fmt}{ext}"))
+    result = kcli.export_netlist(install(), path, out, fmt, variant=variant)
+    if result.get("output_file"):
+        result["preview"] = Path(out).read_text(encoding="utf-8", errors="replace")[:4000]
+    return result
+
+
+@mcp.tool()
+@tool_result
+def export_pcb(board: str, fmt: str, output: str | None = None, layers: list[str] | None = None,
+               variant: str | None = None, options: dict | None = None) -> dict:
+    """Export a .kicad_pcb with any of kicad-cli's board exporters. Works with KiCad closed.
+
+    `fmt`: gerbers, drill, pos (pick and place), ipc2581, odb (ODB++), step,
+    stpz, glb, stl, vrml, brep, ply, xao, u3d, 3dpdf, svg, pdf, dxf, ps,
+    gencad, ipcd356 (bare-board test netlist), stats (board statistics).
+
+    Files go to `<board folder>/fab/` unless `output` says where: a folder for
+    gerbers and drill; for svg/pdf/dxf/ps a file named .svg/.pdf/... gets
+    every layer on one sheet, anything else is a folder of one file per layer.
+    `layers` (untranslated names, e.g. ["F.Cu", "F.Mask", "Edge.Cuts"]) is
+    needed for the plots; gerbers default to every layer a fab uses.
+    `options` are kicad-cli's own flags for that exporter without the dashes,
+    e.g. {"format": "csv", "units": "mm", "side": "front"} for pos,
+    {"include-tracks": true, "include-zones": true} for step,
+    {"excellon-separate-th": true, "generate-map": true} for drill,
+    {"black-and-white": true, "mirror": true} for a pdf. An option this
+    KiCad does not have is refused and the ones it has are listed.
+    For a complete fab order use export_manufacturing instead.
+    """
+    return fab.export_pcb(install(), board, fmt, output, layers=layers, variant=variant, options=options)
+
+
+def _unsaved_changes(board: str) -> list[str] | None:
+    """What the board open in KiCad has that its saved file has not; None when it is not open here."""
+    live = _live_for(board)
+    if live is None:
+        return None
+    diffs = []
+    try:
+        mine = {r["reference"]: r for r in pcb_live.footprints(live)}
+        saved = {r["reference"]: r for r in pcb_file.footprints(board)}
+    except Exception:  # noqa: BLE001 - cannot tell: say nothing rather than block
+        return None
+    for ref in sorted(set(mine) | set(saved)):
+        a, b = mine.get(ref), saved.get(ref)
+        if a is None or b is None:
+            diffs.append(f"{ref} only {'in the editor' if a else 'in the file'}")
+            continue
+        pa, pb = a["position"], b["position"]
+        if (abs(pa["x"] - pb["x"]) > 1e-3 or abs(pa["y"] - pb["y"]) > 1e-3
+                or abs((a["rotation"] - b["rotation"]) % 360) > 1e-3 or a["layer"] != b["layer"]):
+            diffs.append(f"{ref} moved")
+    try:
+        live_tracks = len(live.get_tracks()) + len(live.get_vias())
+        file_tracks = len(pcb_file.tracks_vias(board))
+        if live_tracks != file_tracks:
+            diffs.append(f"{live_tracks} tracks and vias in the editor, {file_tracks} in the file")
+    except Exception:  # noqa: BLE001
+        pass
+    return diffs
+
+
+@mcp.tool()
+@tool_result
+def export_manufacturing(board: str, output_dir: str | None = None, fab_house: str | None = None,
+                         variant: str | None = None, language: str = "it", check_drc: bool = True,
+                         allow_drc_errors: bool = False, assembly: bool = True,
+                         assembly_pdfs: bool = True, panel: bool | str | dict | None = None,
+                         schematic_pdf: bool = True, make_zip: bool = True, revision: str | None = None,
+                         step: bool = False, ipc2581: bool = False, odb: bool = False,
+                         rotation_offsets: dict[str, float] | None = None) -> dict:
+    """Make the complete production file set of a .kicad_pcb -- PCB, panel and assembly -- ready to send. Works with KiCad closed.
+
+    The default is the set esna3.0 went to production with, beside the board:
+      fabrication/gerber/      Gerbers of every fab layer (copper incl. inner,
+                               mask, paste, silk with mask subtracted, outline;
+                               zones refilled), PTH and NPTH Excellon in mm,
+                               PDF drill maps, drill report, Gerber job file
+      fabrication/assembly/    <board>_bom.csv (Riferimenti, Valore, Footprint,
+                               Qtà, Descrizione, MPN, Note, DNP -- grouped by
+                               value, footprint and DNP), <board>_coordinate.csv
+                               (pick and place, mm, both sides),
+                               <board>_piazzamento.pdf (placement drawing, top
+                               and bottom), <board>_top_bottom_2D_3D.pdf (2D
+                               copper and silk, 3D renders)
+      fabrication/panel/gerber/  the panel's Gerbers and drill, User.Comments
+                               included (the V-score lines), when a KiKit preset
+                               kikit_panel.json is beside the board (or `panel`
+                               gives one: a path or a preset dict; False skips)
+      <board>_rev<N>_fabrication.zip  the whole fabrication/ tree, to send
+    plus the schematic PDF and a BOM copy beside the board (schematics never go
+    into fabrication/). The panel board itself goes to panel/.
+
+    Before anything, DRC with schematic parity: errors, unrouted connections
+    and parity errors stop it (`blocked`, with the list) unless
+    `allow_drc_errors`. A violation you have decided to live with is recorded
+    once with accept_drc_violations and no longer blocks. A board open in
+    KiCad with unsaved changes is refused: files are made from the saved board.
+
+    `language` "it" (default) or "en" names the BOM columns, files and PDF
+    titles. `revision` overrides the board's title-block revision in the zip
+    name (default 1). `fab_house` "jlcpcb" or "pcbway" adds that house's own
+    BOM and CPL to assembly/ (part numbers from LCSC / MPN fields;
+    `rotation_offsets` {"SOT-23*": 180} or a "JLCPCB Rotation Offset" field
+    corrects rotations). `step`, `ipc2581`, `odb` add fabrication/mechanical/.
+    `variant` builds one design variant. Generated folders are replaced.
+    """
+    unsaved = _unsaved_changes(board)
+    if unsaved:
+        raise ToolInputError(
+            f"{Path(board).name} has unsaved changes in KiCad: " + "; ".join(unsaved[:8]),
+            remedy="Save the board in KiCad (Ctrl+S), then run this again: "
+                   "production files are made from the saved file.")
+    return fab.manufacturing_package(install(), board, output_dir, fab=fab_house, variant=variant,
+                                     check_drc=check_drc, allow_drc_errors=allow_drc_errors,
+                                     language=language, assembly=assembly, assembly_pdfs=assembly_pdfs,
+                                     panel=panel, schematic_pdf=schematic_pdf, make_zip=make_zip,
+                                     revision=revision, step=step, ipc2581=ipc2581, odb=odb,
+                                     rotation_offsets=rotation_offsets)
+
+
+@mcp.tool()
+@tool_result
+def accept_drc_violations(board: str, violation_type: str | None = None, item: str | None = None,
+                          note: str = "", remove: bool = False) -> dict:
+    """Record DRC violations you have decided to live with, so export_manufacturing's DRC check lets them through.
+
+    Matches the board's current violations by `violation_type` (glob, e.g.
+    "items_not_allowed") and/or `item` (glob on an item's description, e.g.
+    "Footprint J7"). Each is stored by type and the ids of its items in
+    <board>.kicad_mcp.json beside the board, so it stays accepted when parts
+    move, and comes back if other items are involved. `note` says why.
+    `remove` takes matching acceptances back. Exclusions made in KiCad's DRC
+    dialog are honoured too, without this.
+    """
+    return fab.accept_violations(install(), board, violation_type, item, note=note, remove=remove)
+
+
+@mcp.tool()
+@tool_result
+def board_statistics(board: str) -> dict:
+    """Board statistics as KiCad's Board Statistics dialog has them, via kicad-cli. Works with KiCad closed.
+
+    Size, area, thickness, copper and component density per side, smallest
+    track width, track gap and drill, pad counts by kind (SMD, through-hole,
+    NPTH, castellated, press-fit), via counts by kind, component counts per
+    side and mount, and every drill size with its count -- what a quote form asks.
+    """
+    out = Path(tempfile.mkdtemp(prefix="kicad-mcp-")) / f"{Path(board).stem}.stats.json"
+    result = fab.export_pcb(install(), board, "stats", out)
+    if not result.get("stats"):
+        return result
+    return {"board": str(Path(board).resolve()), **result["stats"]}
+
+
+# --- parts and prices ------------------------------------------------------
+
+
+@mcp.tool()
+@tool_result
+def search_parts(query: str, provider: str = "lcsc", package: str | None = None, basic_only: bool = False,
+                 in_stock: bool = False, limit: int = 10) -> dict:
+    """Find real parts to buy: stock, price breaks, datasheet, and for LCSC whether JLCPCB stocks it as a basic part.
+
+    `query` is a value and package ("100nF 0402", "4k7 0603"), an MPN
+    ("AMS1117-3.3"), or words ("LDO 3.3V SOT-23"). Resistors and capacitors
+    are matched by value and package. `provider`: "lcsc" (LCSC/JLCPCB, no key
+    needed; basic and preferred parts first -- no JLCPCB feeder fee), "octopart"
+    (every authorised distributor, via Nexar), "mouser", "digikey", or "all"
+    (every configured one; kicad_status says which are). `basic_only` keeps
+    JLCPCB basic/preferred parts; `in_stock` drops parts with none in stock.
+    Store a choice on the symbol with set_symbol_fields ({"LCSC": "C1525"} or
+    {"MPN": ..., "Manufacturer": ...}); export_manufacturing reads those fields.
+    """
+    return parts.search(query, provider=provider, package=package, basic_only=basic_only,
+                        in_stock=in_stock, limit=limit)
+
+
+@mcp.tool()
+@tool_result
+def get_part_offers(part_number: str, provider: str | None = None) -> dict:
+    """Stock, price breaks, minimum order, datasheet and lifecycle for one part number.
+
+    An LCSC number (C25804) is looked up at LCSC; an MPN at Octopart (every
+    authorised seller's offer), Mouser and Digi-Key, whichever are configured,
+    or `provider` names one.
+    """
+    return parts.get_part(part_number, provider)
+
+
+def _bom_for_pricing(schematic: str, variant: str | None) -> tuple[list[dict], list[dict]]:
+    design = fab.design_parts(install(), Path(schematic), variant)
+    lines, left_out = fab.bom_lines(design, "generic")
+    for line in lines:
+        refs = set(line["references"])
+        sample = next(p for p in design if p["reference"] in refs)
+        line["lcsc"] = fab.field(sample, fab.PART_FIELDS["jlcpcb"])
+        line["mpn"] = fab.field(sample, fab.PART_FIELDS["generic"][:2])
+    return lines, left_out
+
+
+@mcp.tool()
+@tool_result
+def price_bom(schematic: str, boards: int = 1, provider: str = "auto", variant: str | None = None) -> dict:
+    """Cost and availability of a design's BOM for `boards` boards, from its LCSC / MPN fields.
+
+    Each line is priced at the quantity actually bought (boards x parts per
+    board, raised to the minimum order) at its break price. A line with an
+    LCSC field is priced at LCSC; one with an MPN field at Octopart, Mouser or
+    Digi-Key (`provider` "auto" picks the cheapest that has the stock). Returns
+    the total and per-board cost, each line's source, stock and price, lines
+    short of stock, lines with no part number (assign_lcsc_parts or
+    search_parts fill them), and how many are JLCPCB extended parts (each adds
+    a feeder fee). DNP and not-in-BOM parts are left out.
+    """
+    if boards < 1:
+        raise ToolInputError("boards is at least 1.")
+    lines, left_out = _bom_for_pricing(schematic, variant)
+    out = parts.price_bom(lines, boards=boards, provider=provider)
+    out["left_out"] = left_out
+    return out
+
+
+@mcp.tool()
+@tool_result
+def assign_lcsc_parts(schematic: str, references: list[str] | None = None, basic_only: bool = True,
+                      apply: bool = False, overwrite: bool = False, variant: str | None = None) -> dict:
+    """Pick an LCSC/JLCPCB part for each BOM line that has none, by value and footprint package.
+
+    For every line without an LCSC field (or every line with `overwrite`;
+    only `references` if given) it searches LCSC for the value plus the
+    package read from the footprint (R_0603_1608Metric -> 0603, SOT-223...),
+    preferring JLCPCB basic parts in stock (`basic_only`), and proposes the
+    best. With `apply` it writes the LCSC field onto those symbols, on
+    whichever sheet they are; check the proposals first without it.
+    """
+    from . import schematic as _sch  # noqa: PLC0415
+    lines, _ = _bom_for_pricing(schematic, variant)
+    proposals, skipped = [], []
+    for line in lines:
+        if references and not set(line["references"]) & set(references):
+            continue
+        if line["lcsc"] and not overwrite:
+            continue
+        fp = line["footprint"].split(":")[-1]
+        pkg = parts._PKG.search(fp)
+        package = pkg.group(1) if pkg else None
+        if not package:
+            m = re.search(r"(SOT-\d+(?:-\d+)?|SOIC-\d+|SOP-\d+|TSSOP-\d+|QFN-\d+|LQFP-\d+|TO-\d+|SOD-\d+|SMA|SMB|SMC|DFN-\d+|MSOP-\d+)", fp)
+            package = m.group(1) if m else None
+        value = line["value"]
+        if parts.parse_passive(value) is None and not re.search(r"[A-Za-z]{2,}\d|\d[A-Za-z]{2,}", value):
+            # "IN", "CONN": the value says nothing; the footprint name does.
+            value = re.sub(r"[_]+", " ", fp)
+            package = None
+        query = f"{value} {package}" if package else value
+        try:
+            found = parts.lcsc_search(query, None, basic_only, True, 3)
+            if not found and basic_only:
+                found = parts.lcsc_search(query, None, False, True, 3)
+        except Exception as exc:  # noqa: BLE001 - one line failing must not lose the others
+            skipped.append({"references": line["references"], "why": str(exc)})
+            continue
+        if package:
+            found = [f for f in found if package.lower() in f["package"].lower()] or found
+        if not found:
+            skipped.append({"references": line["references"], "why": f"nothing for {query!r}"})
+            continue
+        best = found[0]
+        proposals.append({"references": line["references"], "value": line["value"], "footprint": fp,
+                          "query": query, "lcsc": best["part_number"], "mpn": best["mpn"],
+                          "package": best["package"], "jlcpcb_basic": best["jlcpcb_basic"],
+                          "stock": best["stock"], "description": best["description"][:120],
+                          "alternatives": [f["part_number"] for f in found[1:]]})
+    written = []
+    if apply and proposals:
+        where = {}
+        for sym, _names, file in _sch.hierarchy_symbols(schematic):
+            where.setdefault(sym.reference, file)
+        for prop in proposals:
+            for ref in prop["references"]:
+                file = where.get(ref)
+                if file is None:
+                    continue
+                editor = SchematicEditor.load(file)
+                try:
+                    editor.set_fields(ref, {"LCSC": prop["lcsc"]})
+                except ToolInputError:
+                    continue
+                editor.save()
+                written.append(ref)
+    return {"schematic": schematic, "proposals": proposals, "not_found": skipped,
+            "applied": apply, "written": written}
+
+
+# --- analysis ------------------------------------------------------------
+
+
+@mcp.tool()
+@tool_result
+def check_dfm(board: str, fab: str = "jlcpcb", overrides: dict | None = None) -> dict:
+    """Can this fab make this board? Checks the saved board against the fab's standard capabilities.
+
+    `fab` "jlcpcb" or "pcbway" (2-layer and multilayer limits). Measures the
+    smallest track, via drill and diameter, annular rings and holes, the
+    board size and layer count, then runs KiCad's DRC on a copy whose rules
+    are the fab's minimums (clearance, hole clearance, hole to hole, copper to
+    edge, silkscreen text), so only what the fab cannot make is reported:
+    `problems` from the measures, `violations` from the DRC with where.
+    `overrides` sets limits for an advanced process, e.g. {"track": 0.09,
+    "clearance": 0.09, "via_drill": 0.2}. Run the normal run_drc too: this
+    does not check design intent (net class rules, unconnected nets).
+    """
+    return analysis.check_dfm(install(), board, fab=fab, overrides=overrides)
+
+
+@mcp.tool()
+@tool_result
+def calculate_impedance(kind: str = "microstrip", width: float | None = None, target_ohm: float | None = None,
+                        spacing: float | None = None, board: str | None = None, layer: str = "F.Cu",
+                        height: float | None = None, er: float | None = None,
+                        thickness: float | None = None) -> dict:
+    """Trace impedance, or the width for a target impedance: single-ended or edge-coupled differential.
+
+    With `board` and `layer` the geometry comes from the board's stackup
+    (height to the nearest plane, εr, copper thickness; microstrip on outer
+    layers, stripline between planes); otherwise give `kind`
+    ("microstrip"/"stripline"), `height` (dielectric, or plane-to-plane for
+    stripline) mm, `er` and `thickness` mm. `width` gives Z0 (and Zdiff with
+    `spacing`); `target_ohm` gives the width that reaches it (differential
+    when `spacing` is given: 90 Ω USB, 100 Ω Ethernet/LVDS). Closed-form
+    formulas (Hammerstad-Jensen, IPC-2141): within a few percent; ask the
+    fab's calculator for controlled-impedance orders.
+    """
+    geo = {"kind": kind, "height_mm": height, "er": er or 4.3, "thickness_mm": thickness or 0.035}
+    if board:
+        geo = {**analysis.layer_geometry(board, layer), **{k: v for k, v in (("height_mm", height), ("er", er),
+                                                                            ("thickness_mm", thickness)) if v}}
+    if not geo.get("height_mm"):
+        raise ToolInputError("Give board and layer, or height (mm).")
+    out = {"geometry": geo}
+    if target_ohm is not None:
+        w = analysis.width_for(geo["kind"], target_ohm, geo["height_mm"], geo["er"], geo["thickness_mm"], spacing)
+        if w is None:
+            raise ToolInputError(f"No width between 0.01 and 20 mm gives {target_ohm} Ω here.",
+                                 remedy="Change the spacing, or the layer / dielectric height.")
+        out["width_mm"] = w
+        width = w
+    if width is None:
+        raise ToolInputError("Give width (to get the impedance) or target_ohm (to get the width).")
+    out.update(analysis.impedance(geo["kind"], width, geo["height_mm"], geo["er"], geo["thickness_mm"], spacing))
+    if spacing is not None:
+        out["spacing_mm"] = spacing
+    return out
+
+
+@mcp.tool()
+@tool_result
+def trace_current(current: float | None = None, width: float | None = None, temp_rise: float = 10.0,
+                  copper_oz: float = 1.0, internal: bool = False, length_mm: float | None = None) -> dict:
+    """IPC-2221 trace sizing: the width for `current` amps, or the current a `width` mm trace carries.
+
+    `temp_rise` °C above ambient, `copper_oz` (1 oz = 35 µm), `internal` for
+    inner layers (half the capacity). With `length_mm` also the resistance,
+    and for a current the voltage drop and heat.
+    """
+    return analysis.current_width(current, width, temp_rise, copper_oz, internal, length_mm)
+
+
+@mcp.tool()
+@tool_result
+def net_lengths(board: str, nets: list[str] | None = None, current: float | None = None,
+                copper_oz: float | None = None) -> dict:
+    """Routed length, vias, layers, narrowest width and resistance per net, with diff-pair skew.
+
+    Reads the saved board. `nets` limits it ("/USB_D+", "USB_D+" both match).
+    Pairs named X_P/X_N, X+/X-, XP/XN are matched and their length difference
+    reported. With `current` amps, the worst-case voltage drop along each net
+    (every segment in series).
+    """
+    return analysis.net_lengths(board, nets, current, copper_oz)
+
+
+@mcp.tool()
+@tool_result
+def simulate_spice(schematic: str, analysis_command: str | None = None, probes: list[str] | None = None,
+                   points: int = 50, timeout: int = 300) -> dict:
+    """Simulate a schematic in ngspice: operating point, transient, AC, DC sweep.
+
+    The netlist comes from kicad-cli, with each symbol's Sim.* fields (Device:R
+    and friends simulate as they are; sources from the Simulation_SPICE
+    library, e.g. VDC with Sim.Params "dc=5 ac=1", VSIN, VPULSE).
+    `analysis_command` is a SPICE line: ".op", ".tran 1u 10m",
+    ".ac dec 20 10 1Meg", ".dc V1 0 5 0.1"; without it the analysis in the
+    schematic's own text is used. `probes` are vectors: node names ("/OUT",
+    "v(/OUT)"), currents ("i(V1)"), or vdb/vp(node) for AC; default every
+    node. Returns node voltages for .op, else per probe min/max/initial/final
+    and `points` samples of the curve.
+    """
+    return analysis.simulate(install(), schematic, analysis_command, probes, points, timeout)
+
+
+# --- projects ------------------------------------------------------------
+
+
+@mcp.tool()
+@tool_result
+def list_project_templates() -> dict:
+    """KiCad's project templates (Arduino shields, Raspberry Pi HATs, Eurocard, BeagleBone capes, STM32 boards...), for create_project."""
+    return {"templates": project.list_templates(install())}
+
+
+@mcp.tool()
+@tool_result
+def create_project(directory: str, name: str, template: str | None = None, title: str = "",
+                   company: str = "", revision: str = "", paper: str = "A4", copper_layers: int = 2,
+                   board_size: dict | None = None, overwrite: bool = False) -> dict:
+    """Start a new KiCad project: <name>.kicad_pro, the root schematic <name>.kicad_sch and the board <name>.kicad_pcb, in `directory`.
+
+    `template` starts from one of KiCad's templates (list_project_templates):
+    its board outline, mounting holes and connectors come along, renamed to
+    the project. Otherwise blank, with `copper_layers` (2, 4, 6...) and, with
+    `board_size` {"width", "height", "x", "y", "corner_radius"} mm, a
+    rectangular outline. `title`, `company`, `revision` fill both title
+    blocks. Then: add_symbol_to_schematic, add_hierarchical_sheet,
+    update_board_from_schematic, place_footprints, route_board, export_manufacturing.
+    """
+    out = project.create_project(install(), directory, name, template=template, title=title, company=company,
+                                 revision=revision, paper=paper, copper_layers=copper_layers,
+                                 board_size=board_size, overwrite=overwrite)
+    _INDEX_CACHE.clear()
+    _FP_INDEX_CACHE.clear()
+    return out
+
+
+@mcp.tool()
+@tool_result
+def add_hierarchical_sheet(parent: str, name: str, file: str | None = None, x: float = 50.8,
+                           y: float = 50.8, width: float = 30.48, height: float | None = None,
+                           pins: list[dict] | None = None, connect: bool = True) -> dict:
+    """Add a hierarchical sheet to a schematic: the sheet symbol on `parent`, and its own .kicad_sch.
+
+    `file` defaults to the name in lower case (power.kicad_sch), made blank
+    when missing, with a hierarchical label per pin. `pins` [{"name",
+    "direction" (input, output, bidirectional, tri_state, passive), "net"}]
+    become sheet pins down the left side; with `connect` each gets a short
+    wire and a label of its "net" (default its name) on the parent, so the
+    sheet is joined in at once. Symbols placed on the new sheet are annotated
+    under it. Reusing the same file for a second sheet makes a multi-instance
+    sheet (each use its own parts on the board).
+    """
+    return project.add_sheet(install(), parent, name, file=file, x=x, y=y, width=width, height=height,
+                             pins=pins, connect=connect)
+
+
+@mcp.tool()
+@tool_result
+def annotate_schematic(root: str, reset: bool = False, start: int = 1, dry_run: bool = False) -> dict:
+    """Annotate a whole project from its root schematic: R? becomes R1, U? U3, on every sheet.
+
+    Numbers continue after the highest used for each prefix, sheet by sheet
+    as KiCad walks them, top to bottom then left to right. `reset` renumbers
+    every symbol from `start` (power symbols kept). `dry_run` shows the
+    changes without writing. A schematic open in KiCad must be reloaded after.
+    """
+    return project.annotate(root, reset=reset, start=start, dry_run=dry_run)
 
 
 # --- import --------------------------------------------------------------
@@ -1495,6 +2002,178 @@ def unroute_board(board: str, nets: list[str] | None = None) -> dict:
     return board_edit.unroute(board, nets)
 
 
+# --- drawing on the board ---------------------------------------------------
+
+
+def _lay_live(board: str, tracks: list[tuple], vias: list[tuple], message: str) -> dict | None:
+    live = _live_for(board)
+    if live is None:
+        return None
+    pcb_live.apply_route(live, [], tracks, vias, message=message)
+    return {"board": str(Path(board).resolve()), "live": True, "tracks_added": len(tracks),
+            "vias_added": len(vias)}
+
+
+@mcp.tool()
+@tool_result
+@alerts_board_edit
+def add_tracks(board: str, tracks: list[dict] | None = None, vias: list[dict] | None = None) -> dict:
+    """Draw tracks and vias on a .kicad_pcb by hand, in mm.
+
+    Each track is {"net", "layer", "points": [[x, y], [x, y], ...], "width"}:
+    a polyline, one segment per pair of points. Each via is {"net", "x", "y",
+    "diameter", "drill"}. A width or via size left out is the net's class
+    value, as KiCad's router would use. Net names may omit the sheet path
+    ("OUT" finds "/OUT"). For whole nets use route_board; this is for the
+    tracks you want exactly where you say. Check with run_drc.
+
+    When `board` is the file open in KiCad's PCB editor they are laid there,
+    live, as one undo step; otherwise in the file (reload alert if KiCad has it open).
+    """
+    with pcb_file._LOCK:
+        pcb = pcb_file.load(board)
+        segs = copper.plan_tracks(pcb, tracks or [])
+        holes = copper.plan_vias(pcb, vias or [])
+    live = _lay_live(board, segs, holes, "Add tracks")
+    if live is not None:
+        return live
+    return copper.add_tracks_vias(board, tracks, vias)
+
+
+@mcp.tool()
+@tool_result
+@alerts_board_edit
+def add_thermal_vias(board: str, reference: str, pad: str | None = None, rows: int = 0, cols: int = 0,
+                     pitch: float | None = None, diameter: float = 0.6, drill: float = 0.3,
+                     net: str | None = None) -> dict:
+    """Stitch a grid of vias into a footprint's pad -- the exposed/thermal pad of a QFN, a regulator's tab.
+
+    `pad` defaults to the footprint's largest pad. `rows`/`cols` 0 fit as many
+    as the pad holds at `pitch` (default twice the diameter, at least 1 mm).
+    The vias take the pad's net unless `net` says otherwise. Live on the open
+    board as one undo step, or in the file.
+    """
+    with pcb_file._LOCK:
+        pcb = pcb_file.load(board)
+        grid = copper.thermal_via_grid(pcb, reference, pad, rows, cols, pitch, diameter, drill, net)
+        holes = copper.plan_vias(pcb, grid)
+    live = _lay_live(board, [], holes, f"Thermal vias {reference}")
+    if live is not None:
+        return {**live, "vias": grid}
+    out = copper.add_tracks_vias(board, None, grid)
+    out["vias"] = grid
+    return out
+
+
+@mcp.tool()
+@tool_result
+@alerts_board_edit
+def add_zone(board: str, net: str | None, layers: list[str], points: list[list[float]] | str | None = None,
+             rect: dict | None = None, inset: float = 0.0, name: str = "", clearance: float | None = None,
+             min_thickness: float | None = None, connection: str = "thermal",
+             thermal_gap: float | None = None, thermal_spoke: float | None = None, priority: int = 0,
+             remove_islands: str = "always", min_island_area: float | None = None,
+             hatched: bool = False, fill: bool = True) -> dict:
+    """Pour a copper zone (ground or power plane, a local pour) on a .kicad_pcb and fill it.
+
+    The area is `points` ([[x, y], ...] mm), a `rect` {"x", "y", "width",
+    "height"}, or points="board" for the board outline shrunk by `inset` mm.
+    `layers` copper layers (["B.Cu"], or ["In1.Cu"] for an inner plane).
+    `connection` how pads join it: thermal (spokes, `thermal_gap` and
+    `thermal_spoke` mm), solid, none or tht_thermal (thermal only for
+    through-hole). `priority` higher wins where zones overlap. `clearance`,
+    `min_thickness` mm; `remove_islands` always, never or area (with
+    `min_island_area` mm²); `hatched` for a hatch fill. Returns the filled
+    area. Written to the file (reload alert if KiCad has it open).
+    """
+    return copper.add_zone(board, net, layers, points=points, rect=rect, inset=inset, name=name,
+                           clearance=clearance, min_thickness=min_thickness, connection=connection,
+                           thermal_gap=thermal_gap, thermal_spoke=thermal_spoke, priority=priority,
+                           remove_islands=remove_islands, min_island_area=min_island_area,
+                           hatched=hatched, fill=fill)
+
+
+@mcp.tool()
+@tool_result
+@alerts_board_edit
+def add_rule_area(board: str, layers: list[str], points: list[list[float]] | str | None = None,
+                  rect: dict | None = None, inset: float = 0.0, name: str = "", no_tracks: bool = True,
+                  no_vias: bool = True, no_pads: bool = False, no_copper_pour: bool = True,
+                  no_footprints: bool = False) -> dict:
+    """Add a keepout (rule area) to a .kicad_pcb: no tracks, vias, pads, copper pour or footprints inside.
+
+    Area as for add_zone (`points`, `rect`, or "board" with `inset`). Under an
+    antenna: no_tracks, no_vias, no_copper_pour on every copper layer. DRC and
+    route_board both respect it. Written to the file (reload alert if open in KiCad).
+    """
+    return copper.add_rule_area(board, layers, points=points, rect=rect, inset=inset, name=name,
+                                no_tracks=no_tracks, no_vias=no_vias, no_pads=no_pads,
+                                no_copper_pour=no_copper_pour, no_footprints=no_footprints)
+
+
+@mcp.tool()
+@tool_result
+@alerts_board_edit
+def fill_zones(board: str) -> dict:
+    """Refill every copper zone of a .kicad_pcb (KiCad's "Fill All Zones", B), and report each zone's filled area.
+
+    On the board open in KiCad it refills there, live; otherwise in the file.
+    """
+    live = _live_for(board)
+    if live is not None:
+        live.refill_zones(block=True)
+        return {"board": str(Path(board).resolve()), "live": True, "zones": len(live.get_zones())}
+    return copper.fill_zones(board)
+
+
+@mcp.tool()
+@tool_result
+@alerts_board_edit
+def remove_zones(board: str, name: str | None = None, net: str | None = None,
+                 rule_areas: bool = False) -> dict:
+    """Delete copper zones (or, with `rule_areas`, keepouts) from a .kicad_pcb, by `name` and/or `net` glob.
+
+    list_zones shows them. Written to the file (reload alert if open in KiCad).
+    """
+    return copper.remove_zones(board, name=name, net=net, rule_areas=rule_areas)
+
+
+@mcp.tool()
+@tool_result
+@alerts_board_edit
+def add_board_text(board: str, text: str, x: float, y: float, layer: str = "F.SilkS", size: float = 1.0,
+                   thickness: float | None = None, angle: float = 0.0, bold: bool = False,
+                   italic: bool = False, justify: str = "center", knockout: bool = False) -> dict:
+    """Write text on a .kicad_pcb: silkscreen labels, a revision, a logo line, copper text.
+
+    `layer` any layer (F.SilkS, B.SilkS, F.Cu, F.Fab, User.Comments...); text on
+    a back layer is mirrored so it reads right from below. `size` is the
+    character height in mm; `justify` left, center or right; `knockout`
+    cuts the text out of a filled box. Text variables like ${REVISION} work.
+    Written to the file (reload alert if open in KiCad).
+    """
+    return copper.add_text(board, text, x, y, layer=layer, size=size, thickness=thickness, angle=angle,
+                           bold=bold, italic=italic, justify=justify, knockout=knockout)
+
+
+@mcp.tool()
+@tool_result
+@alerts_board_edit
+def add_board_graphics(board: str, shapes: list[dict]) -> dict:
+    """Draw lines, rectangles, circles, arcs and polygons on any layer of a .kicad_pcb, in mm.
+
+    Each shape has "type", "layer" (default F.SilkS) and "width" (line, default 0.15):
+    line {"start": [x, y], "end": [x, y]}; rect {"x", "y", "end": [x, y]} or
+    {"x", "y", "width_mm", "height_mm"}; circle {"center": [x, y], "radius"};
+    arc {"center", "radius", "start_angle", "end_angle"} (degrees, clockwise
+    on screen as y grows down); polygon {"points": [[x, y], ...]}. "filled":
+    true fills rect, circle and polygon. On Edge.Cuts they make the outline
+    and cutouts; on User.Comments notes or V-score lines.
+    Written to the file (reload alert if open in KiCad).
+    """
+    return copper.add_graphics(board, shapes)
+
+
 @mcp.tool()
 @tool_result
 def run_kicad_script(code: str, timeout: int = 30) -> dict:
@@ -1521,6 +2200,94 @@ def run_kicad_script(code: str, timeout: int = 30) -> dict:
     from .sandbox import run_script
 
     return run_script(code, timeout=timeout)
+
+
+# --- resources and prompts ---------------------------------------------------
+
+
+@mcp.resource("kicad://status", name="status", mime_type="application/json",
+              description="The KiCad environment: install, live board, routers, ngspice, KiKit, parts providers.")
+def status_resource() -> str:
+    return json.dumps(kicad_status(), indent=2, default=str)
+
+
+@mcp.resource("kicad://templates", name="project-templates", mime_type="application/json",
+              description="KiCad's project templates, for create_project.")
+def templates_resource() -> str:
+    return json.dumps(project.list_templates(install()), indent=2)
+
+
+@mcp.resource("kicad://fab-capabilities", name="fab-capabilities", mime_type="application/json",
+              description="Standard manufacturing limits (mm) used by check_dfm, per fab and layer count.")
+def capabilities_resource() -> str:
+    table = {fab: {str(k): v for k, v in caps.items()} for fab, caps in analysis.CAPABILITIES.items()}
+    return json.dumps(table, indent=2)
+
+
+@mcp.resource("kicad://manufacturing-package", name="manufacturing-package", mime_type="text/markdown",
+              description="What export_manufacturing writes, folder by folder.")
+def package_resource() -> str:
+    return (fab.manufacturing_package.__doc__ or "") + "\n\n" + (export_manufacturing.__doc__ or "")
+
+
+@mcp.prompt(name="design_review", title="Design review",
+            description="Review a KiCad design end to end: ERC, DRC with schematic parity, manufacturability, nets, cost.")
+def design_review_prompt(schematic: str, board: str, fab: str = "jlcpcb", boards: int = 10) -> str:
+    return (
+        f"Review the KiCad design {schematic} / {board} for production at {fab}.\n"
+        f"1. run_erc on {schematic}: list every error with its sheet and what to do.\n"
+        f"2. run_drc on {board} with schematic_parity=true and refill_zones=true.\n"
+        f"3. check_dfm on {board} with fab={fab!r}: what {fab} cannot make.\n"
+        f"4. net_lengths on {board}: diff-pair skew, long or narrow power nets (trace_current for their current).\n"
+        f"5. price_bom on {schematic} for {boards} boards: missing part numbers, short stock, extended parts.\n"
+        "Then give one table of findings ranked by severity (blocks production / should fix / note), "
+        "each with where it is and the fix. Do not change the design; ask before fixing."
+    )
+
+
+@mcp.prompt(name="prepare_fabrication", title="Prepare for fabrication",
+            description="From a finished board to the files to send: checks, then the full manufacturing package.")
+def prepare_fabrication_prompt(board: str, fab: str = "", panel: bool = True) -> str:
+    extra = f", fab={fab!r} (adds its BOM and CPL)" if fab else ""
+    return (
+        f"Prepare {board} for fabrication.\n"
+        "1. kicad_status; if the board is open in KiCad with unsaved changes, ask the user to save.\n"
+        "2. run_drc with schematic_parity=true. Show every error; fix nothing unasked. A violation the user "
+        "says is fine is recorded with accept_drc_violations (with their reason as the note).\n"
+        f"3. check_dfm{' with fab=' + repr(fab) if fab else ''}.\n"
+        f"4. export_manufacturing on {board}{extra}"
+        f"{'' if panel else ', panel=false'}: Gerbers, drill files with map and report, BOM, positions, "
+        "assembly drawings, panel when kikit_panel.json is there, schematic PDF, and the zip.\n"
+        "5. Report the zip path, the revision, and anything the package step flagged."
+    )
+
+
+@mcp.prompt(name="new_board", title="New board from a description",
+            description="Turn a circuit description into a KiCad project: schematic, board, placement, routing.")
+def new_board_prompt(description: str, directory: str, name: str = "board") -> str:
+    return (
+        f"Design this circuit as a KiCad project named {name!r} in {directory}:\n{description}\n\n"
+        "1. create_project (a template from list_project_templates if one fits the form factor).\n"
+        "2. search_symbols / search_parts to choose real parts (JLCPCB basic parts when possible); "
+        "add_symbol_to_schematic with nets; add_hierarchical_sheet for distinct blocks; annotate_schematic.\n"
+        "3. assign_lcsc_parts (check proposals, then apply), run_erc until clean.\n"
+        "4. set_board_outline, update_board_from_schematic, place_footprints, set_net_classes "
+        "(trace_current for power widths), add_zone for ground, route_board, fill_zones.\n"
+        "5. run_drc with schematic_parity, check_dfm, price_bom. Report what was built and what is left."
+    )
+
+
+@mcp.prompt(name="cost_bom", title="BOM cost and sourcing",
+            description="Price a design's BOM and fill missing part numbers.")
+def cost_bom_prompt(schematic: str, boards: int = 10) -> str:
+    return (
+        f"Cost the BOM of {schematic} for {boards} boards.\n"
+        f"1. price_bom with boards={boards}.\n"
+        "2. For lines without a part number, assign_lcsc_parts (without apply) and show the proposals.\n"
+        "3. For short-stock or extended parts, search_parts for alternatives in the same package.\n"
+        "Give a table: line, part, unit price, extended, stock, notes; then the total and per-board cost. "
+        "Write fields to the schematic only after the user agrees."
+    )
 
 
 def main() -> None:

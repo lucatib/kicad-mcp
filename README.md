@@ -1,9 +1,17 @@
 # kicad-mcp
 
-An MCP server for **KiCad 10** on Windows, Linux and macOS. It gives an LLM live
-access to the board open in KiCad, file-based access to schematics and boards,
-library search, schematic and board editing, autorouting, Altium import, and a
-Python escape hatch for everything else.
+An MCP server for **KiCad 10** on Windows, Linux and macOS, covering the whole
+path from an idea to the files a fab needs:
+- new projects from KiCad's templates, schematic editing across hierarchical
+  sheets, and annotation;
+- live and file access to boards, with copper editing (tracks, vias, zones,
+  keepouts, text) and autorouting;
+- real parts with stock and prices from LCSC/JLCPCB, Octopart, Mouser and Digi-Key;
+- checks: DRC with schematic parity, DFM against the fab's limits, impedance,
+  current, net lengths, and SPICE in ngspice;
+- a full manufacturing package with Gerbers, drill files, BOM, placement files,
+  assembly drawings, a V-scored panel, schematic PDF and a zip;
+- Altium import, and a Python escape hatch for everything else.
 
 Verified with KiCad 10.0.6, 10.0.7 and 10.0.8 (`kicad-python` 0.7.1/0.8.0, `mcp` 2.x).
 
@@ -62,17 +70,80 @@ change, then reconnect the server.
 
 | Area | Tools |
 |---|---|
-| Environment | `kicad_status` (install, live connection, Freerouting version, stale code), `install_freerouting` |
+| Environment | `kicad_status` (install, live connection, Freerouting, ngspice, KiKit, parts providers, stale code), `install_freerouting` |
+| Projects | `list_project_templates`, `create_project` (blank or from a KiCad template), `add_hierarchical_sheet`, `annotate_schematic` |
 | Board, read (live, or a `.kicad_pcb` via `path`) | `get_board_summary`, `list_footprints`, `get_footprint`, `list_nets`, `get_layers`, `get_stackup`, `list_tracks_vias`, `list_zones`, `list_board_shapes`, `get_selection` (live only) |
-| Board, checks | `validate_board_outline`, `run_drc`, `render_pcb_3d` |
+| Board, checks | `validate_board_outline`, `run_drc` (schematic parity, zone refill), `accept_drc_violations`, `check_dfm`, `render_pcb_3d`, `board_statistics` |
 | Board, edit | `update_board_from_schematic`, `place_footprints`, `add_board_footprint`, `set_board_outline`, `extend_board`, `set_net_classes` |
+| Copper | `add_tracks`, `add_thermal_vias`, `add_zone`, `add_rule_area` (keepouts), `fill_zones`, `remove_zones`, `add_board_text`, `add_board_graphics` |
 | Routing | `route_board` (built-in grid router or Freerouting), `unroute_board` |
-| Schematic, read | `open_schematic`, `list_schematic_symbols`, `schematic_netlist`, `find_parts`, `circuit_around`, `find_project_files`, `run_erc`, `export_bom`, `export_schematic`, `list_variants` |
+| Analysis | `calculate_impedance`, `trace_current` (IPC-2221), `net_lengths` (diff-pair skew, voltage drop), `simulate_spice` (ngspice) |
+| Parts and cost | `search_parts`, `get_part_offers`, `assign_lcsc_parts`, `price_bom` |
+| Manufacturing | `export_manufacturing` (complete package), `export_pcb` (any kicad-cli board format), `export_netlist`, `export_bom`, `export_schematic` |
+| Schematic, read | `open_schematic`, `list_schematic_symbols`, `schematic_netlist`, `find_parts`, `circuit_around`, `find_project_files`, `run_erc`, `list_variants` |
 | Schematic, edit | `add_symbol_to_schematic`, `label_pins`, `set_symbol_fields`, `mark_pins_unused`, `rewire_power_symbol`, `move_symbol_fields`, `add_decoupling_capacitors`, `remove_symbols`, `disconnect_pins`, `rename_labels`, `edit_notes`, `route_nets` |
 | Generation | `create_pinout_schematic` (MCU sheet from a firmware pin map) |
 | Libraries | `list_symbol_libraries`, `search_symbols`, `get_symbol_pins`, `create_library_symbol`, `search_footprints`, `get_library_footprint`, `create_library_footprint` |
 | Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included) |
 | Escape hatch | `run_kicad_script` |
+
+Resources: `kicad://status`, `kicad://templates`, `kicad://fab-capabilities`,
+`kicad://manufacturing-package`. Prompts: `design_review`,
+`prepare_fabrication`, `new_board`, `cost_bom`.
+
+### Manufacturing package
+
+`export_manufacturing` writes everything a board needs to go to production,
+in one call, beside the board:
+
+```
+fabrication/
+  gerber/        every copper, mask, paste, silk and edge layer, drill files
+                 (Excellon, PTH/NPTH separate), drill map PDF, drill report
+  assembly/      <board>_bom.csv (grouped), <board>_coordinate.csv (pick and
+                 place), <board>_piazzamento.pdf (placement drawing, top and
+                 bottom), <board>_top_bottom_2D_3D.pdf
+  panel/gerber/  the panel's Gerbers and drill, when kikit_panel.json is there
+  mechanical/    STEP, IPC-2581, ODB++ on request
+panel/<board>_panel.kicad_pcb   the KiKit panel, V-score lines on User.Comments
+<board>.pdf                     the schematic (never inside fabrication/)
+<board>_rev<N>_fabrication.zip  fabrication/ zipped, ready to upload
+```
+
+It refuses to run when KiCad holds unsaved changes. It also refuses when DRC
+finds errors, unless they were accepted with `accept_drc_violations`; accepted
+violations are kept in `<board>.kicad_mcp.json`. With `fab="jlcpcb"` or
+`fab="pcbway"` it adds that fab's BOM and CPL columns, rotation corrections
+included. `language="en"` gives English file names and drawing titles.
+
+### Parts, stock and prices
+
+LCSC/JLCPCB needs no key. `search_parts` matches resistors and capacitors by
+value and package, and lists JLCPCB basic parts first. `assign_lcsc_parts`
+fills the LCSC field of every BOM line from its value and footprint package.
+`price_bom` costs the design for N boards at the quantity actually bought.
+
+For other distributors, set these in the server's `env`:
+
+| Provider | Variables |
+|---|---|
+| Octopart (Nexar) | `KICAD_MCP_NEXAR_CLIENT_ID`, `KICAD_MCP_NEXAR_CLIENT_SECRET` |
+| Mouser | `KICAD_MCP_MOUSER_API_KEY` |
+| Digi-Key | `KICAD_MCP_DIGIKEY_CLIENT_ID`, `KICAD_MCP_DIGIKEY_CLIENT_SECRET` |
+
+Queries carry only the part number or value searched.
+
+### Checks beyond DRC
+
+- `check_dfm` runs KiCad's DRC on a copy whose rules are the fab's minimums
+  (JLCPCB or PCBWay, 2-layer or multilayer, `overrides` for advanced
+  processes). It reports only what the fab cannot make.
+- `calculate_impedance` reads the height, εr and copper thickness from the
+  board's stackup. It gives Z0 and Zdiff, or the width for a target impedance.
+- `simulate_spice` exports the SPICE netlist with kicad-cli and runs it in
+  ngspice (`.op`, `.tran`, `.ac`, `.dc`). Install ngspice from the distro, or
+  set `KICAD_MCP_NGSPICE`.
+- KiKit drives the panel; set `KICAD_MCP_KIKIT` if it is not on `PATH`.
 
 ### Asking about a design
 

@@ -313,6 +313,11 @@ def erc_violation_count(install, schematic: str | Path) -> int:
     return sum(len(sheet.get("violations", [])) for sheet in report.get("sheets", []))
 
 
+#: BOM column headers that hold references, in the labels people use.
+REFERENCE_HEADERS = ("refs", "reference", "references", "designator", "designators",
+                     "riferimenti", "riferimento", "referenz", "referenzen", "références")
+
+
 def _fix_bom_references(install, schematic: Path, bom: Path, variant: str | None) -> int:
     """Take the "?" off references KiCad's BOM wrongly shows as unannotated.
 
@@ -336,7 +341,7 @@ def _fix_bom_references(install, schematic: Path, bom: Path, variant: str | None
     rows = list(csv.reader(io.StringIO(text)))
     if not rows:
         return 0
-    cols = [i for i, h in enumerate(rows[0]) if h.strip().lower() in ("refs", "reference", "references")]
+    cols = [i for i, h in enumerate(rows[0]) if h.strip().lower() in REFERENCE_HEADERS]
     fixed = 0
     for row in rows[1:]:
         for i in cols:
@@ -357,10 +362,32 @@ def _fix_bom_references(install, schematic: Path, bom: Path, variant: str | None
 
 
 def export_bom(install, schematic: str | Path, output: str | Path | None = None,
-               variant: str | None = None) -> dict:
+               variant: str | None = None, fields: list[str] | None = None,
+               labels: list[str] | None = None, group_by: list[str] | None = None,
+               sort_field: str | None = None, ref_range_delimiter: str | None = None,
+               exclude_dnp: bool = False) -> dict:
+    """kicad-cli's BOM. `fields` are field names or ${QUANTITY}, ${DNP}, ${ITEM_NUMBER};
+    `labels` their column headers; `group_by` the fields that make one line."""
     src = _require_file(schematic, ".kicad_sch")
     out = Path(output) if output else src.with_suffix(f".{variant}.bom.csv" if variant else ".bom.csv")
-    result = run_cli(install, ["sch", "export", "bom", *_variant_args(src, variant),
+    if labels and (not fields or len(labels) != len(fields)):
+        raise ToolInputError("labels needs one header per field.",
+                             remedy="Pass fields and labels of the same length.")
+    extra: list[str] = []
+    if fields:
+        extra += ["--fields", ",".join(fields)]
+    if labels:
+        extra += ["--labels", ",".join(labels)]
+    if group_by is not None:
+        extra += ["--group-by", ",".join(group_by)]
+    if sort_field:
+        extra += ["--sort-field", sort_field]
+    if ref_range_delimiter is not None:
+        extra += ["--ref-range-delimiter", ref_range_delimiter]
+    if exclude_dnp:
+        extra.append("--exclude-dnp")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    result = run_cli(install, ["sch", "export", "bom", *extra, *_variant_args(src, variant),
                                "-o", str(out), str(src)])
     result["variant"] = variant
     result["output_file"] = str(out) if out.is_file() else None
@@ -464,6 +491,7 @@ def summarize_drc_report(report: dict, violation_type: str | None = None,
         "counts_by_severity": by_severity,
         "unconnected_count": len(report.get("unconnected_items", [])),
         "schematic_parity_count": len(report.get("schematic_parity", [])),
+        "schematic_parity_by_type": _count_types(report.get("schematic_parity", [])),
         "matching": len(matching),
         "violations": matching[:limit],
     }
@@ -474,12 +502,25 @@ def summarize_drc_report(report: dict, violation_type: str | None = None,
     return out
 
 
+def _count_types(items: list[dict]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for v in items:
+        key = f"{v.get('severity', '')}:{v.get('type', '')}"
+        counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items(), key=lambda kv: -kv[1]))
+
+
 def pcb_drc(install, board: str | Path, output: str | Path | None = None,
             violation_type: str | None = None, severity: str | None = None,
-            limit: int = 100) -> dict:
+            limit: int = 100, schematic_parity: bool = False, refill_zones: bool = False) -> dict:
     src = _require_file(board, ".kicad_pcb")
     out = Path(output) if output else src.with_suffix(".drc.json")
-    result = run_cli(install, ["pcb", "drc", "--format", "json", "-o", str(out), str(src)])
+    args = ["pcb", "drc", "--format", "json"]
+    if schematic_parity:
+        args.append("--schematic-parity")
+    if refill_zones:
+        args.append("--refill-zones")
+    result = run_cli(install, [*args, "-o", str(out), str(src)])
     result["report_file"] = str(out) if out.is_file() else None
     try:
         report = json.loads(out.read_text(encoding="utf-8"))
