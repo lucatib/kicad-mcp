@@ -2,8 +2,8 @@
 
 An MCP server for **KiCad 10** on Windows, Linux and macOS. It gives an LLM live
 access to the board open in KiCad, file-based access to schematics and boards,
-library search, schematic and board editing, autorouting, Altium import, and a
-Python escape hatch for everything else.
+library search, schematic and board editing, autorouting, Altium import, and an
+opt-in Python escape hatch for everything else.
 
 Verified with KiCad 10.0.6, 10.0.7 and 10.0.8 (`kicad-python` 0.7.1/0.8.0, `mcp` 2.x).
 

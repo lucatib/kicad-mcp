@@ -5,7 +5,7 @@ import sys
 import pytest
 
 
-@pytest.mark.parametrize("setting", [None, "0", "1"])
+@pytest.mark.parametrize("setting", [None, "0", "true", "1"])
 def test_script_tool_requires_explicit_opt_in(setting):
     env = dict(os.environ)
     env.pop("KICAD_MCP_ENABLE_SCRIPT", None)
