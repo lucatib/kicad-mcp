@@ -204,6 +204,8 @@ def test_symlinked_child_discovers_project_annotation_and_root_lock(schematic, t
             alias = link / ".." / schematic.name
     except OSError:
         pytest.skip("the platform cannot create a symlink")
+    if alias_kind == "directory_with_parent" and not alias.is_file():
+        pytest.skip("the platform normalizes parent components before following directory symlinks")
     assert alias.resolve() == schematic.resolve()
     child = SchematicEditor.load(alias)
     assert child.place.root is not None and child.place.root.resolve() == root.resolve()
