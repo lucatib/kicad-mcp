@@ -11,6 +11,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
@@ -398,8 +399,8 @@ def render_pcb(install, board: str | Path, output: str | Path | None = None,
                zoom: float = 1.0, perspective: bool = False, variant: str | None = None) -> dict:
     """Render the board in 3D to PNG or JPEG, as the 3D viewer would show it.
 
-    The default output goes to the temp folder, not the project: renders are
-    for looking at, and a project should not fill up with them.
+    Default renders are kept in a private temporary directory for the caller.
+    An explicit output is replaced only once KiCad produces the new image.
     """
     src = _require_file(board, ".kicad_pcb")
     if side not in RENDER_SIDES:
@@ -410,28 +411,38 @@ def render_pcb(install, board: str | Path, output: str | Path | None = None,
                              remedy=f"Use one of: {', '.join(RENDER_QUALITIES)}.")
     if width <= 0 or height <= 0:
         raise ToolInputError("width and height must be positive pixels.")
-    if output:
-        out = Path(output)
-    else:
-        out = Path(tempfile.gettempdir()) / "kicad-mcp-renders" / f"{src.stem}-{side}.png"
-    if out.suffix.lower() not in (".png", ".jpg", ".jpeg"):
+    out = Path(output) if output else None
+    if out is not None and out.suffix.lower() not in (".png", ".jpg", ".jpeg"):
         raise ToolInputError(f"Cannot render to {out.name}.",
                              remedy="Use a .png, .jpg or .jpeg output file.")
-    out.parent.mkdir(parents=True, exist_ok=True)
-
-    args = ["pcb", "render", "-o", str(out), "--side", side, "--width", str(width),
+    args = ["--side", side, "--width", str(width),
             "--height", str(height), "--quality", quality, "--zoom", str(zoom),
             *_variant_args(src, variant)]
     if rotate:
         args += ["--rotate", rotate]
     if perspective:
         args.append("--perspective")
-    args.append(str(src))
-    result = run_cli(install, args)
-    # kicad-cli prints a line per layer it builds; only the verdict matters.
-    result["stdout"] = "\n".join(result["stdout"].splitlines()[-3:])
-    result["output_file"] = str(out) if out.is_file() else None
-    return result
+    if out is not None:
+        out.parent.mkdir(parents=True, exist_ok=True)
+    folder = Path(tempfile.mkdtemp(prefix="kicad-mcp-render-", dir=out.parent if out else None))
+    fresh = folder / (out.name if out else f"{src.stem}-{side}.png")
+    keep_folder = False
+    try:
+        result = run_cli(install, ["pcb", "render", "-o", str(fresh), *args, str(src)])
+        # kicad-cli prints a line per layer it builds; only the verdict matters.
+        result["stdout"] = "\n".join(result["stdout"].splitlines()[-3:])
+        result["output_file"] = None
+        if result["returncode"] == 0 and fresh.is_file():
+            if out is not None:
+                fresh.replace(out)
+            else:
+                out = fresh
+                keep_folder = True
+            result["output_file"] = str(out)
+        return result
+    finally:
+        if not keep_folder:
+            shutil.rmtree(folder)
 
 
 def summarize_drc_report(report: dict, violation_type: str | None = None,

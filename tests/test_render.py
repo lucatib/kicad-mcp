@@ -7,6 +7,7 @@ and, by default, the image itself so the model can look at it.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -59,12 +60,38 @@ def test_render_passes_the_view_through(fake_cli, tmp_path):
     assert len(out["stdout"]) < 400  # progress chatter trimmed
 
 
-def test_render_defaults_outside_the_project(fake_cli):
-    seen, board = fake_cli
+def test_render_defaults_to_distinct_private_paths(fake_cli, monkeypatch, tmp_path):
+    _, board = fake_cli
+    monkeypatch.setattr(cli.tempfile, "tempdir", str(tmp_path))
+    other = tmp_path / "other" / board.name
+    other.parent.mkdir()
+    other.write_text("(kicad_pcb)", encoding="utf-8")
     out = cli.render_pcb(INSTALL, board)
+    second = cli.render_pcb(INSTALL, other)
 
-    assert Path(out["output_file"]).parent != board.parent
-    assert Path(out["output_file"]).name == "b-top.png"
+    path = Path(out["output_file"])
+    assert path.parent != board.parent
+    assert path.name == "b-top.png"
+    assert path != Path(second["output_file"])
+    if os.name == "posix":
+        assert path.parent.stat().st_mode & 0o077 == 0
+
+
+def test_render_failure_keeps_previous_output_and_returns_no_image(fake_cli, monkeypatch, tmp_path):
+    _, board = fake_cli
+    existing = tmp_path / "top.png"
+    existing.write_bytes(b"previous image")
+
+    def fail(install, args):
+        Path(args[args.index("-o") + 1]).write_bytes(b"incomplete image")
+        return {"returncode": 3, "stdout": "", "stderr": "render failed"}
+
+    monkeypatch.setattr(cli, "run_cli", fail)
+    out = cli.render_pcb(INSTALL, board, output=existing)
+
+    assert out["output_file"] is None
+    assert existing.read_bytes() == b"previous image"
+    assert not list(tmp_path.glob("kicad-mcp-render-*"))
 
 
 @pytest.mark.parametrize("kwargs", [
