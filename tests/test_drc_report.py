@@ -9,6 +9,7 @@ filterable list, keep every kind of violation visible.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -73,7 +74,7 @@ def test_type_filter_takes_globs():
 def test_run_drc_distinguishes_requested_parity(monkeypatch, tmp_path, schematic_parity):
     path = tmp_path / "board.kicad_pcb"
     path.touch()
-    path.with_suffix(".kicad_sch").touch()
+    path.with_suffix(".kicad_sch").write_text("(kicad_sch)")
 
     def run(install, args):
         assert ("--schematic-parity" in args) is schematic_parity
@@ -142,3 +143,43 @@ def test_run_drc_on_a_board_with_a_broken_outline_reports_it(tmp_path):
     assert out["counts_by_type"].get("invalid_outline", 0) >= 1
     assert "report" not in out  # no raw text slice
     assert out["report_file"].endswith(".drc.json")
+
+
+@pytest.mark.parametrize("problem", ["missing_child", "legacy_root"])
+@pytest.mark.requires_kicad
+def test_without_complete_modern_hierarchy_real_kicad_still_reports_board_drc(tmp_path, problem):
+    path = build_board(tmp_path / "board.kicad_pcb")
+    if problem == "missing_child":
+        path.with_suffix(".kicad_sch").write_text(
+            '(kicad_sch (sheet (property "Sheetfile" "missing.kicad_sch")))', encoding="utf-8",
+        )
+        expected = "missing.kicad_sch"
+    else:
+        path.with_suffix(".sch").write_text("EESchema Schematic File Version 4", encoding="utf-8")
+        expected = "modern"
+
+    result = server.run_drc(str(path), schematic_parity=True)
+
+    assert result["returncode"] == 0
+    assert result["report_file"]
+    assert result["schematic_parity_count"] is None
+    assert expected in result["schematic_parity_error"]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits")
+def test_drc_keeps_existing_private_report_mode(monkeypatch, tmp_path):
+    path = tmp_path / "board.kicad_pcb"
+    path.touch()
+    output = path.with_suffix(".drc.json")
+    output.write_text("previous", encoding="utf-8")
+    output.chmod(0o600)
+
+    def run(install, args):
+        Path(args[args.index("-o") + 1]).write_text(json.dumps(REPORT), encoding="utf-8")
+        return {"returncode": 0}
+
+    monkeypatch.setattr(cli, "run_cli", run)
+    result = cli.pcb_drc(None, path)
+
+    assert result["report_file"] == str(output)
+    assert output.stat().st_mode & 0o777 == 0o600

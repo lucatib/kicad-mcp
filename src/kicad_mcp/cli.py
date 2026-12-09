@@ -15,10 +15,14 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
+from . import sexpr
 from .errors import CliError, ToolInputError
+from .file_publish import private_staging, publish_file
+from .schematic import Schematic
 
 DEFAULT_TIMEOUT = 180
 
@@ -475,19 +479,50 @@ def summarize_drc_report(report: dict, violation_type: str | None = None,
     return out
 
 
+def _parity_inputs(board: Path) -> tuple[dict[Path, bytes], str | None]:
+    root = board.with_suffix(".kicad_sch")
+    if not root.is_file():
+        if board.with_suffix(".sch").is_file():
+            return {}, "Schematic parity requires a modern .kicad_sch schematic."
+        return {}, "No schematic with the board's filename was found."
+
+    sources: dict[Path, bytes] = {}
+
+    def visit(path: Path, ancestors: frozenset[Path]) -> None:
+        real = path.resolve(strict=True)
+        if real in ancestors:
+            raise ValueError(f"Circular sheet reference at {path.name}.")
+        if path in sources:
+            return
+        source = path.read_bytes()
+        tree = sexpr.parse(source.decode("utf-8"))
+        if path.suffix != ".kicad_sch" or not tree or str(tree[0]) != "kicad_sch":
+            raise ValueError(f"{path.name} must be a modern KiCad schematic.")
+        sources[path] = sha256(source).digest()
+        for sheet in Schematic(path, tree).sheets():
+            filename = sheet["file"]
+            if not filename:
+                raise ValueError(f"A sheet in {path.name} has no filename.")
+            visit(path.parent / filename, ancestors | {real})
+
+    try:
+        visit(root, frozenset())
+    except (OSError, RuntimeError, SyntaxError, ValueError) as exc:
+        return {}, f"Cannot check the complete schematic hierarchy: {exc}"
+    return sources, None
+
+
 def pcb_drc(install, board: str | Path, output: str | Path | None = None,
             violation_type: str | None = None, severity: str | None = None,
             limit: int = 100, schematic_parity: bool = False) -> dict:
     src = _require_file(board, ".kicad_pcb")
     out = Path(output) if output else src.with_suffix(".drc.json")
-    parity_missing = schematic_parity and not any(
-        src.with_suffix(extension).is_file() for extension in (".kicad_sch", ".sch")
-    )
+    sources, parity_error = _parity_inputs(src) if schematic_parity else ({}, None)
     out.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".kicad-mcp-drc-", dir=out.parent) as tmp:
-        fresh = Path(tmp) / out.name
+    with private_staging(prefix=".kicad-mcp-drc-", directory=out.parent) as tmp:
+        fresh = tmp / out.name
         args = ["pcb", "drc", "--format", "json", "-o", str(fresh)]
-        if schematic_parity and not parity_missing:
+        if schematic_parity and parity_error is None:
             args.append("--schematic-parity")
         result = run_cli(install, [*args, str(src)])
         result["report_file"] = None
@@ -501,11 +536,22 @@ def pcb_drc(install, board: str | Path, output: str | Path | None = None,
             result["report_error"] = f"KiCad did not produce a readable DRC report: {exc}"
             return result
         summary = summarize_drc_report(report, violation_type, severity, limit)
-        if not schematic_parity or parity_missing:
+        if sources:
+            try:
+                unchanged = all(sha256(sheet.read_bytes()).digest() == digest for sheet, digest in sources.items())
+            except OSError:
+                unchanged = False
+            if not unchanged:
+                parity_error = "The schematic hierarchy changed during DRC."
+        if not schematic_parity or parity_error:
             summary["schematic_parity_count"] = None
-        if parity_missing:
-            summary["schematic_parity_error"] = "No schematic with the board's filename was found."
-        fresh.replace(out)
+        if parity_error:
+            summary["schematic_parity_error"] = parity_error
+        try:
+            publish_file(fresh, out)
+        except OSError as exc:
+            raise CliError(f"Could not publish DRC report to {out}: {exc}",
+                           remedy="Choose an accessible report destination.") from exc
         if result.get("stdout"):
             result["stdout"] = result["stdout"].replace(str(fresh), str(out))
     result["report_file"] = str(out)
