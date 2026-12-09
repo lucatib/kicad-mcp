@@ -554,8 +554,8 @@ def run_drc(path: str, violation_type: str | None = None, severity: str | None =
     and a list of violations capped at `limit`. Narrow the list with
     `violation_type` (glob, e.g. 'invalid_outline' or 'silk_*') and `severity`
     ('error' or 'warning'). Pass `schematic_parity=True` to compare with the
-    modern same-stem schematic and its saved child sheets. If that hierarchy
-    is incomplete, uses an unsupported format, or changes during the check,
+    modern same-stem schematic and its saved child sheets. If a sheet is
+    missing, fails KiCad netlist export, or changes during the check,
     the parity result is null with `schematic_parity_error`. A nonzero exit
     from the combined run triggers one board-only retry.
     A successful run writes fresh JSON to `report_file`.

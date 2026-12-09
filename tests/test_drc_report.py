@@ -14,7 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from kicad_mcp import cli, server
+from kicad_mcp import cli, server, sexpr
+from kicad_mcp.discovery import find_install
+from kicad_mcp.symbols import SymbolIndex
 from pcb_fixture import build_board, pcbnew
 
 
@@ -75,9 +77,12 @@ def test_run_drc_distinguishes_requested_parity(monkeypatch, tmp_path, schematic
     path = tmp_path / "board.kicad_pcb"
     path.touch()
     path.with_suffix(".kicad_sch").write_text("(kicad_sch (version 20250114))")
-    monkeypatch.setattr(cli, "_detected_schematic_format_version", lambda install: 20250114)
 
     def run(install, args):
+        if args[:3] == ["sch", "export", "netlist"]:
+            assert schematic_parity
+            Path(args[args.index("-o") + 1]).write_text("(export)", encoding="utf-8")
+            return {"returncode": 0}
         assert ("--schematic-parity" in args) is schematic_parity
         Path(args[args.index("-o") + 1]).write_text(json.dumps(REPORT), encoding="utf-8")
         return {"returncode": 0}
@@ -146,18 +151,22 @@ def test_run_drc_on_a_board_with_a_broken_outline_reports_it(tmp_path):
     assert out["report_file"].endswith(".drc.json")
 
 
-@pytest.mark.parametrize("problem", ["missing_child", "legacy_root", "newer_child"])
+@pytest.mark.parametrize("problem", ["missing_child", "legacy_root", "invalid_sheet_position"])
 @pytest.mark.requires_kicad
 def test_without_complete_modern_hierarchy_real_kicad_still_reports_board_drc(tmp_path, problem):
     path = build_board(tmp_path / "board.kicad_pcb")
-    if problem in {"missing_child", "newer_child"}:
+    if problem == "missing_child":
         path.with_suffix(".kicad_sch").write_text(
             '(kicad_sch (version 20250114) (sheet (property "Sheetfile" "child.kicad_sch")))',
             encoding="utf-8",
         )
-        if problem == "newer_child":
-            (tmp_path / "child.kicad_sch").write_text("(kicad_sch (version 99999999))", encoding="utf-8")
         expected = "child.kicad_sch"
+    elif problem == "invalid_sheet_position":
+        path.with_suffix(".kicad_sch").write_text(
+            '(kicad_sch (version 20250114) (sheet (at oops 30) (property "Sheetfile" "child.kicad_sch")))',
+            encoding="utf-8",
+        )
+        expected = "Invalid sheet in board.kicad_sch"
     else:
         path.with_suffix(".sch").write_text("EESchema Schematic File Version 4", encoding="utf-8")
         expected = "modern"
@@ -168,6 +177,40 @@ def test_without_complete_modern_hierarchy_real_kicad_still_reports_board_drc(tm
     assert result["report_file"]
     assert result["schematic_parity_count"] is None
     assert expected in result["schematic_parity_error"]
+
+
+@pytest.mark.slow
+@pytest.mark.requires_kicad
+def test_parity_checks_child_with_kicad_before_reporting_a_count(tmp_path):
+    from test_hierarchy import RES, _edit, _project
+
+    root, child, _, _ = _project(tmp_path)
+    _edit(child, lambda editor: editor.place_symbol(SymbolIndex(find_install()), RES, {}, reference="R1"))
+    board = root.with_suffix(".kicad_pcb")
+    pcbnew.SaveBoard(str(board), pcbnew.CreateEmptyBoard())
+
+    working = server.run_drc(str(board), schematic_parity=True)
+    assert working["schematic_parity_count"] == 1
+    assert working["violation_count"] > 0
+
+    original = sexpr.parse(child.read_text(encoding="utf-8"))
+    version = sexpr.child(original, "version")
+    saved_version = version[1]
+    version[1] = 20990101
+    child.write_text(sexpr.dumps(original), encoding="utf-8")
+    future = server.run_drc(str(board), schematic_parity=True)
+    assert future["schematic_parity_count"] is None
+    assert child.name in future["schematic_parity_error"]
+    assert future["violation_count"] == working["violation_count"]
+
+    version[1] = saved_version
+    resistor = sexpr.child(original, "symbol")
+    sexpr.child(resistor, "at")[1] = sexpr.Sym("oops")
+    child.write_text(sexpr.dumps(original), encoding="utf-8")
+    malformed = server.run_drc(str(board), schematic_parity=True)
+    assert malformed["schematic_parity_count"] is None
+    assert child.name in malformed["schematic_parity_error"]
+    assert malformed["violation_count"] == working["violation_count"]
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX mode bits")
@@ -194,11 +237,13 @@ def test_failed_parity_retries_board_only_with_separate_staging(monkeypatch, tmp
     path.touch()
     schematic = path.with_suffix(".kicad_sch")
     schematic.write_text("(kicad_sch (version 20250114))", encoding="utf-8")
-    monkeypatch.setattr(cli, "_detected_schematic_format_version", lambda install: 20250114)
     outputs = []
 
     def run(install, args):
         fresh = Path(args[args.index("-o") + 1])
+        if args[:3] == ["sch", "export", "netlist"]:
+            fresh.write_text("(export)", encoding="utf-8")
+            return {"returncode": 0}
         outputs.append(fresh)
         if "--schematic-parity" in args:
             schematic.write_text("(kicad_sch (version 99999999))", encoding="utf-8")
