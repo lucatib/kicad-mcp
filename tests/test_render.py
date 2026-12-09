@@ -190,3 +190,37 @@ def test_render_tool_error_is_data(tmp_path):
     out = server.render_pcb_3d(str(tmp_path / "nope.kicad_pcb"))
 
     assert out["error"] == "ToolInputError"
+
+
+@pytest.mark.parametrize("cleanup", ["eviction", "shutdown"])
+def test_explicit_export_beside_a_default_preview_is_retained(fake_cli, monkeypatch, tmp_path, cleanup):
+    _, board = fake_cli
+    cli.clear_previews()
+    monkeypatch.setattr(cli.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(cli, "_PREVIEW_LIMIT", 1)
+    previous = Path(cli.render_pcb(INSTALL, board)["output_file"])
+    explicit = previous.with_name("keep.jpg")
+    assert cli.render_pcb(INSTALL, board, output=explicit)["output_file"] == str(explicit)
+
+    if cleanup == "eviction":
+        cli.render_pcb(INSTALL, board)
+    else:
+        cli.clear_previews()
+
+    assert not previous.exists()
+    assert explicit.is_file()
+    cli.clear_previews()
+
+
+def test_explicit_render_cannot_replace_a_managed_preview(fake_cli, monkeypatch, tmp_path):
+    _, board = fake_cli
+    cli.clear_previews()
+    monkeypatch.setattr(cli.tempfile, "tempdir", str(tmp_path))
+    path = Path(cli.render_pcb(INSTALL, board)["output_file"])
+    before = path.read_bytes()
+
+    with pytest.raises(ToolInputError, match="managed default preview"):
+        cli.render_pcb(INSTALL, board, output=path)
+
+    assert path.read_bytes() == before
+    cli.clear_previews()

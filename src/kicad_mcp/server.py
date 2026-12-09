@@ -572,8 +572,9 @@ def render_pcb_3d(path: str, output: str | None = None, side: str = "top",
     degrees ('-45,0,45' is isometric). `quality`: basic, high, user or
     job_settings. `output` is a .png/.jpg path; by default the image goes to
     the temp folder, where only the most recent 16 renders from the current
-    server are kept. Returns the file path, and with `inline` (default) the
-    image itself to look at. `variant` (see list_variants) renders that design
+    server are kept. A default preview's filename stays reserved while the
+    server manages it. Explicit outputs at other paths persist after preview
+    cleanup. Returns the file path, and with `inline` (default) the image itself. `variant` (see list_variants) renders that design
     variant, without the parts it does not fit.
     """
     result = kcli.render_pcb(install(), path, output=output, side=side, width=width,

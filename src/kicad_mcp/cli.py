@@ -11,10 +11,8 @@ from __future__ import annotations
 import atexit
 import fnmatch
 import json
-import os
 import re
 import shutil
-import stat
 import subprocess
 import tempfile
 import threading
@@ -25,6 +23,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from .errors import CliError, ToolInputError
+from .file_publish import private_mkdtemp, publish_file
 
 DEFAULT_TIMEOUT = 180
 
@@ -397,25 +396,36 @@ def export_plot(install, schematic: str | Path, fmt: str = "pdf",
 RENDER_SIDES = ("top", "bottom", "left", "right", "front", "back")
 RENDER_QUALITIES = ("basic", "high", "user", "job_settings")
 _PREVIEW_LIMIT = 16
-_PREVIEW_DIRS: deque[Path] = deque()
+_PREVIEWS: deque[Path] = deque()
 _PREVIEW_LOCK = threading.Lock()
 
 
-def _keep_preview(folder: Path) -> None:
+def _remove_preview(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+        path.parent.rmdir()
+    except OSError:
+        pass  # Explicit exports can keep the directory in use.
+
+
+def _keep_preview(path: Path) -> None:
     with _PREVIEW_LOCK:
-        _PREVIEW_DIRS.append(folder)
-        oldest = _PREVIEW_DIRS.popleft() if len(_PREVIEW_DIRS) > _PREVIEW_LIMIT else None
-    if oldest is not None:
-        shutil.rmtree(oldest, ignore_errors=True)
+        _PREVIEWS.append(path.resolve())
+        if len(_PREVIEWS) > _PREVIEW_LIMIT:
+            _remove_preview(_PREVIEWS.popleft())
+
+
+def _refuse_managed_preview_output(path: Path) -> None:
+    if path.resolve() in _PREVIEWS:
+        raise ToolInputError("The output is a managed default preview.",
+                             remedy="Choose a different filename for the explicit render.")
 
 
 @atexit.register
 def clear_previews() -> None:
     with _PREVIEW_LOCK:
-        folders = tuple(_PREVIEW_DIRS)
-        _PREVIEW_DIRS.clear()
-    for folder in folders:
-        shutil.rmtree(folder, ignore_errors=True)
+        while _PREVIEWS:
+            _remove_preview(_PREVIEWS.popleft())
 
 
 def render_pcb(install, board: str | Path, output: str | Path | None = None,
@@ -454,7 +464,9 @@ def render_pcb(install, board: str | Path, output: str | Path | None = None,
     try:
         if out is not None:
             out.parent.mkdir(parents=True, exist_ok=True)
-        folder = Path(tempfile.mkdtemp(prefix=".kicad-mcp-render-", dir=out.parent if out else None))
+            with _PREVIEW_LOCK:
+                _refuse_managed_preview_output(out)
+        folder = private_mkdtemp(prefix=".kicad-mcp-render-", directory=out.parent if out else None)
     except OSError as exc:
         raise CliError(f"Could not create a render directory: {exc}",
                        remedy="Choose an output in a writable folder.") from exc
@@ -470,20 +482,15 @@ def render_pcb(install, board: str | Path, output: str | Path | None = None,
                 result["image_bytes"] = fresh.read_bytes()
             if out is not None:
                 try:
-                    if os.name == "posix":
-                        try:
-                            mode = out.lstat().st_mode
-                        except FileNotFoundError:
-                            mode = 0
-                        if stat.S_ISREG(mode):
-                            fresh.chmod(mode & 0o777)
-                    fresh.replace(out)
+                    with _PREVIEW_LOCK:
+                        _refuse_managed_preview_output(out)
+                        publish_file(fresh, out)
                 except OSError as exc:
                     raise CliError(f"Could not write render to {out}: {exc}",
                                    remedy="Close any viewer using the destination or choose another file.") from exc
             else:
                 out = fresh
-                _keep_preview(folder)
+                _keep_preview(fresh)
                 keep_folder = True
             result["output_file"] = str(out)
         return result
