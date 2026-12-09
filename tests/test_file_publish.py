@@ -3,6 +3,8 @@ import shutil
 import stat
 import subprocess
 import sys
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -102,17 +104,62 @@ def test_new_output_fallback_does_not_replace_another_writer(tmp_path, monkeypat
 
 
 def test_macos_declines_if_copied_acl_differs(tmp_path, monkeypatch):
-    from types import SimpleNamespace
-
     source = tmp_path / "existing"
     staged = tmp_path / "staged"
+    acls = {1: b"\x00\x00\x00\x02", 2: b"\x00\x10\x00\x02"}
 
-    def copy_acl(*args):
-        return 0
+    def copy_ext(buffer, acl, length):
+        assert length == len(acls[acl])
+        buffer.raw = acls[acl]
+        return length
 
-    libc = SimpleNamespace(copyfile=copy_acl)
+    libc = SimpleNamespace(
+        acl_get_file=lambda path, kind: 1 if path == os.fsencode(source) else 2,
+        acl_size=lambda acl: len(acls[acl]),
+        acl_copy_ext=copy_ext,
+        acl_free=lambda acl: 0,
+        copyfile=lambda *args: 0,
+    )
     monkeypatch.setattr(file_publish.ctypes, "CDLL", lambda *args, **kwargs: libc)
-    monkeypatch.setattr(file_publish, "_macos_acl", lambda native, path: path.name.encode())
 
     with pytest.raises(PermissionError, match="complete ACL"):
         file_publish._copy_macos_acl(source, staged)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="checks POSIX staging permissions")
+def test_macos_staging_refuses_an_inherited_acl(tmp_path, monkeypatch):
+    monkeypatch.setattr(file_publish.sys, "platform", "darwin")
+    monkeypatch.setattr(file_publish, "_macos_acl", lambda native, path: b"inherited ACL")
+
+    with pytest.raises(PermissionError, match="inherited a macOS ACL"):
+        file_publish.private_mkdtemp(prefix="test-", directory=tmp_path)
+
+    assert not list(tmp_path.iterdir())
+
+
+def test_windows_publish_refuses_an_efs_encrypted_destination(tmp_path, monkeypatch):
+    source = tmp_path / "staged"
+    source.write_text("new")
+    output = tmp_path / "output"
+    output.write_text("old")
+    encrypted = SimpleNamespace(st_mode=stat.S_IFREG | 0o600,
+                                st_file_attributes=stat.FILE_ATTRIBUTE_ENCRYPTED)
+    monkeypatch.setattr(file_publish.sys, "platform", "win32")
+    monkeypatch.setattr(Path, "lstat", lambda *args: encrypted)
+
+    with pytest.raises(PermissionError, match="EFS-encrypted"):
+        file_publish.publish_file(source, output)
+
+    assert output.read_text() == "old"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="requires macOS ACL tooling")
+def test_macos_staging_refuses_an_acl_inherited_from_the_parent(tmp_path):
+    subprocess.run(["chmod", "+a", "everyone allow list,search,directory_inherit", str(tmp_path)],
+                   check=True, capture_output=True)
+    try:
+        with pytest.raises(PermissionError, match="inherited a macOS ACL"):
+            file_publish.private_mkdtemp(prefix="test-", directory=tmp_path)
+        assert not list(tmp_path.iterdir())
+    finally:
+        subprocess.run(["chmod", "-N", str(tmp_path)], check=True, capture_output=True)

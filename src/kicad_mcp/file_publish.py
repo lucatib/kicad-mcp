@@ -9,7 +9,7 @@ import shutil
 import stat
 import sys
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 
@@ -52,10 +52,16 @@ def private_mkdtemp(*, prefix: str, directory: Path | None = None) -> Path:
             raise PermissionError("Private staging requires a volume that enforces ACLs.")
     folder = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
     if os.name == "posix":
-        info = folder.stat()
-        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
-            folder.rmdir()
-            raise PermissionError("The staging directory does not have private permissions.")
+        try:
+            info = folder.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
+                raise PermissionError("The staging directory does not have private permissions.")
+            if sys.platform == "darwin" and _macos_acl(ctypes.CDLL(None, use_errno=True), folder) is not None:
+                raise PermissionError("The staging directory inherited a macOS ACL. Choose a different folder.")
+        except OSError:
+            with suppress(OSError):
+                folder.rmdir()
+            raise
     return folder
 
 
@@ -77,9 +83,12 @@ def _macos_acl(libc, path: Path) -> bytes | None:
     get = libc.acl_get_file
     get.argtypes = [ctypes.c_char_p, ctypes.c_int]
     get.restype = ctypes.c_void_p
-    to_text = libc.acl_to_text
-    to_text.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ssize_t)]
-    to_text.restype = ctypes.c_void_p
+    size = libc.acl_size
+    size.argtypes = [ctypes.c_void_p]
+    size.restype = ctypes.c_ssize_t
+    copy = libc.acl_copy_ext
+    copy.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ssize_t]
+    copy.restype = ctypes.c_ssize_t
     free = libc.acl_free
     free.argtypes = [ctypes.c_void_p]
     free.restype = ctypes.c_int
@@ -93,15 +102,15 @@ def _macos_acl(libc, path: Path) -> bytes | None:
         raise OSError(error, "Could not inspect the destination ACL", str(path))
 
     try:
-        length = ctypes.c_ssize_t()
-        text = to_text(acl, ctypes.byref(length))
-        if not text:
+        length = size(acl)
+        if length <= 0:
             error = ctypes.get_errno()
             raise OSError(error, "Could not compare the destination ACL", str(path))
-        try:
-            return ctypes.string_at(text, length.value)
-        finally:
-            free(text)
+        buffer = ctypes.create_string_buffer(length)
+        if copy(buffer, acl, length) != length:
+            error = ctypes.get_errno()
+            raise OSError(error, "Could not serialize the destination ACL", str(path))
+        return buffer.raw
     finally:
         free(acl)
 
@@ -229,6 +238,8 @@ def publish_file(staged: Path, destination: Path) -> None:
     if not stat.S_ISREG(info.st_mode):
         raise PermissionError(f"{destination.name} is not a regular output file.")
     if sys.platform == "win32":
+        if info.st_file_attributes & stat.FILE_ATTRIBUTE_ENCRYPTED:
+            raise PermissionError(f"{destination.name} is EFS-encrypted. Choose another destination.")
         if not os.access(destination, os.W_OK):
             raise PermissionError(f"{destination.name} is read-only.")
         _copy_windows_access(destination, staged)
