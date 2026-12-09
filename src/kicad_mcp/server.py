@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver import Image, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from . import freshness  # first: its snapshot of src/ is the code this process loads
 from . import cli as kcli
@@ -1477,6 +1478,14 @@ def _server_from_env(environ: Mapping[str, str]) -> MCPServer:
     return mcp if board_path is None else live_board_server(board_path)
 
 
+class _LiveBoardServer(MCPServer):
+    async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
+        # Validate mutations before the SDK's argument model drops extra keys.
+        if name == "place_footprints" and arguments.keys() - {"placements", "board", "drag_tracks"}:
+            raise ToolError("Unexpected placement argument. Use placements, board, or drag_tracks.")
+        return await super().call_tool(name, arguments, context)
+
+
 def live_board_server(path: str) -> MCPServer:
     """Expose only inspection and footprint placement for one named live board."""
     if not Path(path).is_absolute():
@@ -1484,7 +1493,7 @@ def live_board_server(path: str) -> MCPServer:
     board = pcb_file.require_board_file(path)
     if board.suffix != ".kicad_pcb":
         raise ToolInputError("KICAD_MCP_LIVE_BOARD must resolve to a .kicad_pcb file.")
-    server = MCPServer(name="kicad-live-board", version=mcp.version,
+    server = _LiveBoardServer(name="kicad-live-board", version=mcp.version,
                        instructions="Inspect and place footprints on the configured open PCB. Save edits in KiCad.")
 
     def live_board():
@@ -1510,7 +1519,7 @@ def live_board_server(path: str) -> MCPServer:
     @server.tool()
     @tool_result
     def get_board_summary() -> dict:
-        """Read the open PCB's identifying path, dimensions and item counts."""
+        """Read the open PCB's identifying path, copper-layer count and item counts."""
         live, target = live_board()
         return {**pcb_live.summary(live), "board": target}
 

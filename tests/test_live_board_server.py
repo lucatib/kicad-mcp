@@ -1,8 +1,12 @@
 import asyncio
 import json
+import os
+import sys
 from types import SimpleNamespace
 
 import pytest
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
 from kicad_mcp import pcb_live, server
 from kicad_mcp.errors import NotConnectedError, ToolInputError
@@ -31,7 +35,8 @@ def test_live_board_server_exposes_only_inspection_and_placement(board):
 
 
 def test_live_board_server_rejects_other_editor_documents(monkeypatch, board):
-    other = board.with_name("other.kicad_pcb")
+    other = board.parent / "other-project" / board.name
+    other.parent.mkdir()
     other.touch()
     monkeypatch.setattr(server.SESSION, "board", object)
     monkeypatch.setattr(pcb_live, "file_path", lambda live: str(other))
@@ -88,10 +93,13 @@ def test_live_board_server_places_footprint_on_the_configured_board(monkeypatch,
     monkeypatch.setattr(pcb_live, "place", place)
     limited = server.live_board_server(str(board))
 
-    out = _call(limited, "place_footprints", {"placements": [placement]})
+    monkeypatch.setattr(pcb_live, "summary", lambda live_board: {"name": board.name})
+    summary = _call(limited, "get_board_summary", {})
+    out = _call(limited, "place_footprints", {"board": summary["board"], "placements": [placement]})
+    omitted = _call(limited, "place_footprints", {"placements": [placement]})
 
-    assert out["placed"] == [placement]
-    assert out["live"]
+    assert out["placed"] == omitted["placed"] == [placement]
+    assert out["live"] and omitted["live"]
 
 
 @pytest.mark.parametrize("extra", [{"board": "other.kicad_pcb"}, {"drag_tracks": True}])
@@ -134,3 +142,21 @@ def test_startup_environment_selects_only_the_requested_toolset(board):
     assert "board" not in tools["place_footprints"].input_schema["required"]
     with pytest.raises(ToolInputError, match="absolute path"):
         server._server_from_env({"KICAD_MCP_LIVE_BOARD": ""})
+
+
+def test_live_board_stdio_rejects_unknown_placement_arguments_before_resolving_a_board(board):
+    env = {**os.environ, "KICAD_MCP_LIVE_BOARD": str(board)}
+    env.pop("KICAD_MCP_PROJECT_DIR", None)
+
+    async def call():
+        params = StdioServerParameters(command=sys.executable, args=["-m", "kicad_mcp"], env=env)
+        async with stdio_client(params) as (receive, send):
+            async with ClientSession(receive, send) as session:
+                await session.initialize()
+                return await session.call_tool(
+                    "place_footprints", {"placements": [], "path": str(board.with_name("other.kicad_pcb"))},
+                )
+
+    result = asyncio.run(call())
+    assert result.is_error
+    assert "Unexpected placement argument" in result.content[0].text

@@ -75,10 +75,14 @@ change, then reconnect the server.
 | Escape hatch | `run_kicad_script` |
 
 For live PCB inspection and placement only, set `KICAD_MCP_LIVE_BOARD` in the
-server's MCP `env` to the absolute path of an existing `.kicad_pcb`. This
-publishes only board summary, footprint and net listing, and placement for
-that one open board. It never falls back to editing a file. Use an operating
-system sandbox when the server process needs filesystem or network isolation.
+server's MCP `env` to the absolute path of an existing `.kicad_pcb` and
+restart the server. The tools check KiCad's reported board path on each call.
+Use a dedicated PCB editor and keep the configured board open throughout the
+session. KiCad 10 validates subsequent IPC requests by filename.
+
+The scoped tools provide board summary, footprint and net listing, and live
+placement without a file-edit fallback. Use an operating system sandbox when
+the server process needs filesystem or network isolation.
 
 ### Asking about a design
 
