@@ -44,6 +44,22 @@ def test_schematic_editor_lock_is_preserved(schematic):
     assert lock.read_text(encoding="utf-8") == "existing owner"
 
 
+def test_schematic_editor_respects_a_lock_beside_a_symlink(schematic):
+    alias = schematic.with_name("alias.kicad_sch")
+    try:
+        alias.symlink_to(schematic)
+    except OSError:
+        pytest.skip("the platform cannot create a symlink")
+    lock = alias.with_name(f"~{alias.name}.lck")
+    lock.write_text("existing owner", encoding="utf-8")
+
+    with pytest.raises(ToolInputError, match=lock.name):
+        SchematicEditor.load(alias).save()
+
+    assert lock.read_text(encoding="utf-8") == "existing owner"
+    assert not schematic.with_name(f"~{schematic.name}.lck").exists()
+
+
 def test_open_root_schematic_blocks_edit_to_its_subsheet(schematic):
     root = schematic.with_name("root.kicad_sch")
     root.with_suffix(".kicad_pro").write_text("{}", encoding="utf-8")

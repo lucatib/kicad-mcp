@@ -76,7 +76,7 @@ def _changed_schematic(path: Path) -> ToolInputError:
 
 @contextmanager
 def _lock_schematic(path: Path):
-    """Share KiCad's exclusive lock so another editor cannot open the sheet mid-save."""
+    """Take KiCad's lock for a file-based schematic write."""
     lock = path.with_name(f"~{path.name}.lck")
     try:
         username = getpass.getuser()
@@ -87,8 +87,9 @@ def _lock_schematic(path: Path):
         handle = lock.open("x", encoding="utf-8")
     except FileExistsError as exc:
         raise ToolInputError(
-            f"{path.name} is locked by KiCad or another schematic edit.",
-            remedy="Save and close the schematic editor, or wait for the other edit, then retry.",
+            f"{path.name} is locked by KiCad or another schematic edit ({lock.name}).",
+            remedy="Save and close the schematic editor, or wait for the other edit. "
+                   "Remove a stale lock only after confirming the editor or agent is closed.",
         ) from exc
     try:
         with handle:
@@ -102,8 +103,8 @@ def _lock_schematic(path: Path):
         try:
             if lock.read_text(encoding="utf-8") == owner:
                 lock.unlink(missing_ok=True)
-        except (FileNotFoundError, UnicodeDecodeError):
-            pass  # KiCad can explicitly override a lock.
+        except (OSError, UnicodeDecodeError):
+            pass  # Preserve the original outcome if KiCad took the lock or cleanup failed.
 
 
 class SchematicEditor:
@@ -1375,9 +1376,11 @@ class SchematicEditor:
 
     def save(self) -> Path:
         target = self._target
-        root = self.place.root.resolve() if self.place.root else target
+        root = self.place.root or self.path
+        root_alias = root.parent.resolve() / root.name
+        target_alias = self.path.parent.resolve() / self.path.name
         with ExitStack() as locks:
-            for path in dict.fromkeys((root, target)):
+            for path in dict.fromkeys((root.resolve(), root_alias, target, target_alias)):
                 locks.enter_context(_lock_schematic(path))
             with tempfile.TemporaryDirectory(prefix=".kicad-mcp-sch-", dir=target.parent) as tmp:
                 fresh = Path(tmp) / target.name
