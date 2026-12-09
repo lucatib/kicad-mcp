@@ -73,6 +73,7 @@ def test_type_filter_takes_globs():
 def test_run_drc_distinguishes_requested_parity(monkeypatch, tmp_path, schematic_parity):
     path = tmp_path / "board.kicad_pcb"
     path.touch()
+    path.with_suffix(".kicad_sch").touch()
 
     def run(install, args):
         assert ("--schematic-parity" in args) is schematic_parity
@@ -84,6 +85,29 @@ def test_run_drc_distinguishes_requested_parity(monkeypatch, tmp_path, schematic
 
     assert out["schematic_parity_count"] == (2 if schematic_parity else None)
     assert json.loads(Path(out["report_file"]).read_text(encoding="utf-8")) == REPORT
+
+
+def test_run_drc_without_a_matching_schematic_reports_no_parity_result(monkeypatch, tmp_path):
+    path = tmp_path / "board.kicad_pcb"
+    path.touch()
+    (tmp_path / "different.kicad_sch").touch()
+
+    def run(install, args):
+        assert "--schematic-parity" not in args
+        fresh = Path(args[args.index("-o") + 1])
+        fresh.write_text(json.dumps({**REPORT, "schematic_parity": []}), encoding="utf-8")
+        return {"returncode": 0, "stdout": f"Saved DRC Report to {fresh}"}
+
+    monkeypatch.setattr(cli, "run_cli", run)
+    output = tmp_path / "new" / "report.json"
+    out = cli.pcb_drc(None, path, output=output, schematic_parity=True)
+
+    assert out["schematic_parity_count"] is None
+    assert "No schematic" in out["schematic_parity_error"]
+    assert out["violation_count"] == len(REPORT["violations"])
+    assert out["report_file"] == str(output)
+    assert out["stdout"] == f"Saved DRC Report to {output}"
+    assert output.is_file()
 
 
 @pytest.mark.parametrize("returncode", [0, 3])

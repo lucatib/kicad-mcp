@@ -554,8 +554,9 @@ def run_drc(path: str, violation_type: str | None = None, severity: str | None =
     and a list of violations capped at `limit`. Narrow the list with
     `violation_type` (glob, e.g. 'invalid_outline' or 'silk_*') and `severity`
     ('error' or 'warning'). Pass `schematic_parity=True` to compare with the
-    saved schematic. The parity count is null when there is no comparison
-    result. A successful run writes fresh JSON to `report_file`.
+    saved schematic with the same stem in the board's directory. When that
+    schematic is missing, the parity count is null and the result includes
+    `schematic_parity_error`. A successful run writes fresh JSON to `report_file`.
     """
     return kcli.pcb_drc(install(), path, violation_type=violation_type,
                         severity=severity, limit=limit, schematic_parity=schematic_parity)

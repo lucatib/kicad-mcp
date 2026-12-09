@@ -480,10 +480,14 @@ def pcb_drc(install, board: str | Path, output: str | Path | None = None,
             limit: int = 100, schematic_parity: bool = False) -> dict:
     src = _require_file(board, ".kicad_pcb")
     out = Path(output) if output else src.with_suffix(".drc.json")
+    parity_missing = schematic_parity and not any(
+        src.with_suffix(extension).is_file() for extension in (".kicad_sch", ".sch")
+    )
+    out.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".kicad-mcp-drc-", dir=out.parent) as tmp:
         fresh = Path(tmp) / out.name
         args = ["pcb", "drc", "--format", "json", "-o", str(fresh)]
-        if schematic_parity:
+        if schematic_parity and not parity_missing:
             args.append("--schematic-parity")
         result = run_cli(install, [*args, str(src)])
         result["report_file"] = None
@@ -497,9 +501,13 @@ def pcb_drc(install, board: str | Path, output: str | Path | None = None,
             result["report_error"] = f"KiCad did not produce a readable DRC report: {exc}"
             return result
         summary = summarize_drc_report(report, violation_type, severity, limit)
-        if not schematic_parity:
+        if not schematic_parity or parity_missing:
             summary["schematic_parity_count"] = None
+        if parity_missing:
+            summary["schematic_parity_error"] = "No schematic with the board's filename was found."
         fresh.replace(out)
+        if result.get("stdout"):
+            result["stdout"] = result["stdout"].replace(str(fresh), str(out))
     result["report_file"] = str(out)
     result.update(summary)
     return result
