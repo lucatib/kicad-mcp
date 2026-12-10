@@ -303,14 +303,25 @@ def octopart_search(query: str, limit: int = 10) -> list[dict]:
                                "price_breaks": prices})
         specs = {s["attribute"]["shortname"]: s["displayValue"] for s in part.get("specs") or []
                  if s.get("attribute")}
-        best = min((o for o in offers if o["price_breaks"]), key=lambda o: unit_price(o, 1) or 1e9, default=None)
+        currencies = ("USD", "EUR")
+        quotes = []
+        for currency in currencies:
+            for offer in offers:
+                breaks = [p for p in offer["price_breaks"]
+                          if (p["currency"] or "USD") == currency and p["price"] is not None]
+                if breaks:
+                    quotes.append({**offer, "price_breaks": breaks, "currency": currency})
+            if quotes:
+                break
+        best = min(quotes, key=lambda o: unit_price(o, 1), default=None)
         out.append(_part(provider="octopart", part_number=part.get("mpn", ""), mpn=part.get("mpn", ""),
                          manufacturer=(part.get("manufacturer") or {}).get("name", ""),
                          description=part.get("shortDescription") or "", stock=part.get("totalAvail"),
                          package=specs.get("case_package") or specs.get("package") or "",
                          datasheet=(part.get("bestDatasheet") or {}).get("url", ""),
                          url=part.get("octopartUrl") or "", lifecycle=specs.get("lifecyclestatus", ""),
-                         price_breaks=best["price_breaks"] if best else [], offers=offers[:25]))
+                         price_breaks=best["price_breaks"] if best else [],
+                         currency=best["currency"] if best else None, offers=offers[:25]))
     return out
 
 
@@ -477,8 +488,7 @@ def price_bom(lines: list[dict], boards: int = 1, provider: str = "auto") -> dic
     configured MPN provider (Octopart, Mouser, Digi-Key) with stock for it.
     """
     priced, missing, short = [], [], []
-    total = 0.0
-    currency = "USD"
+    totals: dict[str, float] = {}
     for line in lines:
         need = line["quantity"] * boards
         lcsc = line.get("lcsc") or ""
@@ -491,7 +501,15 @@ def price_bom(lines: list[dict], boards: int = 1, provider: str = "auto") -> dic
                 found = get_part(mpn, None if provider == "auto" else provider)["parts"]
                 stocked = [f for f in found if (f.get("stock") or 0) >= need] or found
                 if stocked:
-                    part = min(stocked, key=lambda f: unit_price(f, need) or 1e9)
+                    quotes = [(unit_price(f, max(need, int(f.get("moq") or 0))), f)
+                              for f in stocked]
+                    priced_quotes = [(price, f) for price, f in quotes if price is not None]
+                    part = stocked[0]
+                    if priced_quotes:
+                        currency = priced_quotes[0][1].get("currency") or "USD"
+                        part = min(((price, f) for price, f in priced_quotes
+                                    if (f.get("currency") or "USD") == currency),
+                                   key=lambda quote: quote[0])[1]
                     source = part["provider"]
         except KicadMcpError as exc:
             err = exc.message
@@ -507,18 +525,22 @@ def price_bom(lines: list[dict], boards: int = 1, provider: str = "auto") -> dic
                     "stock": part["stock"], "moq": part.get("moq"), "unit_price": each,
                     "buy": buy, "extended": round(each * buy, 4) if each is not None else None,
                     "jlcpcb_basic": part.get("jlcpcb_basic"), "datasheet": part.get("datasheet")})
-        currency = part.get("currency") or currency
+        currency = part.get("currency") or "USD"
+        row["currency"] = currency
         if part["stock"] is not None and part["stock"] < need:
             row["status"] = "short"
             short.append(row)
         else:
             row["status"] = "ok"
         if row["extended"] is not None:
-            total += row["extended"]
+            totals[currency] = totals.get(currency, 0.0) + row["extended"]
         priced.append(row)
     extended_parts = [r for r in priced if r.get("jlcpcb_basic") is False]
-    return {"boards": boards, "currency": currency, "total": round(total, 2),
-            "per_board": round(total / boards, 4) if boards else None,
+    currency = next(iter(totals), "USD") if len(totals) <= 1 else None
+    total = totals.get(currency, 0.0) if currency is not None else None
+    return {"boards": boards, "currency": currency, "total": round(total, 2) if total is not None else None,
+            "per_board": round(total / boards, 4) if boards and total is not None else None,
+            "totals_by_currency": {code: round(amount, 2) for code, amount in totals.items()},
             "lines_priced": len(priced), "lines_missing": len(missing), "lines_short": len(short),
             "jlcpcb_extended_parts": len(extended_parts),
             "lines": priced, "missing": missing, "short": [r["references"] for r in short]}

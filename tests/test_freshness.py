@@ -113,3 +113,25 @@ def test_a_broken_freshness_check_never_hides_the_error(monkeypatch):
     out = failing()
     assert out["message"] == "boom"
     assert "stale_server" not in out
+
+def test_manufacturing_blocks_changed_track_with_same_count(tmp_path, monkeypatch):
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    board = tmp_path / "board.kicad_pcb"
+    saved = "(kicad_pcb (segment (start 1 1) (end 2 2)))"
+    board.write_text(saved)
+    editor = SimpleNamespace(save_as=lambda path, **_: Path(path).write_text(
+        saved.replace("(end 2 2)", "(end 3 3)")))
+    monkeypatch.setattr(server, "_live_for", lambda _: editor)
+    out = server.export_manufacturing(str(board))
+    assert out["error"] == "ToolInputError"
+    assert "unsaved changes" in out["message"]
+    assert board.read_text() == saved
+
+def test_manufacturing_blocks_locked_board_when_editor_unreachable(tmp_path, monkeypatch):
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text("(kicad_pcb)")
+    board.with_name("~board.kicad_pcb.lck").touch()
+    monkeypatch.setattr(server, "_live_for", lambda _: None)
+    assert "Could not verify" in server.export_manufacturing(str(board))["message"]

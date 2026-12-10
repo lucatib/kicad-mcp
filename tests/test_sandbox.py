@@ -112,3 +112,29 @@ def test_a_dead_cached_client_is_replaced_not_returned(monkeypatch):
 
     assert second is not first
     assert second.alive
+
+def test_timed_out_script_keeps_exclusive_capture(monkeypatch):
+    import sys
+    import threading
+
+    release = threading.Event()
+    workers = []
+    original_thread = threading.Thread
+
+    def worker(*args, **kwargs):
+        thread = original_thread(*args, **kwargs)
+        workers.append(thread)
+        return thread
+
+    monkeypatch.setattr(sandbox.threading, "Thread", worker)
+    monkeypatch.setattr(sandbox, "_build_globals",
+                        lambda: {"release": release, "__connection_error__": None})
+    original_streams = sys.stdout, sys.stderr
+    try:
+        assert sandbox.run_script("release.wait(5)", timeout=0)["timed_out"]
+        assert sandbox.run_script("print('second')", timeout=1)["error"] == "ScriptBusy"
+    finally:
+        release.set()
+        for thread in workers:
+            thread.join(5)
+    assert (sys.stdout, sys.stderr) == original_streams

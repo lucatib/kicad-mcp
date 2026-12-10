@@ -230,3 +230,11 @@ def test_protected_resource_metadata_and_challenges(fas):
         assert 'scope="kicad"' in www
     assert noscope.status_code == 403 and "insufficient_scope" in noscope.headers["www-authenticate"]
     assert ok.status_code == 200 and "pong" not in ok.text and "kicad-test" in ok.text
+
+def test_known_key_is_rechecked_after_cache_expiry(fas):
+    verifier = fas.verifier()
+    old_token = fas.token()
+    assert verify(verifier, old_token) is not None
+    fas.key, fas.kid = rsa.generate_private_key(public_exponent=65537, key_size=2048), "replacement"
+    verifier._jwks_at -= 3600
+    assert verify(verifier, old_token) is None

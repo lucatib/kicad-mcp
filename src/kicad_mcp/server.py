@@ -42,7 +42,7 @@ from .library import create_symbol
 from .schematic import EDIT_LOCK as SCHEMATIC_EDIT_LOCK, Schematic, find_project_schematics
 from .session import SESSION, translate
 from .symbols import SymbolIndex
-from . import wiring
+from . import sexpr, wiring
 
 mcp = MCPServer(
     name="kicad",
@@ -633,6 +633,7 @@ def render_pcb_3d(path: str, output: str | None = None, side: str = "top",
     image itself to look at. `variant` (see list_variants) renders that design
     variant, without the parts it does not fit.
     """
+    path = str(kcli._require_file(path, ".kicad_pcb"))
     result = kcli.render_pcb(install(), path, output=output, side=side, width=width,
                              height=height, quality=quality, rotate=rotate, zoom=zoom,
                              perspective=perspective, variant=variant)
@@ -734,30 +735,24 @@ def _unsaved_changes(board: str) -> list[str] | None:
     """What the board open in KiCad has that its saved file has not; None when it is not open here."""
     live = _live_for(board)
     if live is None:
+        if _board_lock(board) is not None:
+            raise ToolInputError(
+                f"Could not verify the editor state for {Path(board).name}.",
+                remedy="Save and close the PCB editor, or enable its IPC connection, then retry.",
+            )
         return None
-    diffs = []
     try:
-        mine = {r["reference"]: r for r in pcb_live.footprints(live)}
-        saved = {r["reference"]: r for r in pcb_file.footprints(board)}
-    except Exception:  # noqa: BLE001 - cannot tell: say nothing rather than block
-        return None
-    for ref in sorted(set(mine) | set(saved)):
-        a, b = mine.get(ref), saved.get(ref)
-        if a is None or b is None:
-            diffs.append(f"{ref} only {'in the editor' if a else 'in the file'}")
-            continue
-        pa, pb = a["position"], b["position"]
-        if (abs(pa["x"] - pb["x"]) > 1e-3 or abs(pa["y"] - pb["y"]) > 1e-3
-                or abs((a["rotation"] - b["rotation"]) % 360) > 1e-3 or a["layer"] != b["layer"]):
-            diffs.append(f"{ref} moved")
-    try:
-        live_tracks = len(live.get_tracks()) + len(live.get_vias())
-        file_tracks = len(pcb_file.tracks_vias(board))
-        if live_tracks != file_tracks:
-            diffs.append(f"{live_tracks} tracks and vias in the editor, {file_tracks} in the file")
-    except Exception:  # noqa: BLE001
-        pass
-    return diffs
+        with tempfile.TemporaryDirectory(prefix="kicad-mcp-export-") as tmp:
+            snapshot = Path(tmp) / Path(board).name
+            live.save_as(str(snapshot), include_project=False)
+            live_board = sexpr.parse(snapshot.read_text(encoding="utf-8-sig"))
+            saved_board = sexpr.parse(Path(board).read_text(encoding="utf-8-sig"))
+    except Exception as exc:
+        raise ToolInputError(
+            f"Could not verify the editor state for {Path(board).name}.",
+            remedy="Save and close the PCB editor, then retry the production export.",
+        ) from exc
+    return [] if live_board == saved_board else ["the editor snapshot differs from the saved PCB"]
 
 
 @mcp.tool(annotations=OUTPUT)

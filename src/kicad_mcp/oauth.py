@@ -38,6 +38,7 @@ log = logging.getLogger("kicad_mcp.oauth")
 ASYMMETRIC = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"]
 LEEWAY = 60                 # seconds of clock skew
 METADATA_TTL = 3600
+JWKS_TTL = 300
 JWKS_MIN_REFRESH = 60       # an unknown key id refetches the keys at most this often
 
 
@@ -131,9 +132,8 @@ class OAuthVerifier:
 
     async def _keys(self, refresh: bool = False):
         import jwt  # noqa: PLC0415
-        if self._jwks is not None and not refresh:
-            return self._jwks
-        if refresh and time.time() - self._jwks_at < JWKS_MIN_REFRESH:
+        max_age = JWKS_MIN_REFRESH if refresh else JWKS_TTL
+        if self._jwks is not None and time.time() - self._jwks_at < max_age:
             return self._jwks
         uri = self.cfg.jwks_uri or (await self.metadata()).get("jwks_uri")
         if not uri:

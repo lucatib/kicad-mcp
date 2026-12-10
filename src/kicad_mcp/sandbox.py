@@ -21,6 +21,8 @@ from typing import Any
 from .errors import NotConnectedError
 from .session import SESSION
 
+_SCRIPT_CAPTURE_LOCK = threading.Lock()
+
 
 def _build_globals() -> dict[str, Any]:
     """Pre-import what scripts almost always need.
@@ -122,6 +124,10 @@ def run_script(code: str, timeout: int = 30) -> dict:
     outcome: dict[str, Any] = {}
 
     def target() -> None:
+        if not _SCRIPT_CAPTURE_LOCK.acquire(blocking=False):
+            outcome.update(ok=False, error="ScriptBusy",
+                           message="Another script is still running. Retry when it finishes.")
+            return
         try:
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stdout):
                 exec(code, env)  # noqa: S102 - arbitrary execution is the point
@@ -129,6 +135,8 @@ def run_script(code: str, timeout: int = 30) -> dict:
         except Exception:  # noqa: BLE001 - tracebacks are the useful output here
             outcome["ok"] = False
             outcome["traceback"] = traceback.format_exc()
+        finally:
+            _SCRIPT_CAPTURE_LOCK.release()
 
     worker = threading.Thread(target=target, daemon=True)
     worker.start()
@@ -146,6 +154,9 @@ def run_script(code: str, timeout: int = 30) -> dict:
             ),
             "remedy": "Raise the timeout, or make the script incremental.",
         }
+
+    if "error" in outcome:
+        return outcome
 
     result: dict[str, Any] = {
         "ok": outcome.get("ok", False),

@@ -196,6 +196,9 @@ LCSC/JLCPCB needs no key. `search_parts` matches resistors and capacitors by
 value and package, and lists JLCPCB basic parts first. `assign_lcsc_parts`
 fills the LCSC field of every BOM line from its value and footprint package.
 `price_bom` costs the design for N boards at the quantity actually bought.
+Each priced line includes its currency. `totals_by_currency` returns separate
+subtotals without conversion. For mixed currencies, `currency`, `total` and
+`per_board` are null.
 
 `import_lcsc_part` turns an LCSC number into a part ready to place: the
 schematic symbol, the footprint and the STEP model, converted from the

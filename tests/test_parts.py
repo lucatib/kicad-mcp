@@ -100,13 +100,14 @@ def test_octopart(monkeypatch):
         "octopartUrl": "https://octopart", "bestDatasheet": {"url": "https://ds"},
         "specs": [{"attribute": {"shortname": "case_package"}, "displayValue": "SOIC-8"}],
         "sellers": [{"company": {"name": "Digi-Key"}, "offers": [{"sku": "296-1", "inventoryLevel": 100, "moq": 1,
-                     "clickUrl": "u", "prices": [{"quantity": 1, "price": 0.5, "currency": "USD"}]}]},
+                     "clickUrl": "u", "prices": [{"quantity": 1, "price": 0.5, "currency": "EUR"}]}]},
                     {"company": {"name": "Mouser"}, "offers": [{"sku": "595-1", "inventoryLevel": 9, "moq": 1,
-                     "clickUrl": "u", "prices": [{"quantity": 1, "price": 0.4, "currency": "USD"}]}]}]}}]}}}
+                     "clickUrl": "u", "prices": [{"quantity": 1, "price": 0.4, "currency": "EUR"}]}]}]}}]}}}
     calls = fake(monkeypatch, {"identity.nexar.com": {"access_token": "t", "expires_in": 3600},
                                "api.nexar.com": graph})
     p = parts.search("NE555DR", provider="octopart")["parts"][0]
     assert p["package"] == "SOIC-8" and len(p["offers"]) == 2 and parts.unit_price(p, 1) == 0.4
+    assert p["currency"] == "EUR"
     assert calls[1][2]["Authorization"] == "Bearer t"
     parts.search("NE555", provider="octopart")
     assert sum("identity" in c[0] for c in calls) == 1  # the token is reused
@@ -152,3 +153,14 @@ def test_http_errors_are_tool_errors(monkeypatch):
         parts.lcsc_search("NE555")
     assert "internet" in err.value.remedy
     json.dumps({"ok": True})
+
+def test_price_bom_keeps_currency_subtotals(monkeypatch):
+    usd = parts._part(provider="lcsc", currency="USD", price_breaks=[{"qty": 1, "price": 1}])
+    eur = parts._part(provider="mouser", currency="EUR", price_breaks=[{"qty": 1, "price": 1}])
+    monkeypatch.setattr(parts, "lcsc_part", lambda _: usd)
+    monkeypatch.setattr(parts, "get_part", lambda *_: {"parts": [eur]})
+    line = {"references": ["R1"], "value": "R", "footprint": "R", "quantity": 1}
+    out = parts.price_bom([{**line, "lcsc": "C1"}, {**line, "mpn": "R2"}])
+    assert out["total"] is None and out["currency"] is None and out["per_board"] is None
+    assert out["totals_by_currency"] == {"USD": 1, "EUR": 1}
+    assert [row["currency"] for row in out["lines"]] == ["USD", "EUR"]
