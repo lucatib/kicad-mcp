@@ -63,3 +63,37 @@ def test_amplikt88_driver(install, index, amplikt88):
     res = _audit(install, index, amplikt88 / "amplikt88.kicad_sch", region=(160, 90, 240, 145))
     assert any(set(c["nets"]) == {"/LTP_A1", "/LTP_K"} for c in res["crossings"])
     assert "/LTP_K" in [j["net"] for j in res["label_joins"]]
+
+
+def test_picture_is_a_png_of_the_region(install, index, amplikt88):
+    from io import BytesIO
+
+    from PIL import Image
+
+    from kicad_mcp import tidy_view
+
+    path = amplikt88 / "amplikt88.kicad_sch"
+    editor = SchematicEditor.load(path)
+    geom = tidy.SheetGeometry.load(editor, index, netlist(install, path))
+    res = tidy.audit(geom, region=(160, 90, 240, 145))
+    png = tidy_view.sheet_image(geom, editor, index, (160, 90, 240, 145), tidy_view.marks(res))
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    assert Image.open(BytesIO(png)).size[0] >= 400
+
+
+def test_tool_reads_and_never_writes(amplikt88):
+    from kicad_mcp import server
+
+    path = amplikt88 / "amplikt88.kicad_sch"
+    before = path.read_bytes()
+    out = server.schematic_audit(str(path), region=[160, 90, 240, 145])
+    assert out[0]["totals"]["crossings"] >= 1
+    assert out[1].data[:8] == b"\x89PNG\r\n\x1a\n"
+    assert path.read_bytes() == before
+
+
+def test_tool_without_picture_returns_the_report_alone(amplikt88):
+    from kicad_mcp import server
+
+    out = server.schematic_audit(str(amplikt88 / "amplikt88.kicad_sch"), picture=False)
+    assert isinstance(out, dict) and "totals" in out

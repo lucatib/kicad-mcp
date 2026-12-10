@@ -42,7 +42,7 @@ from .library import create_symbol
 from .schematic import EDIT_LOCK as SCHEMATIC_EDIT_LOCK, Schematic, find_project_schematics
 from .session import SESSION, translate
 from .symbols import SymbolIndex
-from . import pcb_view, sexpr, wiring
+from . import pcb_view, sexpr, tidy, tidy_view, wiring
 
 mcp = MCPServer(
     name="kicad",
@@ -1848,6 +1848,42 @@ def move_symbol_fields(
     editor.save()
     result["schematic"] = str(editor.path)
     return result
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def schematic_audit(
+    path: str,
+    region: list[float] | None = None,
+    max_items: int = 50,
+    picture: bool = True,
+    project_dir: str | None = None,
+):
+    """Find where a drawn sheet reads badly, before tidying it.
+
+    Reports, worst first: crossings (wires of two nets crossing with no
+    connection), long_wires (a net's drawn wire against the shortest tree
+    through its pins: detour above 1.5, or a run over 50 mm), label_joins
+    (a net split into pieces joined by labels, the pieces within 40 mm:
+    route_nets can draw them), far_parts (parts far from the other pins on
+    their nets). `region` [x1, y1, x2, y2] in mm keeps the findings inside
+    it; totals cover the sheet. With `picture`, a PNG of the region with
+    crossings ringed and long wires marked. Reads only. Then fix with
+    redraw_nets, move_symbols or route_nets.
+    """
+    netlist = _read_schematic_netlist(path, None)
+    if "error" in netlist:
+        return netlist
+    editor = SchematicEditor.load(path)
+    index = symbol_index(_project_dir_of(path, project_dir))
+    geom = tidy.SheetGeometry.load(editor, index, netlist)
+    box = tuple(region) if region else None
+    report = tidy.audit(geom, region=box, max_items=max_items)
+    report["schematic"] = str(editor.path)
+    if not picture:
+        return report
+    png = tidy_view.sheet_image(geom, editor, index, box, tidy_view.marks(report))
+    return [report, Image(data=png, format="png")]
 
 
 @mcp.tool(annotations=EDIT)
