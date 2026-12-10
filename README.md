@@ -150,6 +150,7 @@ before a tool changes or removes what a design already has.
 | Finishing | `add_teardrops`, `remove_teardrops` (KiCad's own teardrop zones), `tune_length` (meanders to a length or to match a net) |
 | Routing | `route_board` (built-in grid router or Freerouting), `unroute_board` |
 | Analysis | `calculate_impedance`, `trace_current` (IPC-2221), `net_lengths` (diff-pair skew, voltage drop), `simulate_spice` (ngspice) |
+| Routing and firmware lookup | `view_pcb_net` (saved PCB crop by exact net and optional copper layer), `schematic_pin_map` (netlisted pins and peers by schematic reference) |
 | Parts and cost | `search_parts`, `get_part_offers`, `import_lcsc_part` (symbol, footprint and 3D from an LCSC number), `assign_lcsc_parts`, `price_bom` |
 | Manufacturing | `export_manufacturing` (complete package), `interactive_bom` (HTML, for hand assembly), `export_pcb` (any kicad-cli board format), `export_netlist`, `export_bom`, `export_schematic` |
 | Revisions | `diff_revisions` (parts, nets, routing; overlay plots; against a file or a git revision) |

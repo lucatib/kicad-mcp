@@ -42,7 +42,7 @@ from .library import create_symbol
 from .schematic import EDIT_LOCK as SCHEMATIC_EDIT_LOCK, Schematic, find_project_schematics
 from .session import SESSION, translate
 from .symbols import SymbolIndex
-from . import sexpr, wiring
+from . import pcb_view, sexpr, wiring
 
 mcp = MCPServer(
     name="kicad",
@@ -426,6 +426,19 @@ def list_zones(limit: int = 100, path: str | None = None) -> dict:
     return _cap(rows, limit)
 
 
+@mcp.tool(annotations=READ)
+@tool_result
+def view_pcb_net(path: str, net: str, layer: str | None = None):
+    """Show a cropped routing image of an exact net on a saved PCB.
+
+    Use list_nets to discover full net names. Optionally select a copper
+    layer such as F.Cu. Other routing in the crop is shown in grey.
+    """
+    source = kcli._require_file(path, ".kicad_pcb")
+    info, png = pcb_view.net_image(source, net, layer)
+    return [info, Image(data=png, format="png")]
+
+
 # --- schematic (file-based) ---------------------------------------------
 
 
@@ -503,13 +516,9 @@ def schematic_netlist(path: str, include_nodes: bool = True, reference: str | No
     use circuit_around, for a search find_parts.
     """
     import fnmatch  # noqa: PLC0415
-    import tempfile  # noqa: PLC0415
-    with tempfile.TemporaryDirectory(prefix="kicad-mcp-netlist-") as tmp:
-        result = kcli.export_netlist(install(), path, output=Path(tmp) / "netlist.xml", variant=variant)
-        if not result.get("output_file"):
-            return {"error": "NetlistFailed", "message": result.get("stderr") or result.get("stdout"),
-                    "remedy": "Check the schematic path and that the file is valid."}
-        parsed = kcli.parse_kicadxml_netlist(result["output_file"])
+    parsed = _read_schematic_netlist(path, variant)
+    if "error" in parsed:
+        return parsed
     nets = parsed["nets"]
     comps = parsed["components"]
     if not include_unconnected:
@@ -543,6 +552,39 @@ def schematic_netlist(path: str, include_nodes: bool = True, reference: str | No
     if offset:
         out["offset"] = offset
     return out
+
+
+def _read_schematic_netlist(path: str, variant: str | None) -> dict:
+    with tempfile.TemporaryDirectory(prefix="kicad-mcp-netlist-") as tmp:
+        result = kcli.export_netlist(install(), path, output=Path(tmp) / "netlist.xml", variant=variant)
+        if not result.get("output_file"):
+            return {"error": "NetlistFailed", "message": result.get("stderr") or result.get("stdout"),
+                    "remedy": "Check the schematic path and that the file is valid."}
+        return kcli.parse_kicadxml_netlist(result["output_file"])
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def schematic_pin_map(path: str, reference: str, variant: str | None = None) -> dict:
+    """Map a component's netlisted pins to nets and peer pins.
+
+    Use a full reference such as U1. Pin names come from the schematic
+    symbol. Pins omitted by the KiCad netlist do not appear in this map.
+    """
+    data = _read_schematic_netlist(path, variant)
+    if "error" in data:
+        return data
+    component = next((c for c in data["components"] if c["reference"] == reference), None)
+    if component is None:
+        raise ToolInputError(f"Component {reference!r} was not found in the schematic netlist.")
+    pins = []
+    for net in data["nets"]:
+        for node in net["nodes"]:
+            if node["reference"] == reference:
+                pins.append({"pin": node["pin"], "name": node["function"], "net": net["name"],
+                             "peers": [peer for peer in net["nodes"] if peer != node]})
+    pins.sort(key=lambda row: (0, int(row["pin"])) if row["pin"].isdigit() else (1, row["pin"]))
+    return {"reference": reference, "pins": pins}
 
 
 @mcp.tool(annotations=READ)
