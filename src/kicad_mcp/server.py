@@ -566,12 +566,14 @@ def _read_schematic_netlist(path: str, variant: str | None) -> dict:
 @mcp.tool(annotations=READ)
 @tool_result
 def schematic_pin_map(path: str, reference: str, variant: str | None = None,
-                      match: str | None = None) -> dict:
+                      match: str | None = None, max_peers: int = 10) -> dict:
     """Map a component's netlisted pins to nets and peer pins.
 
     Use a full reference such as U1. Pin names come from the schematic
     symbol. Use `match` to filter by pin number, pin name or net (case-insensitive
     glob, e.g. GPIO*). Only pins present in the KiCad netlist are shown.
+    Each pin lists at most `max_peers` peers, with `peer_count` the total:
+    ground and supply nets reach hundreds of pins.
     """
     from fnmatch import fnmatchcase
 
@@ -589,8 +591,12 @@ def schematic_pin_map(path: str, reference: str, variant: str | None = None,
                 continue
             candidates = (node["pin"], node["function"], net["name"], net["name"].rsplit("/", 1)[-1])
             if pattern is None or any(fnmatchcase(value.casefold(), pattern) for value in candidates):
-                pins.append({"pin": node["pin"], "name": node["function"], "net": net["name"],
-                             "peers": [peer for peer in net["nodes"] if peer != node]})
+                peers = [peer for peer in net["nodes"] if peer != node]
+                row = {"pin": node["pin"], "name": node["function"], "net": net["name"],
+                       "peers": peers[:max_peers], "peer_count": len(peers)}
+                if len(peers) > max_peers:
+                    row["peers_truncated"] = True  # a rail or ground: the rest is on the same net
+                pins.append(row)
     pins.sort(key=lambda row: (0, int(row["pin"])) if row["pin"].isdigit() else (1, row["pin"]))
     return {"reference": reference, "pins": pins}
 
@@ -781,28 +787,64 @@ def export_pcb(board: str, fmt: str, output: str | None = None, layers: list[str
     return fab.export_pcb(install(), board, fmt, output, layers=layers, variant=variant, options=options)
 
 
+UNREACHABLE_EDITOR = ("KiCad holds this board open (lock file present) but this server cannot reach "
+                      "that editor (IPC off, another KiCad, or a lock left by a crash), so unsaved "
+                      "changes there could not be checked. The package was made from the saved file.")
+
+
+def _live_snapshot(live, board: str) -> str:
+    """The open board in KiCad's file format, without touching the editor's own file."""
+    if hasattr(live, "get_as_string"):
+        return live.get_as_string()
+    with tempfile.TemporaryDirectory(prefix="kicad-mcp-export-") as tmp:
+        snapshot = Path(tmp) / Path(board).name
+        live.save_as(str(snapshot), include_project=False)  # a copy: the editor keeps its file
+        return snapshot.read_text(encoding="utf-8-sig")
+
+
+def _unsaved_by_footprints(live, board: str) -> list[str] | None:
+    """Coarser check when no snapshot can be taken: footprint placement and track count."""
+    diffs = []
+    try:
+        mine = {r["reference"]: r for r in pcb_live.footprints(live)}
+        saved = {r["reference"]: r for r in pcb_file.footprints(board)}
+    except Exception:  # noqa: BLE001 - cannot tell: say nothing rather than block
+        return None
+    for ref in sorted(set(mine) | set(saved)):
+        a, b = mine.get(ref), saved.get(ref)
+        if a is None or b is None:
+            diffs.append(f"{ref} only {'in the editor' if a else 'in the file'}")
+            continue
+        pa, pb = a["position"], b["position"]
+        if (abs(pa["x"] - pb["x"]) > 1e-3 or abs(pa["y"] - pb["y"]) > 1e-3
+                or abs((a["rotation"] - b["rotation"]) % 360) > 1e-3 or a["layer"] != b["layer"]):
+            diffs.append(f"{ref} moved")
+    try:
+        live_tracks = len(live.get_tracks()) + len(live.get_vias())
+        file_tracks = len(pcb_file.tracks_vias(board))
+        if live_tracks != file_tracks:
+            diffs.append(f"{live_tracks} tracks and vias in the editor, {file_tracks} in the file")
+    except Exception:  # noqa: BLE001
+        pass
+    return diffs
+
+
 def _unsaved_changes(board: str) -> list[str] | None:
-    """What the board open in KiCad has that its saved file has not; None when it is not open here."""
+    """What the board open in KiCad has that its saved file has not; None when it cannot be told.
+
+    The whole board is compared when KiCad can hand over a copy of it; with an
+    older kipy or a failing call the footprint and track check is used instead,
+    rather than refusing the export.
+    """
     live = _live_for(board)
     if live is None:
-        if _board_lock(board) is not None:
-            raise ToolInputError(
-                f"Could not verify the editor state for {Path(board).name}.",
-                remedy="Save and close the PCB editor, or enable its IPC connection, then retry.",
-            )
         return None
     try:
-        with tempfile.TemporaryDirectory(prefix="kicad-mcp-export-") as tmp:
-            snapshot = Path(tmp) / Path(board).name
-            live.save_as(str(snapshot), include_project=False)
-            live_board = sexpr.parse(snapshot.read_text(encoding="utf-8-sig"))
-            saved_board = sexpr.parse(Path(board).read_text(encoding="utf-8-sig"))
-    except Exception as exc:
-        raise ToolInputError(
-            f"Could not verify the editor state for {Path(board).name}.",
-            remedy="Save and close the PCB editor, then retry the production export.",
-        ) from exc
-    return [] if live_board == saved_board else ["the editor snapshot differs from the saved PCB"]
+        live_board = sexpr.parse(_live_snapshot(live, board))
+        saved_board = sexpr.parse(Path(board).read_text(encoding="utf-8-sig"))
+    except Exception:  # noqa: BLE001 - fall back to the coarser check
+        return _unsaved_by_footprints(live, board)
+    return [] if live_board == saved_board else ["the board in the editor differs from the saved file"]
 
 
 @mcp.tool(annotations=OUTPUT)
@@ -858,12 +900,16 @@ def export_manufacturing(board: str, output_dir: str | None = None, fab_house: s
             f"{Path(board).name} has unsaved changes in KiCad: " + "; ".join(unsaved[:8]),
             remedy="Save the board in KiCad (Ctrl+S), then run this again: "
                    "production files are made from the saved file.")
-    return fab.manufacturing_package(install(), board, output_dir, fab=fab_house, variant=variant,
+    unchecked = unsaved is None and _board_lock(board) is not None
+    result = fab.manufacturing_package(install(), board, output_dir, fab=fab_house, variant=variant,
                                      check_drc=check_drc, allow_drc_errors=allow_drc_errors,
                                      language=language, assembly=assembly, assembly_pdfs=assembly_pdfs,
                                      panel=panel, schematic_pdf=schematic_pdf, make_zip=make_zip,
                                      revision=revision, step=step, ipc2581=ipc2581, odb=odb,
                                      interactive_bom=interactive_bom, rotation_offsets=rotation_offsets)
+    if unchecked and isinstance(result, dict):
+        result["warning"] = UNREACHABLE_EDITOR
+    return result
 
 
 @mcp.tool(annotations=EDIT)

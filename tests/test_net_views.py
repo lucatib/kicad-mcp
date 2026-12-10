@@ -26,7 +26,7 @@ def test_schematic_pin_map_reports_exact_pin_and_peer(monkeypatch):
     })
     assert server.schematic_pin_map("board.kicad_sch", "U1") == {
         "reference": "U1",
-        "pins": [{"pin": "12", "name": "GPIO8", "net": "/CLK", "peers": [peer]}],
+        "pins": [{"pin": "12", "name": "GPIO8", "net": "/CLK", "peers": [peer], "peer_count": 1}],
     }
     assert server.schematic_pin_map("board.kicad_sch", "U3")["error"] == "ToolInputError"
 
@@ -42,3 +42,14 @@ def test_schematic_pin_map_filter_matches_pin_name_number_and_net(monkeypatch):
         result = server.schematic_pin_map("board.kicad_sch", "U1", match=pattern)
         assert [row["pin"] for row in result["pins"]] == ["12"]
     assert server.schematic_pin_map("board.kicad_sch", "U1", match="missing")["pins"] == []
+
+
+def test_schematic_pin_map_caps_peers_on_rails(monkeypatch):
+    gnd = [{"reference": "U1", "pin": "1", "function": "GND"}]
+    gnd += [{"reference": f"C{i}", "pin": "2", "function": ""} for i in range(300)]
+    monkeypatch.setattr(server, "_read_schematic_netlist", lambda *_: {
+        "components": [{"reference": "U1"}], "nets": [{"name": "GND", "nodes": gnd}]})
+    row = server.schematic_pin_map("board.kicad_sch", "U1")["pins"][0]
+    assert len(row["peers"]) == 10 and row["peer_count"] == 300 and row["peers_truncated"]
+    row = server.schematic_pin_map("board.kicad_sch", "U1", max_peers=500)["pins"][0]
+    assert len(row["peers"]) == 300 and "peers_truncated" not in row

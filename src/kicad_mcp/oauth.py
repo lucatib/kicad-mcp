@@ -135,12 +135,18 @@ class OAuthVerifier:
         max_age = JWKS_MIN_REFRESH if refresh else JWKS_TTL
         if self._jwks is not None and time.time() - self._jwks_at < max_age:
             return self._jwks
-        uri = self.cfg.jwks_uri or (await self.metadata()).get("jwks_uri")
-        if not uri:
-            raise RuntimeError("the authorization server publishes no jwks_uri")
-        r = await self._client().get(uri, headers={"Accept": "application/json"})
-        r.raise_for_status()
-        self._jwks, self._jwks_at = jwt.PyJWKSet.from_dict(r.json()), time.time()
+        try:
+            uri = self.cfg.jwks_uri or (await self.metadata()).get("jwks_uri")
+            if not uri:
+                raise RuntimeError("the authorization server publishes no jwks_uri")
+            r = await self._client().get(uri, headers={"Accept": "application/json"})
+            r.raise_for_status()
+            self._jwks, self._jwks_at = jwt.PyJWKSet.from_dict(r.json()), time.time()
+        except Exception as exc:
+            if self._jwks is None:
+                raise
+            # the issuer is unreachable for a moment: the keys it last published still sign valid tokens
+            log.warning("could not refresh the issuer's keys, keeping the last ones: %s", exc)
         return self._jwks
 
     # -- verification ---------------------------------------------------

@@ -126,7 +126,9 @@ def run_script(code: str, timeout: int = 30) -> dict:
     def target() -> None:
         if not _SCRIPT_CAPTURE_LOCK.acquire(blocking=False):
             outcome.update(ok=False, error="ScriptBusy",
-                           message="Another script is still running. Retry when it finishes.")
+                           message="Another script is still running. Retry when it finishes.",
+                           remedy="If an earlier script timed out, it may never finish: restart the "
+                                  "MCP server (reconnect it in the client) to run scripts again.")
             return
         try:
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stdout):
@@ -152,7 +154,8 @@ def run_script(code: str, timeout: int = 30) -> dict:
                 f"Script exceeded {timeout}s and is still running in the background; "
                 "Python cannot forcibly terminate it."
             ),
-            "remedy": "Raise the timeout, or make the script incremental.",
+            "remedy": ("Raise the timeout, or make the script incremental. Until this script "
+                       "ends, other scripts are refused; if it never ends, restart the MCP server."),
         }
 
     if "error" in outcome:
