@@ -5,9 +5,14 @@ the sheet is finished and correct. Everything here is arranged so that it can
 only leave the sheet as good as it was:
 
 - Which pins form a net comes from kicad-cli's netlist, not our geometry.
-- Only nets connected purely by local labels are touched -- each label either
-  on a pin or at the end of one stub wire from a pin. Power, global and
-  hierarchical nets, and anything with hand-drawn wiring, are left alone.
+- Only nets with local labels are touched; power, global and hierarchical
+  nets are left alone.
+- A net connected purely by labels -- each on a pin or at the end of one stub
+  wire from a pin -- is wired pin to pin and keeps one new label.
+- A net that is partly drawn already keeps its drawing and one of its labels
+  that sits on a wire. The other labels go, with any wire left dangling
+  without them, and the groups of wiring and loose pins that are left are
+  joined by new wires, with junctions where they meet the old ones.
 - A net is rewired all or nothing, and keeps one label so its name (and
   every netlist reference to it) survives.
 
@@ -23,10 +28,10 @@ from pathlib import Path
 
 from . import cli as kcli
 from . import sexpr
-from .editor import SchematicEditor, _bounds, _local_points, _text_box, _wire_ends
+from .editor import SchematicEditor, _bounds, _local_points, _on_segment, _text_box, _wire_ends
 from .errors import ToolInputError
 from .generator import GRID, PlacedSymbol
-from .router import Cell, Dir, Grid, route_tree, segments
+from .router import Cell, Dir, Grid, route_islands, route_tree, segments
 from .symbols import SymbolIndex
 
 Point = tuple[float, float]
@@ -36,8 +41,12 @@ Point = tuple[float, float]
 class _Net:
     name: str
     pins: dict[tuple[float, float], tuple[Point, Dir]] = field(default_factory=dict)
-    labels: list = field(default_factory=list)
-    stubs: list = field(default_factory=list)
+    labels: list = field(default_factory=list)  # labels to remove
+    stubs: list = field(default_factory=list)   # wires to remove
+    # Partly drawn nets only:
+    wires: list = field(default_factory=list)   # drawn wires that stay
+    keep: list | None = None                    # the label that stays
+    islands: list = field(default_factory=list)  # groups of `wires`
 
 
 def route_nets(
@@ -75,6 +84,8 @@ def route_nets(
             })
             continue
         net, reason = _collect(editor, text, by_text[text], nodes, pins)
+        if reason == _HAND:
+            net, reason = _collect_drawn(editor, text, by_text[text], _pins_of(nodes, pins))
         if reason:
             result["skipped"].append({"net": text, "reason": reason})
             continue
@@ -83,6 +94,9 @@ def route_nets(
     # Fewest pins first: short, simple nets claim the direct paths, and the
     # big ones -- which can detour -- route around them.
     for net in sorted(candidates, key=lambda n: (len(n.pins), n.name)):
+        if net.wires:
+            _route_drawn(editor, index, net, max_length, bend_cost, result)
+            continue
         grid = _grid(editor, index, net)
         cells = {_cell(p): d for p, d in net.pins.values()}
         edges = route_tree(grid, list(cells), cells, bend_cost)
@@ -111,6 +125,45 @@ def route_nets(
             "junctions": len(junctions), "length_mm": round(length, 2),
         })
     return result
+
+
+def _route_drawn(editor, index, net: _Net, max_length, bend_cost, result) -> None:
+    """Join a partly drawn net's wiring and loose pins; its drawing stays."""
+    grid = _grid(editor, index, net)
+    goals, avoid, arms = _island_cells(editor, net, grid)
+    loose = {_cell(p): d for key, (p, d) in net.pins.items() if not any(key in i["pins"] for i in net.islands)}
+    if any(not g for g in goals):
+        result["unrouted"].append({
+            "net": net.name, "reason": "part of its drawn wiring has no free point to join; labels kept",
+        })
+        return
+    edges = route_islands(grid, goals, list(loose), loose, avoid, bend_cost)
+    if edges is None:
+        result["unrouted"].append({
+            "net": net.name, "reason": "no clear path between its wiring and pins; labels kept",
+        })
+        return
+    runs, _ = segments(edges) if edges else ([], [])
+    length = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in runs) * GRID
+    if max_length is not None and length > max_length:
+        result["unrouted"].append({
+            "net": net.name,
+            "reason": f"route would be {length:.1f} mm, over max_length {max_length:g}; labels kept",
+        })
+        return
+    degree: dict[Cell, int] = dict(arms)
+    for e in edges:
+        for c in e:
+            degree[c] = degree.get(c, 0) + 1
+    existing = {_cell(_at(j)) for j in sexpr.children(editor.tree, "junction")}
+    touched = {c for e in edges for c in e}
+    junctions = sorted(c for c in touched if degree[c] >= 3 and c not in existing)
+    _apply(editor, net, runs, junctions, None)
+    result["routed"].append({
+        "net": net.name, "pins": len(net.pins), "wires": len(runs),
+        "junctions": len(junctions), "length_mm": round(length, 2),
+        "kept_wiring": len(net.wires), "removed_labels": len(net.labels),
+    })
 
 
 def route_and_verify(
@@ -191,6 +244,17 @@ def _pin_table(editor: SchematicEditor, index: SymbolIndex) -> dict[str, dict[st
     return table
 
 
+_HAND = "connected by hand-drawn wiring as well as labels; left as drawn"
+
+
+def _pins_of(nodes, pins) -> dict:
+    found = {}
+    for node in nodes:
+        info = pins[node["reference"]][node["pin"]]
+        found.setdefault(_key(info[0]), info)
+    return found
+
+
 def _collect(editor, text, labels, nodes, pins) -> tuple[_Net | None, str | None]:
     net = _Net(text, labels=list(labels))
     for node in nodes:
@@ -207,7 +271,7 @@ def _collect(editor, text, labels, nodes, pins) -> tuple[_Net | None, str | None
     for wire in sexpr.children(editor.tree, "wire"):
         for end in _wire_ends(wire):
             ends.setdefault(_key(end), []).append(wire)
-    hand = "connected by hand-drawn wiring as well as labels; left as drawn"
+    hand = _HAND
 
     reached: set[tuple[float, float]] = set()
     for label in labels:
@@ -234,6 +298,154 @@ def _collect(editor, text, labels, nodes, pins) -> tuple[_Net | None, str | None
     return net, None
 
 
+def _collect_drawn(editor, text, labels, pins_of_net) -> tuple[_Net | None, str | None]:
+    """A net that is partly drawn: its wires, the label kept, what goes.
+
+    Connectivity follows KiCad: a wire joins another where an end of one
+    lies on the other, and a pin, label or junction joins every wire under
+    it. Plain crossings do not join.
+    """
+    hand = "connected by hand-drawn wiring KiCad joins in a way this tool does not follow; left as drawn"
+    net = _Net(text, pins=dict(pins_of_net))
+    junctions = {_key(_at(j)) for j in sexpr.children(editor.tree, "junction")}
+    ends_of: dict[int, tuple] = {}
+    wires = []
+    for w in sexpr.children(editor.tree, "wire"):
+        pts = [_key(e) for e in _wire_ends(w)]
+        if len(pts) == 2 and pts[0] != pts[1]:
+            ends_of[id(w)] = (pts[0], pts[1])
+            wires.append(w)
+
+    def touches(p, w) -> bool:
+        a, b = ends_of[id(w)]
+        return p in (a, b) or _on_segment(p, a, b)
+
+    label_at = {id(lab): _key(_at(lab)) for lab in labels}
+    points = set(net.pins) | set(label_at.values())
+    mine: list = []
+    grew = True
+    while grew:
+        grew = False
+        for w in wires:
+            if any(w is m for m in mine):
+                continue
+            if any(touches(p, w) for p in points):
+                mine.append(w)
+                a, b = ends_of[id(w)]
+                points |= {a, b} | {j for j in junctions if touches(j, w)}
+                grew = True
+    if not mine:
+        return None, hand
+
+    def on_mine(p, wires_) -> bool:
+        return any(touches(p, w) for w in wires_)
+
+    # Keep one label that sits on the wiring, preferring one that is not
+    # the only thing at a loose wire end (that end would then dangle).
+    def loose_end(p, wires_) -> bool:
+        ends = [w for w in wires_ if p in ends_of[id(w)]]
+        mids = [w for w in wires_ if _on_segment(p, *ends_of[id(w)])]
+        return len(ends) == 1 and not mids and p not in net.pins and p not in junctions
+
+    on_wire = [lab for lab in labels if on_mine(label_at[id(lab)], mine)]
+    if not on_wire:
+        return None, hand
+    on_wire.sort(key=lambda lab: loose_end(label_at[id(lab)], mine))
+    net.keep = on_wire[0]
+    net.labels = [lab for lab in labels if lab is not net.keep]
+    keep_at = label_at[id(net.keep)]
+
+    # Wires that only led to a removed label dangle: take them away, then
+    # whatever dangles after that, down to a pin, a junction or a branch.
+    kept = list(mine)
+    pruned = True
+    while pruned:
+        pruned = False
+        for w in list(kept):
+            others = [o for o in kept if o is not w]
+            for p in ends_of[id(w)]:
+                attached = (
+                    p in net.pins or p in junctions or p == keep_at
+                    or any(touches(p, o) for o in others)
+                )
+                if not attached:
+                    kept.remove(w)
+                    net.stubs.append(w)
+                    pruned = True
+                    break
+    if not kept:  # nothing drawn was left: a plain labelled net after all
+        net.labels = list(labels)
+        net.keep = None
+        return net, None
+    net.wires = kept
+
+    # Group the kept wires, and the pins on them.
+    groups: list[list] = []
+    for w in kept:
+        a, b = ends_of[id(w)]
+        joined = [
+            g for g in groups
+            if any(touches(a, o) or touches(b, o) or any(touches(p, w) for p in ends_of[id(o)])
+                   or any(touches(j, w) and touches(j, o) for j in junctions) for o in g)
+        ]
+        merged = [w]
+        for g in joined:
+            merged += g
+            groups.remove(g)
+        groups.append(merged)
+    for g in groups:
+        net.islands.append({
+            "wires": g,
+            "pins": {k for k in net.pins if any(touches(k, w) for w in g)},
+        })
+    if not any(on_mine(keep_at, i["wires"]) for i in net.islands):
+        return None, hand
+    for i in net.islands:
+        for w in i["wires"]:
+            if any(_cell(e) is None for e in ends_of[id(w)]):
+                return None, "part of its drawn wiring is off the 1.27 mm grid; left as drawn"
+    return net, None
+
+
+def _island_cells(editor, net: _Net, grid: Grid):
+    """Where new wires may meet each island, what they must not touch, and
+    how many wire arms and pins already meet at each cell of the drawing."""
+    junctions = {_cell(_at(j)) for j in sexpr.children(editor.tree, "junction")}
+    pin_cells = {_cell(p) for p, _ in net.pins.values()}
+    keep_cell = _cell(_at(net.keep)) if net.keep is not None else None
+    arms: dict[Cell, int] = {}
+    goals: list[set[Cell]] = []
+    drawn: set[Cell] = set()
+    for island in net.islands:
+        cells: set[Cell] = set()
+        for w in island["wires"]:
+            a, b = (_cell(e) for e in _wire_ends(w)[:2])
+            arms[a] = arms.get(a, 0) + 1
+            arms[b] = arms.get(b, 0) + 1
+            if a[0] != b[0] and a[1] != b[1]:
+                continue  # a diagonal wire: nothing is joined to its middle
+            step = ((b[0] > a[0]) - (b[0] < a[0]), (b[1] > a[1]) - (b[1] < a[1]))
+            span = abs(a[0] - b[0]) + abs(a[1] - b[1])
+            run = [(a[0] + step[0] * k, a[1] + step[1] * k) for k in range(span + 1)]
+            for c in run[1:-1]:
+                arms[c] = arms.get(c, 0) + 2
+            cells.update(run)
+        drawn |= cells
+        goals.append({
+            c for c in cells
+            if c not in pin_cells and c not in junctions and c != keep_cell
+            and c not in grid.horizontal and c not in grid.vertical and c not in grid.forbidden
+            and c not in grid.blocked
+        })
+    for c in pin_cells:
+        arms[c] = arms.get(c, 0) + 1
+    island_pins = {_cell(k) for i in net.islands for k in i["pins"]}
+    avoid = (drawn - set().union(*goals)) | island_pins
+    if keep_cell is not None:
+        avoid.add(keep_cell)
+    return goals, avoid, arms
+
+
 # --- the obstacle map ----------------------------------------------------
 
 
@@ -242,7 +454,7 @@ def _grid(editor: SchematicEditor, index: SymbolIndex, net: _Net) -> Grid:
     w, h = editor.page_size()
     grid = Grid(int(w / GRID) + 1, int(h / GRID) + 1)
     own = {_cell(p) for p, _ in net.pins.values()}
-    removed = {id(n) for n in net.labels + net.stubs}
+    removed = {id(n) for n in net.labels + net.stubs + net.wires}
 
     area = editor.drawing_area()
     title = editor.title_block()
@@ -367,8 +579,9 @@ def _apply(editor: SchematicEditor, net: _Net, runs, junctions, spot: tuple[Cell
         builder.add_wire(_mm(a), _mm(b))
     for j in junctions:
         builder.add_junction(_mm(j))
-    anchor, angle = spot
-    builder.add_label(net.name, _mm(anchor), angle, ["left", "bottom"])
+    if spot is not None:
+        anchor, angle = spot
+        builder.add_label(net.name, _mm(anchor), angle, ["left", "bottom"])
     editor._merge(builder)
 
 

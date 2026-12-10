@@ -149,6 +149,73 @@ class TestRouting:
         assert _connectivity(install, sch) == before
 
 
+def _wires(path):
+    tree = sexpr.parse(path.read_text(encoding="utf-8"))
+    return {
+        tuple(tuple(float(v) for v in xy[1:3]) for xy in sexpr.children(sexpr.child(w, "pts"), "xy"))
+        for w in sexpr.children(tree, "wire")
+    }
+
+
+class TestPartlyDrawn:
+    """Nets already wired in part by hand: the drawing stays, labels go."""
+
+    def _hand_wire_pins(self, index, sch, ref, a, b):
+        editor = SchematicEditor.load(sch)
+        part, = editor.placements(index, ref)
+        pa = part.pin_point(next(p for p in part.pins if p.number == a))
+        pb = part.pin_point(next(p for p in part.pins if p.number == b))
+        builder = editor._builder()
+        builder.add_wire(pa, pb)
+        editor._merge(builder)
+        editor.save()
+        return (pa, pb)
+
+    def test_loose_pin_is_wired_to_the_drawing(self, install, index, sch):
+        # J1 pins 1 and 2 drawn together by hand, labelled LED on pin 1's
+        # stub; U1 IO4 joins only by its LED label.
+        _place(index, sch, CONN, {"1": "LED"}, "J1")
+        drawn = self._hand_wire_pins(index, sch, "J1", "1", "2")
+        before = _connectivity(install, sch)
+        assert ("J1", "2") in before["/LED"]
+
+        res = _route(install, index, sch, nets=["LED"])
+
+        led = next(r for r in res["routed"] if r["net"] == "LED")
+        assert led["kept_wiring"] >= 1
+        assert _connectivity(install, sch) == before
+        assert len(_labels(sch, "LED")) == 1
+        assert drawn in _wires(sch) or drawn[::-1] in _wires(sch), "the hand-drawn wire stays"
+
+    def test_label_beside_a_drawn_bus_becomes_a_wire_and_junction(self, install, index, sch):
+        # The amplikt88 case: a part labelled onto a net whose other pins
+        # are already joined by a drawn bus that carries the net's label.
+        _place(index, sch, CONN, {}, "J1")
+        editor = SchematicEditor.load(sch)
+        part, = editor.placements(index, "J1")
+        p1, p2 = (part.pin_point(next(p for p in part.pins if p.number == n)) for n in ("1", "2"))
+        dx = -5.08 if part.pin_outward(part.pins[0])[0] < 0 else 5.08
+        c1, c2 = (p1[0] + dx, p1[1]), (p2[0] + dx, p2[1])
+        mid = (c1[0], (c1[1] + c2[1]) / 2)
+        builder = editor._builder()
+        builder.add_wire(p1, c1)
+        builder.add_wire(c1, c2)
+        builder.add_wire(c2, p2)
+        builder.add_label("BUS", mid)
+        editor._merge(builder)
+        editor.save()
+        _label(index, sch, "U1", {"IO5": "BUS"})
+        before = _connectivity(install, sch)
+
+        res = _route(install, index, sch, nets=["BUS"])
+
+        bus_net = next(r for r in res["routed"] if r["net"] == "BUS")
+        assert bus_net["removed_labels"] == 1
+        assert _connectivity(install, sch) == before
+        labels = _labels(sch, "BUS")
+        assert len(labels) == 1 and (float(labels[0][2][1]), float(labels[0][2][2])) == mid
+
+
 class TestLeftAlone:
     def test_power_nets_are_skipped(self, install, index, sch):
         # A local GND label merges into the power net: KiCad names it GND.
@@ -161,7 +228,7 @@ class TestLeftAlone:
         assert any(s["net"] == "GND" for s in res["skipped"])
         assert sch.read_text(encoding="utf-8") == before
 
-    def test_net_with_hand_drawn_wiring_is_skipped(self, install, index, sch):
+    def test_wire_that_only_led_to_a_label_is_replaced(self, install, index, sch):
         _place(index, sch, CONN, {"1": "LED"}, "J1")
         editor = SchematicEditor.load(sch)
         label = next(n for n in sexpr.children(editor.tree, "label") if n[1] == "LED")
@@ -170,11 +237,13 @@ class TestLeftAlone:
         builder.add_wire((x, y), (x, y + 5.08))  # the user extended it by hand
         editor._merge(builder)
         editor.save()
+        before = _connectivity(install, sch)
 
         res = _route(install, index, sch)
 
-        assert all(r["net"] != "LED" for r in res["routed"])
-        assert any(s["net"] == "LED" and "wiring" in s["reason"] for s in res["skipped"])
+        assert "LED" in {r["net"] for r in res["routed"]}
+        assert _connectivity(install, sch) == before
+        assert len(_labels(sch, "LED")) == 1
 
     def test_unreachable_net_is_left_exactly_as_it_was(self, install, index, sch, monkeypatch):
         _place(index, sch, CONN, {"1": "LED"}, "J1")

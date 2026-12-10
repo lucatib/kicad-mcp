@@ -1863,8 +1863,10 @@ def route_nets(
 
     Routing runs locally in this server; pass only the file. Every signal net
     connected purely by local labels is wired pin to pin around the parts
-    and keeps one label with its name. Power nets, global/hierarchical labels
-    and hand-drawn wiring are left alone. `nets` limits it to named nets;
+    and keeps one label with its name. A net already drawn in part keeps its
+    wires and one label on them; its other labels (and wire left dangling
+    without them) go, and new wires join the rest to the drawing, with
+    junctions. Power nets and global/hierarchical labels are left alone. `nets` limits it to named nets;
     `max_length` (mm) keeps longer routes as labels. The result is checked
     with kicad-cli before writing -- identical netlist, no new ERC
     violations -- and discarded otherwise, leaving the file untouched.

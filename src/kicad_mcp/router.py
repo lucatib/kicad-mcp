@@ -92,6 +92,18 @@ def _route(
     `arrive[g]`, when present, is the heading the path must have on entering
     goal g -- a pin must be entered from outside, moving toward its body.
     """
+    return _search(grid, [(start, exit_dir)], goals, arrive, avoid, bend_cost)
+
+
+def _search(
+    grid: Grid,
+    starts: list[tuple[Cell, Dir]],
+    goals: set[Cell],
+    arrive: dict[Cell, Dir],
+    avoid: set[Cell],
+    bend_cost: int,
+) -> list[Cell] | None:
+    """Cheapest path from any (start, first heading) pair to any goal."""
     if not goals:
         return None
     gx0 = min(g[0] for g in goals)
@@ -105,19 +117,23 @@ def _route(
         return dx + dy
 
     tie = count()
-    first = (start[0] + exit_dir[0], start[1] + exit_dir[1])
     best: dict[tuple[Cell, Dir], int] = {}
     parent: dict[tuple[Cell, Dir], tuple[Cell, Dir] | None] = {}
+    origin: dict[tuple[Cell, Dir], Cell] = {}
     heap: list = []
 
-    def push(state, g, prev):
+    def push(state, g, prev, source=None):
         if g < best.get(state, 1 << 30):
             best[state] = g
             parent[state] = prev
+            if source is not None:
+                origin[state] = source
             heapq.heappush(heap, (g + h(state[0]), next(tie), g, state))
 
-    if _enterable(grid, first, exit_dir, goals, arrive, avoid):
-        push((first, exit_dir), 1 + _extra(grid, first), None)
+    for start, exit_dir in starts:
+        first = (start[0] + exit_dir[0], start[1] + exit_dir[1])
+        if _enterable(grid, first, exit_dir, goals, arrive, avoid):
+            push((first, exit_dir), 1 + _extra(grid, first), None, start)
 
     while heap:
         _, _, g, state = heapq.heappop(heap)
@@ -130,7 +146,7 @@ def _route(
             while parent[s] is not None:
                 s = parent[s]
                 path.append(s[0])
-            path.append(start)
+            path.append(origin[s])
             return path[::-1]
         # On another net's wire: straight through only, no turning, no stopping.
         turns = (heading,) if _on_wire(grid, cell) else DIRS
@@ -208,6 +224,63 @@ def route_tree(grid: Grid, pins: list[Cell], exits: dict[Cell, Dir], bend_cost: 
         tree_cells.update(path)
         waiting.remove(pin)
     return tree
+
+
+def route_islands(
+    grid: Grid,
+    islands: list[set[Cell]],
+    pins: list[Cell],
+    exits: dict[Cell, Dir],
+    avoid: set[Cell] = frozenset(),
+    bend_cost: int = 5,
+) -> set[Edge] | None:
+    """Join wiring already drawn and loose pins into one tree, or None.
+
+    Each island is the set of cells where a new wire may meet an existing
+    group of wires. Islands are never crossed: a route that reaches one
+    stops there. Loose pins are leaves, left along `exits[pin]`, as in
+    `route_tree`. `avoid` holds cells no route may touch (pins and labels
+    already on the islands, cells of their wires that are not islands).
+    """
+    pins = list(dict.fromkeys(pins))
+    pin_set = set(pins)
+    islands = [set(i) for i in islands]
+    if not islands or not islands[0]:
+        return None
+    joined = set(islands[0])
+    waiting = islands[1:]
+    edges: set[Edge] = set()
+    new_cells: set[Cell] = set()
+
+    def dist(cells: set[Cell], targets: set[Cell]) -> int:
+        return min(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a in cells for b in targets)
+
+    while waiting or pins:
+        goals = joined | (new_cells - pin_set)
+        pending = set().union(*waiting) if waiting else set()
+        options = [(dist({p}, goals), 0, k) for k, p in enumerate(pins)]
+        options += [(dist(isl, goals), 1, k) for k, isl in enumerate(waiting) if isl]
+        if len(options) < len(pins) + len(waiting):
+            return None  # an island with nowhere to meet it
+        _, kind, k = min(options)
+        if kind == 0:
+            pin = pins[k]
+            block = set(avoid) | (pin_set - {pin}) | pending
+            path = _search(grid, [(pin, exits[pin])], goals, {}, block, bend_cost)
+        else:
+            island = waiting[k]
+            block = set(avoid) | pin_set | pending
+            starts = [(c, d) for c in sorted(island) for d in DIRS]
+            path = _search(grid, starts, goals, {}, block, bend_cost)
+        if path is None:
+            return None
+        edges |= _edges(path)
+        new_cells.update(path)
+        if kind == 0:
+            pins.pop(k)
+        else:
+            joined |= waiting.pop(k)
+    return edges
 
 
 def segments(edges: set[Edge]) -> tuple[list[tuple[Cell, Cell]], list[Cell]]:
