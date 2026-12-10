@@ -23,6 +23,12 @@ or KICAD_MCP_OAUTH_ISSUER, KICAD_MCP_OAUTH_RESOURCE, KICAD_MCP_OAUTH_SCOPES,
 KICAD_MCP_OAUTH_AUDIENCE, KICAD_MCP_OAUTH_JWKS_URI, and for opaque tokens
 (introspection) KICAD_MCP_OAUTH_CLIENT_ID and KICAD_MCP_OAUTH_CLIENT_SECRET.
 The resource URL must be https unless it is on loopback.
+
+What clients may reach (see access.py):
+  --root DIR          limit every path a tool takes to DIR (repeatable;
+                      KICAD_MCP_ROOTS, separated by os.pathsep)
+  --allow-script      offer run_kicad_script over HTTP/SSE or with --root
+  --no-script         withdraw it over stdio too (KICAD_MCP_ENABLE_SCRIPT=0/1)
 """
 
 from __future__ import annotations
@@ -32,7 +38,7 @@ import hmac
 import ipaddress
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlparse
 
 from .oauth import OAuthConfig, OAuthVerifier, ScopeChallenge
@@ -48,6 +54,8 @@ class Options:
     path: str = "/mcp"
     token: str | None = None
     oauth: OAuthConfig | None = None
+    roots: list[str] = field(default_factory=list)
+    allow_script: bool | None = None  # None: on for stdio without roots, else off
 
 
 def is_loopback(host: str) -> bool:
@@ -84,6 +92,14 @@ def parse(argv: list[str], env: dict[str, str] | None = None) -> Options:
     o.add_argument("--oauth-jwks-uri", default=env.get("KICAD_MCP_OAUTH_JWKS_URI") or None)
     o.add_argument("--oauth-client-id", default=env.get("KICAD_MCP_OAUTH_CLIENT_ID") or None,
                    help="client for token introspection of opaque tokens")
+    g = p.add_argument_group("What clients may reach")
+    g.add_argument("--root", action="append", default=None, metavar="DIR",
+                   help="only files and folders under DIR (repeatable)")
+    s = g.add_mutually_exclusive_group()
+    s.add_argument("--allow-script", dest="allow_script", action="store_const", const=True, default=None,
+                   help="offer run_kicad_script (arbitrary Python) even over HTTP/SSE or with --root")
+    s.add_argument("--no-script", dest="allow_script", action="store_const", const=False,
+                   help="never offer run_kicad_script")
     a = p.parse_args(argv)
     transport = a.transport or env.get("KICAD_MCP_TRANSPORT", "stdio").lower()
     if transport in ("streamable-http", "streamable_http"):
@@ -91,6 +107,11 @@ def parse(argv: list[str], env: dict[str, str] | None = None) -> Options:
     if transport not in ("stdio", "http", "sse"):
         p.error(f"unknown transport {transport!r}: use stdio, http or sse")
     opts = Options(transport, a.host, a.port, "/" + a.path.strip("/"), a.token)
+    roots = a.root if a.root is not None else [r for r in env.get("KICAD_MCP_ROOTS", "").split(os.pathsep) if r]
+    opts.roots = roots
+    opts.allow_script = a.allow_script
+    if opts.allow_script is None and env.get("KICAD_MCP_ENABLE_SCRIPT") in ("0", "1"):
+        opts.allow_script = env["KICAD_MCP_ENABLE_SCRIPT"] == "1"
     if a.oauth_issuer or a.oauth_resource:
         if not (a.oauth_issuer and a.oauth_resource):
             p.error("OAuth needs both --oauth-issuer and --oauth-resource")
@@ -174,4 +195,10 @@ def serve(server, opts: Options) -> None:
     guard = (f" (OAuth 2.1, tokens from {opts.oauth.issuer} for {opts.oauth.resource})" if opts.oauth
              else " (bearer token required)" if opts.token else "")
     print(f"kicad-mcp: {opts.transport} on {where}{guard}", file=sys.stderr, flush=True)
+    from . import access  # noqa: PLC0415
+    reach = access.describe()
+    print(f"kicad-mcp: run_kicad_script {reach['run_kicad_script']}; "
+          + (f"paths limited to {', '.join(reach['roots'])}" if reach["roots"]
+             else "any path the server account can reach (use --root to limit)"),
+          file=sys.stderr, flush=True)
     uvicorn.run(app, host=opts.host, port=opts.port, log_level="warning")
