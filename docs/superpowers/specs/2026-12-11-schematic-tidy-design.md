@@ -1,7 +1,7 @@
 # schematic_audit and move_symbols — tidy a drawn schematic
 
 **Date:** 2026-12-11
-**Status:** Draft, awaiting approval
+**Status:** Approved 2026-12-11
 
 ## 1. Purpose
 
