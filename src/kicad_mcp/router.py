@@ -26,6 +26,7 @@ Edge = frozenset  # of two orthogonally adjacent cells
 DIRS: tuple[Dir, ...] = ((1, 0), (-1, 0), (0, 1), (0, -1))
 SOFT_COST = 8  # stepping onto a soft cell (field text): allowed, discouraged
 NEAR_COST = 2  # a cell touching someone else's pin or wire: wires 1.27 mm apart read as one
+CROSS_COST = 25  # crossing another net's wire: worth a few bends or ~30 mm of detour to avoid
 
 
 class Grid:
@@ -162,7 +163,8 @@ def _search(
 
 
 def _extra(grid: Grid, c: Cell) -> int:
-    return (SOFT_COST if c in grid.soft else 0) + (NEAR_COST if c in grid.near else 0)
+    return ((SOFT_COST if c in grid.soft else 0) + (NEAR_COST if c in grid.near else 0)
+            + (CROSS_COST if _on_wire(grid, c) else 0))
 
 
 def _enterable(grid: Grid, c: Cell, d: Dir, goals: set[Cell], arrive: dict[Cell, Dir],

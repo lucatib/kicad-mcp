@@ -135,3 +135,20 @@ class TestClearance:
             grid.block((x, 0))
             grid.block((x, 2))
         assert route_tree(grid, [(1, 1), (19, 1)], {(1, 1): RIGHT, (19, 1): LEFT}) is not None
+
+
+class TestCrossings:
+    def test_a_short_detour_beats_crossing_another_net(self):
+        # A foreign wire down column 10, rows 6..14: going round below it
+        # costs a few bends, crossing it costs CROSS_COST.
+        grid = Grid(30, 24)
+        grid.add_wire((10, 6), (10, 14))
+        edges = route_tree(grid, [(2, 8), (20, 12)], {(2, 8): RIGHT, (20, 12): LEFT})
+        assert edges is not None
+        assert not any(c[0] == 10 and 6 < c[1] < 14 for c in _cells(edges))
+
+    def test_crossing_is_still_allowed_when_there_is_no_way_round(self):
+        grid = Grid(30, 24)
+        grid.add_wire((10, 0), (10, 23))  # from edge to edge
+        edges = route_tree(grid, [(2, 8), (20, 8)], {(2, 8): RIGHT, (20, 8): LEFT})
+        assert (10, 8) in _cells(edges)

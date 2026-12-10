@@ -1887,6 +1887,36 @@ def schematic_audit(
 
 
 @mcp.tool(annotations=EDIT)
+@schematic_edit
+@tool_result
+def redraw_nets(
+    path: str,
+    nets: list[str],
+    dry_run: bool = False,
+    picture: bool = True,
+    project_dir: str | None = None,
+):
+    """Draw named nets again, shorter: for a wire that detours or crosses others.
+
+    Each net's drawn wires, junctions and local labels are taken away and the
+    net is routed afresh pin to pin as one tree, keeping one label with its
+    name; pins, power symbols and global/hierarchical labels stay. Power nets
+    and nets not wholly on this sheet are skipped. Checked with kicad-cli
+    before writing (identical netlist, no new ERC violations), else nothing
+    is written. Returns the audit totals before and after and, with
+    `picture`, PNGs of the area before and after. Find candidates with
+    schematic_audit's long_wires and crossings.
+    """
+    result = wiring.redraw_and_verify(
+        install(), symbol_index(_project_dir_of(path, project_dir)), path, nets,
+        dry_run=dry_run, pictures=picture)
+    shots = result.pop("pictures", None)
+    if not shots:
+        return result
+    return [result, *(Image(data=png, format="png") for png in shots)]
+
+
+@mcp.tool(annotations=EDIT)
 @tool_result
 def route_nets(
     path: str,

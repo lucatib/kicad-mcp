@@ -86,3 +86,24 @@ def sheet_image(geom: SheetGeometry, editor, index, box: Box | None, marks: list
     data = BytesIO()
     image.save(data, format="PNG")
     return data.getvalue()
+
+
+def area_of(geoms: list[SheetGeometry], nets: set[str], pad: float = 10.0) -> Box | None:
+    """The box around the named nets' wires and pins, in every given geometry."""
+    pts = []
+    for geom in geoms:
+        pts += [p for w in geom.wires if w.net in nets for p in (w.a, w.b)]
+        pts += [p for key, (p, _) in geom.pins.items() if geom.pin_nets.get(key) in nets]
+    if not pts:
+        return None
+    x0, y0, x1, y1 = _bounds(pts)
+    return (x0 - pad, y0 - pad, x1 + pad, y1 + pad)
+
+
+def before_after(before, after, index, nets: set[str]) -> tuple[bytes, bytes]:
+    """PNGs of the same area before and after an edit; `before`/`after` are (editor, geometry)."""
+    from .tidy import audit  # noqa: PLC0415
+
+    box = area_of([before[1], after[1]], nets)
+    return tuple(sheet_image(geom, editor, index, box, marks(audit(geom, region=box)))
+                 for editor, geom in (before, after))

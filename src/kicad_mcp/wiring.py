@@ -21,13 +21,12 @@ only leave the sheet as good as it was:
 
 from __future__ import annotations
 
-import shutil
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import cli as kcli
-from . import sexpr
+from . import sexpr, tidy, tidy_view
 from .editor import SchematicEditor, _bounds, _local_points, _on_segment, _text_box, _wire_ends
 from .errors import ToolInputError
 from .generator import GRID, PlacedSymbol
@@ -174,28 +173,36 @@ def route_and_verify(
     max_length: float | None = None,
     dry_run: bool = False,
 ) -> dict:
-    """Route, then prove the result with kicad-cli before touching the file.
-
-    Both versions are checked the same way, from copies in one scratch folder:
-    the netlist must be identical and ERC must report no more violations.
-    Only then -- and never with `dry_run` -- is the original replaced.
-    """
+    """Route, then prove the result with kicad-cli before touching the file."""
     path = Path(path)
     editor = SchematicEditor.load(path)
     original = path.read_text(encoding="utf-8")
+    net_before = _netlist_of_text(install, original)
+    result = route_nets(editor, index, net_before, nets=nets, max_length=max_length)
+    result["schematic"] = str(path)
+    result["written"] = False
+    if not result["routed"]:
+        result["message"] = "Nothing was routed; the file is unchanged."
+        return result
+    return verify_and_write(install, path, editor, original, net_before, result, dry_run)
 
-    with tempfile.TemporaryDirectory(prefix="kicad-mcp-route-") as tmp:
+
+def verify_and_write(install, path: Path, editor: SchematicEditor, original_text: str,
+                     net_before: dict, result: dict, dry_run: bool) -> dict:
+    """Prove an edited sheet with kicad-cli, then write it -- or write nothing.
+
+    Both versions are checked the same way, from copies in one scratch
+    folder: the netlist must be identical and ERC must report no more
+    violations. Only then -- and never with `dry_run` -- is the original
+    replaced, and only if nobody changed it on disk meanwhile.
+    """
+    path = Path(path)
+    result.setdefault("schematic", str(path))
+    result["written"] = False
+    with tempfile.TemporaryDirectory(prefix="kicad-mcp-verify-") as tmp:
         before = Path(tmp) / "before.kicad_sch"
         after = Path(tmp) / "after.kicad_sch"
-        shutil.copyfile(path, before)
-        net_before = _netlist(install, before)
-        result = route_nets(editor, index, net_before, nets=nets, max_length=max_length)
-        result["schematic"] = str(path)
-        result["written"] = False
-        if not result["routed"]:
-            result["message"] = "Nothing was routed; the file is unchanged."
-            return result
-
+        before.write_text(original_text, encoding="utf-8")
         after.write_text(sexpr.dumps(editor.tree), encoding="utf-8")
         net_after = _netlist(install, after)
         erc = {"before": _erc_count(install, before), "after": _erc_count(install, after)}
@@ -205,25 +212,130 @@ def route_and_verify(
     if changed:
         result["verification"] = "failed: connectivity would change"
         result["changed_nets"] = changed[:20]
-        result["message"] = "Routing was discarded; the file is unchanged."
+        result["message"] = "The edit was discarded; the file is unchanged."
         return result
     if erc["after"] > erc["before"]:
         result["verification"] = "failed: ERC violations would increase"
-        result["message"] = "Routing was discarded; the file is unchanged."
+        result["message"] = "The edit was discarded; the file is unchanged."
         return result
 
     result["verification"] = "passed: identical netlist, no new ERC violations"
     if dry_run:
         result["message"] = "Dry run: verified but not written."
         return result
-    if path.read_text(encoding="utf-8") != original:
+    if path.read_text(encoding="utf-8") != original_text:
         raise ToolInputError(
-            f"{path.name} changed on disk while routing; nothing was written.",
-            remedy="Save or close it in KiCad, then run route_nets again.",
+            f"{path.name} changed on disk while working; nothing was written.",
+            remedy="Save or close it in KiCad, then run the tool again.",
         )
     editor.save()
     result["written"] = True
     return result
+
+
+def _netlist_of_text(install, text: str) -> dict:
+    with tempfile.TemporaryDirectory(prefix="kicad-mcp-net-") as tmp:
+        sheet = Path(tmp) / "before.kicad_sch"
+        sheet.write_text(text, encoding="utf-8")
+        return _netlist(install, sheet)
+
+
+# --- redrawing nets that are already drawn ------------------------------
+
+
+def redraw_nets(editor: SchematicEditor, index: SymbolIndex, netlist: dict, nets: list[str],
+                bend_cost: int = 5) -> dict:
+    """Take each named net's drawn wiring away and route it afresh as one tree.
+
+    Pins, power symbols and global/hierarchical labels stay; the net's
+    local labels go and one comes back on the new wire, as route_nets does.
+    Power nets and nets not wholly on this sheet are skipped.
+    """
+    result: dict[str, list] = {"routed": [], "unrouted": [], "skipped": []}
+    geom = tidy.SheetGeometry.load(editor, index, netlist)
+    nodes_by_net = {n["name"]: n["nodes"] for n in netlist["nets"]}
+    for asked in nets:
+        name = next((n for n in (asked, f"/{asked.lstrip('/')}") if n in nodes_by_net), None)
+        if name is None:
+            result["skipped"].append({"net": asked, "reason": "no net of this name on the sheet"})
+            continue
+        if name in geom.power_nets:
+            result["skipped"].append({"net": asked, "reason": "power net: drawn with power symbols, not redrawn"})
+            continue
+        pins = {}
+        missing = None
+        for node in nodes_by_net[name]:
+            info = geom.pins.get((node["reference"], node["pin"]))
+            if info is None:
+                missing = f"pin {node['reference']}:{node['pin']} is not drawn on this sheet"
+                break
+            pins.setdefault(info[0], info)
+        if missing:
+            result["skipped"].append({"net": asked, "reason": missing})
+            continue
+        wires = [w for w in geom.wires if w.net == name]
+        junctions = [j for j in sexpr.children(editor.tree, "junction")
+                     if any(w.touches(tidy._key(_at(j))) for w in wires)]
+        local = [lab.node for lab in geom.labels if lab.kind == "label" and geom.net_at(lab.at) == name]
+        named = [lab for lab in geom.labels if lab.kind != "label" and geom.net_at(lab.at) == name]
+        for lab in named:  # a global or hierarchical label is a fixed end of the tree
+            angle = float((sexpr.values(lab.node, "at") + [0, 0, 0])[2])
+            exit_dir = {0: (-1, 0), 180: (1, 0), 90: (0, 1), 270: (0, -1)}.get(int(angle) % 360, (-1, 0))
+            pins.setdefault(lab.at, (lab.at, exit_dir))
+        text = name.lstrip("/")
+        net = _Net(text, pins={_key(p): (p, d) for p, d in pins.values()}, labels=local,
+                   stubs=[w.node for w in wires] + junctions)
+        if any(_cell(p) is None for p, _ in net.pins.values()):
+            result["skipped"].append({"net": asked, "reason": "a pin is off the 1.27 mm grid"})
+            continue
+        grid = _grid(editor, index, net)
+        cells = {_cell(p): d for p, d in net.pins.values()}
+        edges = route_tree(grid, list(cells), cells, bend_cost)
+        if edges is None:
+            result["unrouted"].append({"net": asked, "reason": "no clear path between its pins; left as drawn"})
+            continue
+        runs, joints = segments(edges)
+        spot = None
+        if not named and local:
+            spot = _label_spot(runs, joints, grid, set(cells))
+            if spot is None:
+                result["unrouted"].append({"net": asked, "reason": "no free spot for its name label; left as drawn"})
+                continue
+        _apply(editor, net, runs, joints, spot)
+        length = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in runs) * GRID
+        result["routed"].append({"net": asked, "pins": len(cells), "wires": len(runs),
+                                 "junctions": len(joints), "length_mm": round(length, 2),
+                                 "removed_wires": len(wires)})
+    return result
+
+
+def redraw_and_verify(install, index: SymbolIndex, path: str | Path, nets: list[str],
+                      dry_run: bool = False, pictures: bool = False) -> dict:
+    """redraw_nets on the file, proved by verify_and_write, with audit totals before and after.
+
+    With `pictures`, result["pictures"] holds PNG bytes (before, after) of
+    the area the redrawn nets cover.
+    """
+    path = Path(path)
+    editor = SchematicEditor.load(path)
+    original = path.read_text(encoding="utf-8")
+    net_before = _netlist_of_text(install, original)
+    geom_before = tidy.SheetGeometry.load(editor, index, net_before)
+    result = redraw_nets(editor, index, net_before, nets)
+    result["schematic"] = str(path)
+    result["written"] = False
+    result["audit_before"] = tidy.audit(geom_before)["totals"]
+    if not result["routed"]:
+        result["message"] = "Nothing was redrawn; the file is unchanged."
+        return result
+    geom_after = tidy.SheetGeometry.load(editor, index, net_before)
+    result["audit_after"] = tidy.audit(geom_after)["totals"]
+    if pictures:
+        names = {geom_before.net_at(p) for p, _ in geom_before.pins.values()}
+        wanted = {n for n in names if n and n.lstrip("/") in {r["net"].lstrip("/") for r in result["routed"]}}
+        result["pictures"] = tidy_view.before_after(
+            (SchematicEditor.load(path), geom_before), (editor, geom_after), index, wanted)
+    return verify_and_write(install, path, editor, original, net_before, result, dry_run)
 
 
 # --- which nets, which pins ----------------------------------------------
@@ -527,6 +639,8 @@ def _grid(editor: SchematicEditor, index: SymbolIndex, net: _Net) -> Grid:
             _fill(grid, _text_box(float(at[0]), float(at[1]), 0.0, str(text[1])), grid.soften)
     for kind in ("junction", "no_connect"):
         for node in sexpr.children(editor.tree, kind):
+            if id(node) in removed:
+                continue
             cell = _cell(_at(node))
             if cell is not None:
                 grid.forbid(cell)
