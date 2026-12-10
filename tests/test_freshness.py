@@ -129,9 +129,42 @@ def test_manufacturing_blocks_changed_track_with_same_count(tmp_path, monkeypatc
     assert "unsaved changes" in out["message"]
     assert board.read_text() == saved
 
-def test_manufacturing_blocks_locked_board_when_editor_unreachable(tmp_path, monkeypatch):
+def test_manufacturing_warns_when_locked_board_editor_is_unreachable(tmp_path, monkeypatch):
+    # A lock with no reachable editor (IPC off, or left by a crash) must not block production.
     board = tmp_path / "board.kicad_pcb"
     board.write_text("(kicad_pcb)")
     board.with_name("~board.kicad_pcb.lck").touch()
     monkeypatch.setattr(server, "_live_for", lambda _: None)
-    assert "Could not verify" in server.export_manufacturing(str(board))["message"]
+    monkeypatch.setattr(server, "install", lambda: None)
+    monkeypatch.setattr(server.fab, "manufacturing_package", lambda *a, **k: {"ok": True})
+    result = server.export_manufacturing(str(board))
+    assert result["ok"] and "could not be checked" in result["warning"]
+    board.with_name("~board.kicad_pcb.lck").unlink()
+    assert "warning" not in server.export_manufacturing(str(board))
+
+
+class _Live:
+    def __init__(self, text=None, fail=False):
+        self.text, self.fail = text, fail
+
+    def get_as_string(self):
+        if self.fail:
+            raise RuntimeError("no such API in this KiCad")
+        return self.text
+
+
+def test_unsaved_changes_compares_the_whole_board(tmp_path, monkeypatch):
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text("(kicad_pcb (version 1))")
+    monkeypatch.setattr(server, "_live_for", lambda _: _Live("(kicad_pcb (version 1))"))
+    assert server._unsaved_changes(str(board)) == []
+    monkeypatch.setattr(server, "_live_for", lambda _: _Live("(kicad_pcb (version 2))"))
+    assert server._unsaved_changes(str(board))
+
+
+def test_unsaved_changes_falls_back_when_no_snapshot(tmp_path, monkeypatch):
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text("(kicad_pcb)")
+    monkeypatch.setattr(server, "_live_for", lambda _: _Live(fail=True))
+    monkeypatch.setattr(server, "_unsaved_by_footprints", lambda live, b: ["R1 moved"])
+    assert server._unsaved_changes(str(board)) == ["R1 moved"]

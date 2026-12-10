@@ -238,3 +238,17 @@ def test_known_key_is_rechecked_after_cache_expiry(fas):
     fas.key, fas.kid = rsa.generate_private_key(public_exponent=65537, key_size=2048), "replacement"
     verifier._jwks_at -= 3600
     assert verify(verifier, old_token) is None
+
+
+def test_known_keys_survive_an_unreachable_issuer(fas):
+    verifier = fas.verifier()
+    token = fas.token()
+    assert verify(verifier, token) is not None
+    # the issuer goes down just as the cached keys expire
+    verifier._http = httpx2.AsyncClient(transport=httpx2.MockTransport(lambda request: httpx2.Response(503)))
+    verifier._jwks_at -= 3600
+    assert verify(verifier, token) is not None
+    # with no keys ever fetched, an unreachable issuer still refuses
+    cold = fas.verifier()
+    cold._http = verifier._http
+    assert verify(cold, token) is None
