@@ -78,3 +78,42 @@ def test_schematic_edits_run_one_at_a_time(sch):
         assert not done.is_set()  # waits for the edit holding the lock
     t.join(10)
     assert done.is_set()
+
+
+def _finishes_while_locked(call) -> bool:
+    """Whether `call` completes while another thread holds the edit lock."""
+    done = threading.Event()
+    holding, release = threading.Event(), threading.Event()
+
+    def hold():
+        with schematic.EDIT_LOCK:
+            holding.set()
+            release.wait(10)
+
+    h = threading.Thread(target=hold)
+    h.start()
+    holding.wait(5)
+    t = threading.Thread(target=lambda: (call(), done.set()))
+    t.start()
+    finished = done.wait(0.5)
+    release.set()
+    h.join(5), t.join(10)
+    return finished
+
+
+def test_slow_tools_that_pick_no_reference_do_not_wait_for_the_lock(tmp_path):
+    missing = str(tmp_path / "missing.kicad_sch")
+    assert _finishes_while_locked(lambda: server.route_nets(missing))
+    assert _finishes_while_locked(lambda: server.assign_lcsc_parts(missing))
+
+
+def test_tools_that_pick_references_wait_for_the_lock(sch):
+    assert not _finishes_while_locked(lambda: server.add_symbol_to_schematic(str(sch), "Device:R", {}))
+    assert not _finishes_while_locked(lambda: server.edit_notes(str(sch), {"spare GPIO8": "x"}))
+
+
+def test_checking_and_writing_is_one_step(tmp_path):
+    p = tmp_path / "a.kicad_sch"
+    p.write_text("one", encoding="utf-8")
+    assert not _finishes_while_locked(lambda: write_checked(p, "two", text_digest("one")))
+    assert p.read_text() == "two"  # written once the lock was free

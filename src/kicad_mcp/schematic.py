@@ -85,9 +85,12 @@ def _instance(node: sexpr.SExpr) -> SymbolInstance:
     )
 
 
-# Schematic edits run one at a time in this process. Tool calls run on worker
-# threads, and two edits that each read the hierarchy before either saves could
-# both pick R5, or the second could write over the first.
+# Tool calls run on worker threads. Tools that pick references or read the
+# whole hierarchy before writing hold this lock for the whole edit, so two of
+# them cannot both pick R5. Every checked write, and the project's library
+# files, take it too, so checking a file and writing it is one step. Slow
+# tools that pick no reference (route_nets, assign_lcsc_parts) do their work
+# outside it and rely on the check at save.
 EDIT_LOCK = threading.RLock()
 
 
@@ -113,10 +116,11 @@ def write_checked(path: str | Path, text: str, loaded: str | None) -> None:
     KiCad, or another process, may have saved the file since: writing then
     would silently drop their change. None means a new file, written as is.
     """
-    if loaded is not None and current_digest(path) != loaded:
-        raise StaleSchematicError(f"{Path(path).name} changed on disk after this edit read it "
-                                  "(saved in KiCad or by another edit); nothing was written.")
-    Path(path).write_text(text, encoding="utf-8")
+    with EDIT_LOCK:
+        if loaded is not None and current_digest(path) != loaded:
+            raise StaleSchematicError(f"{Path(path).name} changed on disk after this edit read it "
+                                      "(saved in KiCad or by another edit); nothing was written.")
+        Path(path).write_text(text, encoding="utf-8")
 
 
 class Schematic:
