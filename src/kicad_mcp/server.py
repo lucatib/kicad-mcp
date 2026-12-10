@@ -802,6 +802,21 @@ def _live_snapshot(live, board: str) -> str:
         return snapshot.read_text(encoding="utf-8-sig")
 
 
+_SERIALISATION_ONLY = {"version", "generator", "generator_version"}
+
+
+def _comparable(board_tree):
+    """A parsed board without what only the way it was written adds.
+
+    KiCad's get_as_string gives every footprint its own version and generator,
+    which a saved .kicad_pcb has only once, at the top.
+    """
+    for fp in sexpr.children(board_tree, "footprint"):
+        fp[:] = [c for c in fp
+                 if not (isinstance(c, list) and c and str(c[0]) in _SERIALISATION_ONLY)]
+    return board_tree
+
+
 def _unsaved_by_footprints(live, board: str) -> list[str] | None:
     """Coarser check when no snapshot can be taken: footprint placement and track count."""
     diffs = []
@@ -840,8 +855,8 @@ def _unsaved_changes(board: str) -> list[str] | None:
     if live is None:
         return None
     try:
-        live_board = sexpr.parse(_live_snapshot(live, board))
-        saved_board = sexpr.parse(Path(board).read_text(encoding="utf-8-sig"))
+        live_board = _comparable(sexpr.parse(_live_snapshot(live, board)))
+        saved_board = _comparable(sexpr.parse(Path(board).read_text(encoding="utf-8-sig")))
     except Exception:  # noqa: BLE001 - fall back to the coarser check
         return _unsaved_by_footprints(live, board)
     return [] if live_board == saved_board else ["the board in the editor differs from the saved file"]
