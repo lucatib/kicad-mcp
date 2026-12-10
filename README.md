@@ -112,6 +112,31 @@ describes. The server is a resource server of your authorization server
   servers that do not support resource indicators.
 - Every option also has a `KICAD_MCP_OAUTH_*` variable.
 
+### What clients may reach
+
+A token or OAuth decides who gets in; these decide what they can do once in.
+
+- `--root DIR` (repeatable, or `KICAD_MCP_ROOTS` separated by `:`, `;` on
+  Windows) limits every file and folder a tool takes to those folders and what
+  is below them, symlinks resolved. A path outside is refused with
+  `PathOutsideRootsError`. Tools on the board open in KiCad take no path and
+  are unaffected. Without `--root`, tools reach whatever the server account can.
+- `run_kicad_script` runs arbitrary Python, so it is offered only over stdio
+  without `--root`. `--allow-script` (or `KICAD_MCP_ENABLE_SCRIPT=1`) offers it
+  over HTTP/SSE or with roots too, and the script can then open any file;
+  `--no-script` (or `KICAD_MCP_ENABLE_SCRIPT=0`) withdraws it over stdio.
+
+On start the server prints both settings, and `kicad_status` reports them under
+`access`. For a shared server:
+
+```
+.venv/bin/python -m kicad_mcp --http --host 0.0.0.0 --token "$TOKEN" --root /srv/eda/projects
+```
+
+Every tool carries MCP annotations (read-only, destructive, idempotent, open
+world), so clients that honour them can run lookups without asking and ask
+before a tool changes or removes what a design already has.
+
 ## Tools
 
 | Area | Tools |
@@ -133,7 +158,7 @@ describes. The server is a resource server of your authorization server
 | Generation | `create_pinout_schematic` (MCU sheet from a firmware pin map) |
 | Libraries | `list_symbol_libraries`, `search_symbols`, `get_symbol_pins`, `create_library_symbol`, `search_footprints`, `get_library_footprint`, `create_library_footprint` |
 | Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included), `import_orcad` (Capture `.DSN` and Layout `.MAX` to a KiCad project, checked net by net) |
-| Escape hatch | `run_kicad_script` |
+| Escape hatch | `run_kicad_script` (stdio only, unless `--allow-script`) |
 
 Resources: `kicad://status`, `kicad://templates`, `kicad://fab-capabilities`,
 `kicad://manufacturing-package`. Prompts: `design_review`,
@@ -201,7 +226,9 @@ Queries carry only the part number or value searched.
   board's stackup. It gives Z0 and Zdiff, or the width for a target impedance.
 - `simulate_spice` exports the SPICE netlist with kicad-cli and runs it in
   ngspice (`.op`, `.tran`, `.ac`, `.dc`). Install ngspice from the distro, or
-  set `KICAD_MCP_NGSPICE`.
+  set `KICAD_MCP_NGSPICE`. The analysis is one line and probes are vector
+  names: ngspice would run any command in a `.control` block, so the tool
+  writes the only one, and a block in the schematic's text is not run.
 - KiKit drives the panel; set `KICAD_MCP_KIKIT` if it is not on `PATH`.
 
 ### OrCAD Capture and Layout
@@ -289,7 +316,8 @@ it is `up_to_date`. To use another copy, set `KICAD_MCP_FREEROUTING` to a
   `kicad_status` reports `server.code: stale`. Reconnect the server or restart
   the client.
 - **`run_kicad_script` runs arbitrary Python with your privileges.** It is there
-  for full API access. Use it only with files you trust.
+  for full API access over stdio. Use it only with files you trust. Over HTTP it
+  is off unless `--allow-script` (see "What clients may reach").
 
 ## Tests
 

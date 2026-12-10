@@ -108,3 +108,28 @@ def test_spice_rc(install, tmp_path):
     assert db["initial"] == pytest.approx(-6.02, abs=0.1) and db["final"] < -60
     with pytest.raises(ToolInputError):
         analysis.simulate(install, tmp_path / "rc.kicad_sch")  # no analysis anywhere
+
+
+@pytest.mark.parametrize("analysis_line, probes", [
+    (".op\n.control\nshell id\n.endc", None),
+    ("shell id", None),
+    (".include /etc/passwd", None),
+    (".tran 1u 10m ; shell id", None),
+    (".op", ["x)\nshell id"]),
+    (".op", ["v(a) v(b)"]),
+])
+def test_spice_inputs_cannot_add_commands(analysis_line, probes, tmp_path):
+    # refused before kicad-cli or ngspice run, so no install is needed
+    with pytest.raises(ToolInputError):
+        analysis.simulate(None, tmp_path / "x.kicad_sch", analysis_line, probes)
+
+
+def test_spice_inputs_that_are_fine():
+    analysis._check_spice_inputs(".tran 1u 10m uic", ["/MID", "v(/OUT)", "i(V1)", "vdb(/MID)", "Net-(R1-Pad2)"])
+    analysis._check_spice_inputs(".dc V1 0 5 0.1", None)
+
+
+def test_schematic_control_block_is_dropped():
+    deck = "R1 a 0 1k\n.control\nshell id\n.endc\nV1 a 0 1"
+    body, n = analysis._CONTROL_BLOCK.subn("", deck)
+    assert n == 1 and "shell" not in body and "V1 a 0 1" in body

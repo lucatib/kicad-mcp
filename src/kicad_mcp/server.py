@@ -25,8 +25,10 @@ from pathlib import Path
 from typing import Any
 
 from mcp.server.mcpserver import Image, MCPServer
+from mcp.types import ToolAnnotations
 
 from . import freshness  # first: its snapshot of src/ is the code this process loads
+from . import access
 from . import cli as kcli
 from .altium import importer as _altium_importer
 from .orcad import importer as _orcad_importer
@@ -75,6 +77,25 @@ mcp = MCPServer(
     ),
 )
 
+# What each tool does to the user's files, for clients that ask before acting
+# (MCP tool annotations). "Destructive" means it can change or remove what is
+# already there, not only add; "open world" means it reaches the internet.
+def _hints(read_only: bool, destructive: bool = False, idempotent: bool = False, web: bool = False) -> ToolAnnotations:
+    return ToolAnnotations(read_only_hint=read_only, destructive_hint=destructive,
+                           idempotent_hint=idempotent, open_world_hint=web)
+
+
+READ = _hints(True, idempotent=True)                       # reads only (temp files at most)
+READ_WEB = _hints(True, idempotent=True, web=True)         # reads, and asks parts distributors
+OUTPUT = _hints(False, idempotent=True)                    # writes reports and exports, not the design
+ADD = _hints(False)                                        # adds to a design, changes nothing there
+EDIT = _hints(False, destructive=True)                     # changes or removes what is in a design
+SET = _hints(False, destructive=True, idempotent=True)     # sets a design to a given state
+EDIT_WEB = _hints(False, destructive=True, web=True)       # changes a design with data from LCSC
+INSTALL = _hints(False, idempotent=True, web=True)         # downloads a tool for the server
+SCRIPT = _hints(False, destructive=True, web=True)         # arbitrary Python
+
+
 _INSTALL = None
 _INDEX_CACHE: dict[str, SymbolIndex] = {}
 _FP_INDEX_CACHE: dict[str, FootprintIndex] = {}
@@ -122,6 +143,7 @@ def tool_result(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs) -> dict:
         try:
+            access.check_call(fn, args, kwargs)
             return fn(*args, **kwargs)
         except KicadMcpError as exc:
             return _with_stale_hint(exc.as_dict())
@@ -172,11 +194,11 @@ def _match(text: str, pattern: str | None) -> bool:
 # --- environment ---------------------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def kicad_status() -> dict:
     """Report the KiCad environment: install, versions, live connection, which capabilities are available, and whether this server still runs the code on disk (`server.code`). Call this first when anything behaves unexpectedly."""
-    out: dict[str, Any] = {}
+    out: dict[str, Any] = {"access": access.describe()}
     try:
         inst = install()
         out["install"] = inst.to_dict()
@@ -236,7 +258,7 @@ def _with_path_doc(fn):
     return fn
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 @_with_path_doc
 def get_board_summary(path: str | None = None) -> dict:
@@ -246,7 +268,7 @@ def get_board_summary(path: str | None = None) -> dict:
     return pcb_live.summary(SESSION.board())
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 @_with_path_doc
 def list_footprints(reference: str | None = None, value: str | None = None,
@@ -258,7 +280,7 @@ def list_footprints(reference: str | None = None, value: str | None = None,
     return _cap(items, limit)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 @_with_path_doc
 def get_footprint(reference: str, include_shapes: bool = False,
@@ -277,7 +299,7 @@ def get_footprint(reference: str, include_shapes: bool = False,
     }
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 @_with_path_doc
 def list_nets(name: str | None = None, limit: int = 300, path: str | None = None) -> dict:
@@ -288,7 +310,7 @@ def list_nets(name: str | None = None, limit: int = 300, path: str | None = None
     return _cap(items, limit)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 @_with_path_doc
 def get_layers(path: str | None = None) -> dict:
@@ -298,7 +320,7 @@ def get_layers(path: str | None = None) -> dict:
     return pcb_live.layers(SESSION.board())
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 @_with_path_doc
 def get_stackup(path: str | None = None) -> dict:
@@ -308,7 +330,7 @@ def get_stackup(path: str | None = None) -> dict:
     return pcb_live.stackup(SESSION.board())
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 @_with_path_doc
 def list_board_shapes(layer: str | None = None, shape_type: str | None = None,
@@ -329,7 +351,7 @@ def list_board_shapes(layer: str | None = None, shape_type: str | None = None,
     return _cap(pcb_common.filter_shape_type(rows, shape_type), limit)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def validate_board_outline(path: str) -> dict:
     """Check that a board's Edge.Cuts forms closed outlines, the way KiCad's 3D viewer, exports and DRC build them.
@@ -343,7 +365,7 @@ def validate_board_outline(path: str) -> dict:
     return pcb_file.outline(path)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def get_selection() -> dict:
     """What the user currently has selected in KiCad, enriched with footprint reference/value/library/layer when selection positions match the live board. The raw selected object data remains in each row."""
@@ -374,7 +396,7 @@ def get_selection() -> dict:
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 @_with_path_doc
 def list_tracks_vias(net: str | None = None, limit: int = 300,
@@ -384,7 +406,7 @@ def list_tracks_vias(net: str | None = None, limit: int = 300,
     return _cap([r for r in rows if not net or _match(r["net"], net)], limit)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 @_with_path_doc
 def list_zones(limit: int = 100, path: str | None = None) -> dict:
@@ -396,14 +418,14 @@ def list_zones(limit: int = 100, path: str | None = None) -> dict:
 # --- schematic (file-based) ---------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def open_schematic(path: str) -> dict:
     """Open a .kicad_sch file and summarise it: title block, counts, child sheets, and the text of its notes. Works with KiCad closed - schematic access is file-based because KiCad 10 has no schematic IPC API."""
     return Schematic.load(path).summary()
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def list_schematic_symbols(path: str, reference: str | None = None,
                            value: str | None = None, sheet: str | None = None,
@@ -441,7 +463,7 @@ def list_schematic_symbols(path: str, reference: str | None = None,
     return out
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def find_project_files(directory: str) -> dict:
     """List KiCad project files in a directory: schematics, boards, and project files."""
@@ -454,7 +476,7 @@ def find_project_files(directory: str) -> dict:
     }
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def schematic_netlist(path: str, include_nodes: bool = True, reference: str | None = None,
                       net: str | None = None, include_unconnected: bool = False,
@@ -512,7 +534,7 @@ def schematic_netlist(path: str, include_nodes: bool = True, reference: str | No
     return out
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def find_parts(path: str, query: str | None = None, reference: str | None = None,
                sheet: str | None = None, min_value: float | None = None,
@@ -535,7 +557,7 @@ def find_parts(path: str, query: str | None = None, reference: str | None = None
                               max_value=max_value, net=net, limit=limit)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def circuit_around(path: str, reference: str | None = None, net: str | None = None,
                    hops: int = 1, max_fanout: int = 12, include_power: bool = False,
@@ -557,14 +579,14 @@ def circuit_around(path: str, reference: str | None = None, net: str | None = No
                                   include_power=include_power, limit=limit)
 
 
-@mcp.tool()
+@mcp.tool(annotations=OUTPUT)
 @tool_result
 def run_erc(path: str, severity_all: bool = False) -> dict:
     """Run Electrical Rules Check on a schematic via kicad-cli and return the report. A non-zero violation count is a result, not a failure."""
     return kcli.run_erc(install(), path, severity_all=severity_all)
 
 
-@mcp.tool()
+@mcp.tool(annotations=OUTPUT)
 @tool_result
 def run_drc(path: str, violation_type: str | None = None, severity: str | None = None,
             limit: int = 100, schematic_parity: bool = False, refill_zones: bool = False) -> dict:
@@ -584,7 +606,7 @@ def run_drc(path: str, violation_type: str | None = None, severity: str | None =
                         refill_zones=refill_zones)
 
 
-@mcp.tool()
+@mcp.tool(annotations=OUTPUT)
 @tool_result
 def render_pcb_3d(path: str, output: str | None = None, side: str = "top",
                   width: int = 1600, height: int = 1200, quality: str = "basic",
@@ -608,7 +630,7 @@ def render_pcb_3d(path: str, output: str | None = None, side: str = "top",
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations=OUTPUT)
 @tool_result
 def export_bom(path: str, output: str | None = None, variant: str | None = None) -> dict:
     """Export a Bill of Materials from a schematic to CSV via kicad-cli.
@@ -620,7 +642,7 @@ def export_bom(path: str, output: str | None = None, variant: str | None = None)
     return kcli.export_bom(install(), path, output, variant=variant)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def list_variants(path: str) -> dict:
     """List a project's design variants and what each one changes. Works with KiCad closed.
@@ -638,7 +660,7 @@ def list_variants(path: str) -> dict:
     return out
 
 
-@mcp.tool()
+@mcp.tool(annotations=OUTPUT)
 @tool_result
 def export_schematic(path: str, fmt: str = "pdf", output: str | None = None,
                      variant: str | None = None) -> dict:
@@ -649,7 +671,7 @@ def export_schematic(path: str, fmt: str = "pdf", output: str | None = None,
 NETLIST_FORMATS = ("kicadxml", "kicadsexpr", "spice", "spicemodel", "cadstar", "orcadpcb2", "pads", "allegro")
 
 
-@mcp.tool()
+@mcp.tool(annotations=OUTPUT)
 @tool_result
 def export_netlist(path: str, fmt: str = "kicadxml", output: str | None = None,
                    variant: str | None = None) -> dict:
@@ -671,7 +693,7 @@ def export_netlist(path: str, fmt: str = "kicadxml", output: str | None = None,
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations=OUTPUT)
 @tool_result
 def export_pcb(board: str, fmt: str, output: str | None = None, layers: list[str] | None = None,
                variant: str | None = None, options: dict | None = None) -> dict:
@@ -727,7 +749,7 @@ def _unsaved_changes(board: str) -> list[str] | None:
     return diffs
 
 
-@mcp.tool()
+@mcp.tool(annotations=OUTPUT)
 @tool_result
 def export_manufacturing(board: str, output_dir: str | None = None, fab_house: str | None = None,
                          variant: str | None = None, language: str = "it", check_drc: bool = True,
@@ -788,7 +810,7 @@ def export_manufacturing(board: str, output_dir: str | None = None, fab_house: s
                                      interactive_bom=interactive_bom, rotation_offsets=rotation_offsets)
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 def accept_drc_violations(board: str, violation_type: str | None = None, item: str | None = None,
                           note: str = "", remove: bool = False) -> dict:
@@ -805,7 +827,7 @@ def accept_drc_violations(board: str, violation_type: str | None = None, item: s
     return fab.accept_violations(install(), board, violation_type, item, note=note, remove=remove)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def board_statistics(board: str) -> dict:
     """Board statistics as KiCad's Board Statistics dialog has them, via kicad-cli. Works with KiCad closed.
@@ -825,7 +847,7 @@ def board_statistics(board: str) -> dict:
 # --- parts and prices ------------------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_WEB)
 @tool_result
 def search_parts(query: str, provider: str = "lcsc", package: str | None = None, basic_only: bool = False,
                  in_stock: bool = False, limit: int = 10) -> dict:
@@ -845,7 +867,7 @@ def search_parts(query: str, provider: str = "lcsc", package: str | None = None,
                         in_stock=in_stock, limit=limit)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_WEB)
 @tool_result
 def get_part_offers(part_number: str, provider: str | None = None) -> dict:
     """Stock, price breaks, minimum order, datasheet and lifecycle for one part number.
@@ -857,7 +879,7 @@ def get_part_offers(part_number: str, provider: str | None = None) -> dict:
     return parts.get_part(part_number, provider)
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT_WEB)
 @tool_result
 def import_lcsc_part(project: str, lcsc: str | list[str], library: str = "LCSC", model: bool = True,
                      overwrite: bool = False, place: dict | None = None) -> dict:
@@ -922,7 +944,7 @@ def _bom_for_pricing(schematic: str, variant: str | None) -> tuple[list[dict], l
     return lines, left_out
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ_WEB)
 @tool_result
 def price_bom(schematic: str, boards: int = 1, provider: str = "auto", variant: str | None = None) -> dict:
     """Cost and availability of a design's BOM for `boards` boards, from its LCSC / MPN fields.
@@ -944,7 +966,7 @@ def price_bom(schematic: str, boards: int = 1, provider: str = "auto", variant: 
     return out
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT_WEB)
 @tool_result
 def assign_lcsc_parts(schematic: str, references: list[str] | None = None, basic_only: bool = True,
                       apply: bool = False, overwrite: bool = False, variant: str | None = None) -> dict:
@@ -1019,7 +1041,7 @@ def assign_lcsc_parts(schematic: str, references: list[str] | None = None, basic
 # --- analysis ------------------------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def check_dfm(board: str, fab: str = "jlcpcb", overrides: dict | None = None) -> dict:
     """Can this fab make this board? Checks the saved board against the fab's standard capabilities.
@@ -1037,7 +1059,7 @@ def check_dfm(board: str, fab: str = "jlcpcb", overrides: dict | None = None) ->
     return analysis.check_dfm(install(), board, fab=fab, overrides=overrides)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def calculate_impedance(kind: str = "microstrip", width: float | None = None, target_ohm: float | None = None,
                         spacing: float | None = None, board: str | None = None, layer: str = "F.Cu",
@@ -1077,7 +1099,7 @@ def calculate_impedance(kind: str = "microstrip", width: float | None = None, ta
     return out
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def trace_current(current: float | None = None, width: float | None = None, temp_rise: float = 10.0,
                   copper_oz: float = 1.0, internal: bool = False, length_mm: float | None = None) -> dict:
@@ -1090,7 +1112,7 @@ def trace_current(current: float | None = None, width: float | None = None, temp
     return analysis.current_width(current, width, temp_rise, copper_oz, internal, length_mm)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def net_lengths(board: str, nets: list[str] | None = None, current: float | None = None,
                 copper_oz: float | None = None) -> dict:
@@ -1104,7 +1126,7 @@ def net_lengths(board: str, nets: list[str] | None = None, current: float | None
     return analysis.net_lengths(board, nets, current, copper_oz)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def simulate_spice(schematic: str, analysis_command: str | None = None, probes: list[str] | None = None,
                    points: int = 50, timeout: int = 300) -> dict:
@@ -1126,14 +1148,14 @@ def simulate_spice(schematic: str, analysis_command: str | None = None, probes: 
 # --- projects ------------------------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def list_project_templates() -> dict:
     """KiCad's project templates (Arduino shields, Raspberry Pi HATs, Eurocard, BeagleBone capes, STM32 boards...), for create_project."""
     return {"templates": project.list_templates(install())}
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 def create_project(directory: str, name: str, template: str | None = None, title: str = "",
                    company: str = "", revision: str = "", paper: str = "A4", copper_layers: int = 2,
@@ -1156,7 +1178,7 @@ def create_project(directory: str, name: str, template: str | None = None, title
     return out
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADD)
 @tool_result
 def add_hierarchical_sheet(parent: str, name: str, file: str | None = None, x: float = 50.8,
                            y: float = 50.8, width: float = 30.48, height: float | None = None,
@@ -1176,7 +1198,7 @@ def add_hierarchical_sheet(parent: str, name: str, file: str | None = None, x: f
                              pins=pins, connect=connect)
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 def annotate_schematic(root: str, reset: bool = False, start: int = 1, dry_run: bool = False) -> dict:
     """Annotate a whole project from its root schematic: R? becomes R1, U? U3, on every sheet.
@@ -1192,7 +1214,7 @@ def annotate_schematic(root: str, reset: bool = False, start: int = 1, dry_run: 
 # --- import --------------------------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 def import_altium(sources: list[str] | str, output_dir: str | None = None,
                   project_name: str | None = None, overwrite: bool = False) -> dict:
@@ -1218,7 +1240,7 @@ def import_altium(sources: list[str] | str, output_dir: str | None = None,
     return _altium_importer.convert(install(), inputs)
 
 
-@mcp.tool()
+@mcp.tool(annotations=OUTPUT)
 @tool_result
 def interactive_bom(board: str, output: str | None = None, variant: str | None = None) -> dict:
     """Write an interactive HTML BOM of a board for hand assembly: one self-contained page. Works with KiCad closed.
@@ -1234,7 +1256,7 @@ def interactive_bom(board: str, output: str | None = None, variant: str | None =
     return ibom.interactive_bom(install(), board, output, variant=variant)
 
 
-@mcp.tool()
+@mcp.tool(annotations=OUTPUT)
 @tool_result
 def diff_revisions(new: str, old: str, output_dir: str | None = None, visual: bool = True) -> dict:
     """Compare two revisions of a design: what changed, structurally and on the drawing. Works with KiCad closed.
@@ -1258,7 +1280,7 @@ def diff_revisions(new: str, old: str, output_dir: str | None = None, visual: bo
     return revdiff.diff_revisions(install(), new, old, output_dir, visual=visual)
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 def import_orcad(source: str, output_dir: str | None = None, project_name: str | None = None,
                  overwrite: bool = False, board: str | bool | None = None) -> dict:
@@ -1300,7 +1322,7 @@ def import_orcad(source: str, output_dir: str | None = None, project_name: str |
 # --- symbol libraries ----------------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def list_symbol_libraries(name: str | None = None, include_paths: bool = False,
                           limit: int = 200, project_dir: str | None = None) -> dict:
@@ -1310,7 +1332,7 @@ def list_symbol_libraries(name: str | None = None, include_paths: bool = False,
     return _cap(items, limit)
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def search_symbols(query: str, library: str | None = None, limit: int = 40,
                    project_dir: str | None = None) -> dict:
@@ -1319,7 +1341,7 @@ def search_symbols(query: str, library: str | None = None, limit: int = 40,
     return {"query": query, "count": len(hits), "results": hits}
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def get_symbol_pins(lib_id: str, project_dir: str | None = None) -> dict:
     """Every pin of a library symbol: number, name, electrical type, and position. Use this to learn a part's pinout before wiring it."""
@@ -1331,7 +1353,7 @@ def get_symbol_pins(lib_id: str, project_dir: str | None = None) -> dict:
     }
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADD)
 @tool_result
 def create_library_symbol(
     project_dir: str,
@@ -1376,7 +1398,7 @@ def create_library_symbol(
 # --- footprint libraries -------------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def search_footprints(query: str, library: str | None = None, limit: int = 40,
                       project_dir: str | None = None) -> dict:
@@ -1385,7 +1407,7 @@ def search_footprints(query: str, library: str | None = None, limit: int = 40,
     return {"query": query, "count": len(hits), "results": hits}
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 @tool_result
 def get_library_footprint(lib_id: str, project_dir: str | None = None) -> dict:
     """Description, tags, attributes and pad numbers of a library footprint (not the open board -- that is get_footprint). Compare pads with get_symbol_pins before assigning it to a symbol."""
@@ -1395,7 +1417,7 @@ def get_library_footprint(lib_id: str, project_dir: str | None = None) -> dict:
 # --- generation ----------------------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 def create_pinout_schematic(
     output: str,
@@ -1430,7 +1452,7 @@ def create_pinout_schematic(
 # --- editing existing schematics -----------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADD)
 @tool_result
 def add_symbol_to_schematic(
     path: str,
@@ -1498,7 +1520,7 @@ def add_symbol_to_schematic(
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 def label_pins(
     path: str,
@@ -1526,7 +1548,7 @@ def label_pins(
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations=SET)
 @tool_result
 def set_symbol_fields(
     path: str,
@@ -1552,7 +1574,7 @@ def set_symbol_fields(
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 def remove_symbols(
     path: str,
@@ -1581,7 +1603,7 @@ def remove_symbols(
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 def disconnect_pins(
     path: str,
@@ -1617,7 +1639,7 @@ def disconnect_pins(
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 def rename_labels(path: str, renames: dict[str, str], dry_run: bool = False) -> dict:
     """Rename nets on a .kicad_sch by renaming their labels, e.g. {"IN3": "IN1", "IN4": "IN2"}.
@@ -1641,7 +1663,7 @@ def rename_labels(path: str, renames: dict[str, str], dry_run: bool = False) -> 
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 def edit_notes(path: str, replacements: dict[str, str], dry_run: bool = False) -> dict:
     """Rewrite text in a sheet's notes -- free text and text boxes -- e.g. {"spare GPIO8, 9": "spare GPIO35-42"}.
@@ -1664,7 +1686,7 @@ def edit_notes(path: str, replacements: dict[str, str], dry_run: bool = False) -
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 def move_symbol_fields(
     path: str,
@@ -1691,7 +1713,7 @@ def move_symbol_fields(
     return result
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 def route_nets(
     path: str,
@@ -1717,7 +1739,7 @@ def route_nets(
     )
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADD)
 @tool_result
 def mark_pins_unused(
     path: str,
@@ -1744,7 +1766,7 @@ def mark_pins_unused(
     return {"schematic": str(editor.path), "reference": reference, "marked_count": len(marked), "marked": marked}
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 def rewire_power_symbol(path: str, old_lib_id: str, new_lib_id: str, project_dir: str | None = None) -> dict:
     """Repoint every instance of one power symbol to another, e.g. power:VDD to power:+3V3.
@@ -1760,7 +1782,7 @@ def rewire_power_symbol(path: str, old_lib_id: str, new_lib_id: str, project_dir
     return {"schematic": str(editor.path), "old_lib_id": old_lib_id, "new_lib_id": new_lib_id, "changed_count": changed}
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADD)
 @tool_result
 def add_decoupling_capacitors(
     path: str,
@@ -1785,7 +1807,7 @@ def add_decoupling_capacitors(
 # --- building a board -----------------------------------------------------
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADD)
 @tool_result
 def create_library_footprint(project_dir: str, library: str, name: str, pads: list[dict],
                              description: str = "", tags: str = "",
@@ -1895,7 +1917,7 @@ def alerts_board_edit(fn):
     return wrapper
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 @alerts_board_edit
 def update_board_from_schematic(schematic: str, board: str | None = None) -> dict:
@@ -1919,7 +1941,7 @@ def update_board_from_schematic(schematic: str, board: str | None = None) -> dic
     return board_edit.update_from_schematic(install(), schematic, board)
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 @alerts_board_edit
 def place_footprints(board: str, placements: list[dict], drag_tracks: bool = False) -> dict:
@@ -1960,7 +1982,7 @@ def place_footprints(board: str, placements: list[dict], drag_tracks: bool = Fal
     return board_edit.place_footprints(board, placements, drag_tracks)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADD)
 @tool_result
 @alerts_board_edit
 def add_board_footprint(board: str, lib_id: str, reference: str, x: float, y: float,
@@ -1973,7 +1995,7 @@ def add_board_footprint(board: str, lib_id: str, reference: str, x: float, y: fl
     return board_edit.add_footprint(install(), board, lib_id, reference, x, y, angle=angle, value=value)
 
 
-@mcp.tool()
+@mcp.tool(annotations=SET)
 @tool_result
 @alerts_board_edit
 def set_board_outline(board: str, x: float, y: float, width: float, height: float,
@@ -1985,7 +2007,7 @@ def set_board_outline(board: str, x: float, y: float, width: float, height: floa
     return board_edit.set_outline(board, x, y, width, height, corner_radius=corner_radius)
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 @alerts_board_edit
 def extend_board(board: str, left: float = 0.0, right: float = 0.0, top: float = 0.0,
@@ -2013,7 +2035,7 @@ def extend_board(board: str, left: float = 0.0, right: float = 0.0, top: float =
     return board_edit.extend_board(board, left, right, top, bottom, zone_margin=zone_margin, refill=refill)
 
 
-@mcp.tool()
+@mcp.tool(annotations=SET)
 @tool_result
 @alerts_board_edit
 def set_net_classes(board: str, classes: list[dict]) -> dict:
@@ -2034,7 +2056,7 @@ def set_net_classes(board: str, classes: list[dict]) -> dict:
     return board_edit.set_net_classes(board, classes)
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 @alerts_board_edit
 def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
@@ -2106,7 +2128,7 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
     return board_edit.route(board, dry_run=dry_run, **options)
 
 
-@mcp.tool()
+@mcp.tool(annotations=INSTALL)
 @tool_result
 def install_freerouting(force: bool = False) -> dict:
     """Install the latest Freerouting release, for route_board(router="freerouting").
@@ -2126,7 +2148,7 @@ def install_freerouting(force: bool = False) -> dict:
     return out
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 @alerts_board_edit
 def unroute_board(board: str, nets: list[str] | None = None) -> dict:
@@ -2154,7 +2176,7 @@ def _lay_live(board: str, tracks: list[tuple], vias: list[tuple], message: str) 
             "vias_added": len(vias)}
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADD)
 @tool_result
 @alerts_board_edit
 def add_tracks(board: str, tracks: list[dict] | None = None, vias: list[dict] | None = None) -> dict:
@@ -2180,7 +2202,7 @@ def add_tracks(board: str, tracks: list[dict] | None = None, vias: list[dict] | 
     return copper.add_tracks_vias(board, tracks, vias)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADD)
 @tool_result
 @alerts_board_edit
 def add_thermal_vias(board: str, reference: str, pad: str | None = None, rows: int = 0, cols: int = 0,
@@ -2205,7 +2227,7 @@ def add_thermal_vias(board: str, reference: str, pad: str | None = None, rows: i
     return out
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 @alerts_board_edit
 def add_teardrops(board: str, include: list[str] | None = None, length_ratio: float = 0.5,
@@ -2226,7 +2248,7 @@ def add_teardrops(board: str, include: list[str] | None = None, length_ratio: fl
                                    width_ratio=width_ratio, max_width=max_width, curved=curved, nets=nets)
 
 
-@mcp.tool()
+@mcp.tool(annotations=SET)
 @tool_result
 @alerts_board_edit
 def remove_teardrops(board: str) -> dict:
@@ -2234,7 +2256,7 @@ def remove_teardrops(board: str) -> dict:
     return finishing.remove_teardrops(board)
 
 
-@mcp.tool()
+@mcp.tool(annotations=EDIT)
 @tool_result
 @alerts_board_edit
 def tune_length(board: str, net: str, target_length: float | None = None, match: str | None = None,
@@ -2261,7 +2283,7 @@ def tune_length(board: str, net: str, target_length: float | None = None, match:
     return {**finishing.apply_tuning(plan), "applied": True}
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADD)
 @tool_result
 @alerts_board_edit
 def add_zone(board: str, net: str | None, layers: list[str], points: list[list[float]] | str | None = None,
@@ -2289,7 +2311,7 @@ def add_zone(board: str, net: str | None, layers: list[str], points: list[list[f
                            hatched=hatched, fill=fill)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADD)
 @tool_result
 @alerts_board_edit
 def add_rule_area(board: str, layers: list[str], points: list[list[float]] | str | None = None,
@@ -2307,7 +2329,7 @@ def add_rule_area(board: str, layers: list[str], points: list[list[float]] | str
                                 no_copper_pour=no_copper_pour, no_footprints=no_footprints)
 
 
-@mcp.tool()
+@mcp.tool(annotations=SET)
 @tool_result
 @alerts_board_edit
 def fill_zones(board: str) -> dict:
@@ -2322,7 +2344,7 @@ def fill_zones(board: str) -> dict:
     return copper.fill_zones(board)
 
 
-@mcp.tool()
+@mcp.tool(annotations=SET)
 @tool_result
 @alerts_board_edit
 def remove_zones(board: str, name: str | None = None, net: str | None = None,
@@ -2334,7 +2356,7 @@ def remove_zones(board: str, name: str | None = None, net: str | None = None,
     return copper.remove_zones(board, name=name, net=net, rule_areas=rule_areas)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADD)
 @tool_result
 @alerts_board_edit
 def add_board_text(board: str, text: str, x: float, y: float, layer: str = "F.SilkS", size: float = 1.0,
@@ -2352,7 +2374,7 @@ def add_board_text(board: str, text: str, x: float, y: float, layer: str = "F.Si
                            bold=bold, italic=italic, justify=justify, knockout=knockout)
 
 
-@mcp.tool()
+@mcp.tool(annotations=ADD)
 @tool_result
 @alerts_board_edit
 def add_board_graphics(board: str, shapes: list[dict]) -> dict:
@@ -2370,7 +2392,7 @@ def add_board_graphics(board: str, shapes: list[dict]) -> dict:
     return copper.add_graphics(board, shapes)
 
 
-@mcp.tool()
+@mcp.tool(annotations=SCRIPT)
 @tool_result
 def run_kicad_script(code: str, timeout: int = 30) -> dict:
     """Execute Python with the KiCad API pre-imported. Use this for anything the curated tools do not cover.
@@ -2486,13 +2508,22 @@ def cost_bom_prompt(schematic: str, boards: int = 10) -> str:
     )
 
 
+def apply_access(transport: str, roots: list[str] | None = None, allow_script: bool | None = None) -> None:
+    """Fix what clients may reach before serving: path roots, and whether run_kicad_script is offered."""
+    policy = access.configure(transport, roots, allow_script)
+    if not policy.script:
+        mcp.remove_tool("run_kicad_script")
+
+
 def main() -> None:
     # A native crash in pcbnew kills the process without a Python traceback, and
     # pcbnew's stripped frames make the core dump hard to read. faulthandler puts
     # the Python stack of every thread on stderr, i.e. in the MCP server log.
     faulthandler.enable(all_threads=True)
     from . import transport  # noqa: PLC0415
-    transport.serve(mcp, transport.parse(sys.argv[1:]))
+    opts = transport.parse(sys.argv[1:])
+    apply_access(opts.transport, opts.roots, opts.allow_script)
+    transport.serve(mcp, opts)
     # After a pcbnew plot the interpreter never finishes exiting (KiCad 10.0.8,
     # native threads left behind), which leaves orphan server processes.
     sys.stdout.flush()

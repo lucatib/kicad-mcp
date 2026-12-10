@@ -397,6 +397,22 @@ def net_lengths(board: str | Path, nets: list[str] | None = None, current: float
 # --- SPICE ------------------------------------------------------------------------------
 
 _ANALYSIS = re.compile(r"^\s*\.(tran|ac|dc|op|noise|tf|disto|pz|sens)\b", re.I | re.M)
+# ngspice runs a .control block's commands, `shell` among them, so neither the
+# caller's analysis line nor a probe may open one, and the schematic's own block
+# is dropped: this tool writes the only control block in the deck.
+_ONE_ANALYSIS = re.compile(r"\s*\.(tran|ac|dc|op|noise|tf|disto|pz|sens)\b[^\r\n;]*", re.I)
+_SAFE_PROBE = re.compile(r"[\w/().#+\-:\[\],~$]+")
+_CONTROL_BLOCK = re.compile(r"^\s*\.control\b.*?(^\s*\.endc\b[^\n]*$|\Z)", re.I | re.M | re.S)
+
+
+def _check_spice_inputs(analysis: str | None, probes: list[str] | None) -> None:
+    if analysis is not None and not _ONE_ANALYSIS.fullmatch(analysis):
+        raise ToolInputError(f"Not a single SPICE analysis line: {analysis!r}.",
+                             remedy='Pass one line such as ".op", ".tran 1u 10m", ".ac dec 20 10 1Meg" or ".dc V1 0 5 0.1".')
+    bad = [p for p in probes or [] if not _SAFE_PROBE.fullmatch(p.strip())]
+    if bad:
+        raise ToolInputError(f"Probes must be single vector names: {bad[:5]!r}.",
+                             remedy='Use node names ("/OUT", "v(/OUT)"), currents ("i(V1)") or vdb/vp(node).')
 
 
 def find_ngspice() -> str | None:
@@ -407,6 +423,7 @@ def find_ngspice() -> str | None:
 def simulate(install, schematic: str | Path, analysis: str | None = None, probes: list[str] | None = None,
              points: int = 50, timeout: int = 300) -> dict:
     """Export the schematic's SPICE netlist with kicad-cli and run it in ngspice (batch)."""
+    _check_spice_inputs(analysis, probes)
     ngspice = find_ngspice()
     if not ngspice:
         raise ToolInputError("ngspice is not installed.",
@@ -420,6 +437,7 @@ def simulate(install, schematic: str | Path, analysis: str | None = None, probes
     deck = cir.read_text(encoding="utf-8", errors="replace")
     lines = [ln for ln in deck.splitlines() if ln.strip().lower() != ".end"]
     body = "\n".join(lines)
+    body, dropped_control = _CONTROL_BLOCK.subn("", body)
     if analysis:
         body = _ANALYSIS.sub(lambda m: "* " + m.group(0).strip(), body)
         body += "\n" + analysis.strip()
@@ -449,6 +467,9 @@ def simulate(install, schematic: str | Path, analysis: str | None = None, probes
     errors = [ln.strip() for ln in log.splitlines() if re.search(r"\berror\b", ln, re.I)][:20]
     out = {"schematic": str(schematic), "analysis": kind, "deck": body[-4000:], "nodes": nodes,
            "ngspice_returncode": run.returncode, "errors": errors}
+    if dropped_control:
+        out["schematic_control_ignored"] = ("The schematic's .control block was not run: this tool "
+                                            "runs only its own, with the analysis and probes given.")
     if kind == "op":
         values = {}
         for m in re.finditer(r"^\s*([\w/().#+\-:]+)\s*=\s*([-+0-9.eE]+)\s*$", run.stdout, re.M):

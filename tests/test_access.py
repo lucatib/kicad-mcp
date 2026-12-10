@@ -1,0 +1,133 @@
+"""What clients may reach: path roots, and whether run_kicad_script is offered."""
+import json
+import os
+import subprocess
+import sys
+
+import pytest
+
+from kicad_mcp import access, transport
+from kicad_mcp.access import PathOutsideRootsError, check_call
+
+
+@pytest.fixture(autouse=True)
+def _reset_policy():
+    saved = (access.POLICY.script, list(access.POLICY.roots))
+    yield
+    access.POLICY.script, access.POLICY.roots = saved
+
+
+def tool(path=None, output=None, sources=None, old=None, parent=None, file=None, name=None):
+    return "ran"
+
+
+@pytest.mark.parametrize("transport_name, roots, allow, expected", [
+    ("stdio", None, None, True),
+    ("http", None, None, False),
+    ("sse", None, None, False),
+    ("stdio", "root", None, False),
+    ("http", None, True, True),
+    ("stdio", None, False, False),
+])
+def test_script_default_follows_transport_and_roots(tmp_path, transport_name, roots, allow, expected):
+    policy = access.configure(transport_name, [str(tmp_path)] if roots else None, allow)
+    assert policy.script is expected
+
+
+def test_root_must_be_a_folder(tmp_path):
+    with pytest.raises(SystemExit):
+        access.configure("stdio", [str(tmp_path / "missing")])
+
+
+def test_no_roots_means_no_check(tmp_path):
+    access.configure("stdio")
+    check_call(tool, (), {"path": "/anywhere/board.kicad_pcb"})
+
+
+def test_paths_inside_roots_pass(tmp_path):
+    access.configure("http", [str(tmp_path)])
+    (tmp_path / "proj").mkdir()
+    check_call(tool, (str(tmp_path / "proj" / "a.kicad_sch"),), {"output": str(tmp_path / "out")})
+    check_call(tool, (), {"sources": [str(tmp_path / "a.SchDoc"), str(tmp_path / "b.PcbDoc")]})
+    check_call(tool, (), {"name": "/etc/passwd"})  # not a path parameter
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"path": "/etc/passwd"},
+    {"output": "{root}/../outside.pdf"},
+    {"sources": ["{root}/ok.SchDoc", "/tmp/elsewhere.SchDoc"]},
+])
+def test_paths_outside_roots_are_refused(tmp_path, kwargs):
+    root = tmp_path / "root"
+    root.mkdir()
+    access.configure("http", [str(root)])
+    kwargs = {k: ([x.format(root=root) for x in v] if isinstance(v, list) else v.format(root=root))
+              for k, v in kwargs.items()}
+    with pytest.raises(PathOutsideRootsError):
+        check_call(tool, (), kwargs)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_symlink_out_of_a_root_is_refused(tmp_path):
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    root.mkdir(), outside.mkdir()
+    (root / "link").symlink_to(outside, target_is_directory=True)
+    access.configure("http", [str(root)])
+    with pytest.raises(PathOutsideRootsError):
+        check_call(tool, (), {"path": str(root / "link" / "board.kicad_pcb")})
+
+
+def test_old_may_be_a_git_revision_but_not_a_file_outside(tmp_path):
+    root = tmp_path / "root"
+    root.mkdir()
+    outside = tmp_path / "old.kicad_pcb"
+    outside.write_text("")
+    access.configure("http", [str(root)])
+    check_call(tool, (), {"path": str(root / "new.kicad_pcb"), "old": "HEAD~3"})
+    with pytest.raises(PathOutsideRootsError):
+        check_call(tool, (), {"path": str(root / "new.kicad_pcb"), "old": str(outside)})
+
+
+def test_sheet_file_is_checked_against_its_parent_folder(tmp_path):
+    access.configure("http", [str(tmp_path)])
+    parent = str(tmp_path / "main.kicad_sch")
+    check_call(tool, (), {"parent": parent, "file": "power.kicad_sch"})
+    with pytest.raises(PathOutsideRootsError):
+        check_call(tool, (), {"parent": parent, "file": "../../power.kicad_sch"})
+
+
+def test_a_tool_returns_the_refusal_as_data(tmp_path):
+    from kicad_mcp import server
+    access.configure("http", [str(tmp_path)])
+    out = server.open_schematic("/etc/passwd")
+    assert out["error"] == "PathOutsideRootsError"
+    assert "remedy" in out
+
+
+def test_parse_reads_roots_and_script_from_flags_and_env(tmp_path):
+    o = transport.parse(["--root", str(tmp_path), "--root", str(tmp_path / "b")], env={})
+    assert o.roots == [str(tmp_path), str(tmp_path / "b")] and o.allow_script is None
+    o = transport.parse([], env={"KICAD_MCP_ROOTS": os.pathsep.join(["/a", "/b"]), "KICAD_MCP_ENABLE_SCRIPT": "1"})
+    assert o.roots == ["/a", "/b"] and o.allow_script is True
+    assert transport.parse([], env={"KICAD_MCP_ENABLE_SCRIPT": "0"}).allow_script is False
+    assert transport.parse([], env={"KICAD_MCP_ENABLE_SCRIPT": "true"}).allow_script is None
+    assert transport.parse(["--no-script"], env={"KICAD_MCP_ENABLE_SCRIPT": "1"}).allow_script is False
+    assert transport.parse(["--http", "--allow-script"], env={}).allow_script is True
+
+
+@pytest.mark.parametrize("args, offered", [
+    (("stdio",), True),
+    (("http",), False),
+    (("http", None, True), True),
+    (("stdio", None, False), False),
+])
+def test_script_tool_is_listed_only_when_allowed(args, offered):
+    code = ("import asyncio, json, sys; from kicad_mcp.server import mcp, apply_access; "
+            f"apply_access(*{args!r}); "
+            "print(json.dumps([t.name for t in asyncio.run(mcp.list_tools())]))")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("KICAD_MCP_")}
+    res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True,
+                         check=True, timeout=60)
+    names = json.loads(res.stdout.strip().splitlines()[-1])
+    assert "list_footprints" in names
+    assert ("run_kicad_script" in names) is offered
