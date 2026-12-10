@@ -168,3 +168,16 @@ def test_unsaved_changes_falls_back_when_no_snapshot(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "_live_for", lambda _: _Live(fail=True))
     monkeypatch.setattr(server, "_unsaved_by_footprints", lambda live, b: ["R1 moved"])
     assert server._unsaved_changes(str(board)) == ["R1 moved"]
+
+
+def test_unsaved_changes_ignores_per_footprint_version_fields(tmp_path, monkeypatch):
+    # get_as_string writes version and generator inside every footprint; the saved file does not.
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text('(kicad_pcb (version 20260206) (generator "pcbnew") '
+                     '(footprint "R" (layer "F.Cu") (at 10 10)))')
+    snapshot = ('(kicad_pcb (version 20260206) (generator "pcbnew") (footprint "R" (version 20260206) '
+                '(generator "pcbnew") (generator_version "10.0") (layer "F.Cu") (at 10 10)))')
+    monkeypatch.setattr(server, "_live_for", lambda _: _Live(snapshot))
+    assert server._unsaved_changes(str(board)) == []
+    monkeypatch.setattr(server, "_live_for", lambda _: _Live(snapshot.replace("(at 10 10)", "(at 12 10)")))
+    assert server._unsaved_changes(str(board))
