@@ -39,7 +39,7 @@ from .errors import KicadMcpError, NoEditorOpenError, ToolInputError
 from .footprints import FootprintIndex, footprint_warning
 from .generator import generate_pinout_schematic
 from .library import create_symbol
-from .schematic import Schematic, find_project_schematics
+from .schematic import EDIT_LOCK as SCHEMATIC_EDIT_LOCK, Schematic, find_project_schematics
 from .session import SESSION, translate
 from .symbols import SymbolIndex
 from . import wiring
@@ -156,6 +156,17 @@ def tool_result(fn):
                 "message": str(exc),
                 "traceback": traceback.format_exc()[-2000:],
             })
+
+    return wrapper
+
+
+def schematic_edit(fn):
+    """Run a tool that writes schematics while holding the edit lock: one such edit at a time."""
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with SCHEMATIC_EDIT_LOCK:
+            return fn(*args, **kwargs)
 
     return wrapper
 
@@ -880,6 +891,7 @@ def get_part_offers(part_number: str, provider: str | None = None) -> dict:
 
 
 @mcp.tool(annotations=EDIT_WEB)
+@schematic_edit
 @tool_result
 def import_lcsc_part(project: str, lcsc: str | list[str], library: str = "LCSC", model: bool = True,
                      overwrite: bool = False, place: dict | None = None) -> dict:
@@ -967,6 +979,7 @@ def price_bom(schematic: str, boards: int = 1, provider: str = "auto", variant: 
 
 
 @mcp.tool(annotations=EDIT_WEB)
+@schematic_edit
 @tool_result
 def assign_lcsc_parts(schematic: str, references: list[str] | None = None, basic_only: bool = True,
                       apply: bool = False, overwrite: bool = False, variant: str | None = None) -> dict:
@@ -1156,6 +1169,7 @@ def list_project_templates() -> dict:
 
 
 @mcp.tool(annotations=EDIT)
+@schematic_edit
 @tool_result
 def create_project(directory: str, name: str, template: str | None = None, title: str = "",
                    company: str = "", revision: str = "", paper: str = "A4", copper_layers: int = 2,
@@ -1179,6 +1193,7 @@ def create_project(directory: str, name: str, template: str | None = None, title
 
 
 @mcp.tool(annotations=ADD)
+@schematic_edit
 @tool_result
 def add_hierarchical_sheet(parent: str, name: str, file: str | None = None, x: float = 50.8,
                            y: float = 50.8, width: float = 30.48, height: float | None = None,
@@ -1199,6 +1214,7 @@ def add_hierarchical_sheet(parent: str, name: str, file: str | None = None, x: f
 
 
 @mcp.tool(annotations=EDIT)
+@schematic_edit
 @tool_result
 def annotate_schematic(root: str, reset: bool = False, start: int = 1, dry_run: bool = False) -> dict:
     """Annotate a whole project from its root schematic: R? becomes R1, U? U3, on every sheet.
@@ -1418,6 +1434,7 @@ def get_library_footprint(lib_id: str, project_dir: str | None = None) -> dict:
 
 
 @mcp.tool(annotations=EDIT)
+@schematic_edit
 @tool_result
 def create_pinout_schematic(
     output: str,
@@ -1453,6 +1470,7 @@ def create_pinout_schematic(
 
 
 @mcp.tool(annotations=ADD)
+@schematic_edit
 @tool_result
 def add_symbol_to_schematic(
     path: str,
@@ -1521,6 +1539,7 @@ def add_symbol_to_schematic(
 
 
 @mcp.tool(annotations=EDIT)
+@schematic_edit
 @tool_result
 def label_pins(
     path: str,
@@ -1549,6 +1568,7 @@ def label_pins(
 
 
 @mcp.tool(annotations=SET)
+@schematic_edit
 @tool_result
 def set_symbol_fields(
     path: str,
@@ -1575,6 +1595,7 @@ def set_symbol_fields(
 
 
 @mcp.tool(annotations=EDIT)
+@schematic_edit
 @tool_result
 def remove_symbols(
     path: str,
@@ -1604,6 +1625,7 @@ def remove_symbols(
 
 
 @mcp.tool(annotations=EDIT)
+@schematic_edit
 @tool_result
 def disconnect_pins(
     path: str,
@@ -1640,6 +1662,7 @@ def disconnect_pins(
 
 
 @mcp.tool(annotations=EDIT)
+@schematic_edit
 @tool_result
 def rename_labels(path: str, renames: dict[str, str], dry_run: bool = False) -> dict:
     """Rename nets on a .kicad_sch by renaming their labels, e.g. {"IN3": "IN1", "IN4": "IN2"}.
@@ -1664,6 +1687,7 @@ def rename_labels(path: str, renames: dict[str, str], dry_run: bool = False) -> 
 
 
 @mcp.tool(annotations=EDIT)
+@schematic_edit
 @tool_result
 def edit_notes(path: str, replacements: dict[str, str], dry_run: bool = False) -> dict:
     """Rewrite text in a sheet's notes -- free text and text boxes -- e.g. {"spare GPIO8, 9": "spare GPIO35-42"}.
@@ -1687,6 +1711,7 @@ def edit_notes(path: str, replacements: dict[str, str], dry_run: bool = False) -
 
 
 @mcp.tool(annotations=EDIT)
+@schematic_edit
 @tool_result
 def move_symbol_fields(
     path: str,
@@ -1714,6 +1739,7 @@ def move_symbol_fields(
 
 
 @mcp.tool(annotations=EDIT)
+@schematic_edit
 @tool_result
 def route_nets(
     path: str,
@@ -1740,6 +1766,7 @@ def route_nets(
 
 
 @mcp.tool(annotations=ADD)
+@schematic_edit
 @tool_result
 def mark_pins_unused(
     path: str,
@@ -1767,6 +1794,7 @@ def mark_pins_unused(
 
 
 @mcp.tool(annotations=EDIT)
+@schematic_edit
 @tool_result
 def rewire_power_symbol(path: str, old_lib_id: str, new_lib_id: str, project_dir: str | None = None) -> dict:
     """Repoint every instance of one power symbol to another, e.g. power:VDD to power:+3V3.
@@ -1783,6 +1811,7 @@ def rewire_power_symbol(path: str, old_lib_id: str, new_lib_id: str, project_dir
 
 
 @mcp.tool(annotations=ADD)
+@schematic_edit
 @tool_result
 def add_decoupling_capacitors(
     path: str,

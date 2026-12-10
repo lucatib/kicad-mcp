@@ -19,6 +19,7 @@ from . import cli as kcli
 from . import hierarchy, sexpr
 from .errors import ToolInputError
 from .generator import SchematicBuilder
+from .schematic import StaleSchematicError, current_digest, text_digest, write_checked
 from .sexpr import Sym, make
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._+-]*$")
@@ -196,7 +197,9 @@ def add_sheet(install, parent: str | Path, name: str, file: str | None = None, x
         if p.get("direction", "passive") not in DIRECTIONS:
             raise ToolInputError(f"Pin {p.get('name')!r}: direction {p.get('direction')!r}.",
                                  remedy="Use " + ", ".join(DIRECTIONS) + ".")
-    tree = sexpr.parse(parent.read_text(encoding="utf-8"))
+    parent_text = parent.read_text(encoding="utf-8")
+    loaded = text_digest(parent_text)
+    tree = sexpr.parse(parent_text)
     names = {str(sexpr.value(s, "uuid", "")): _sheet_prop(s, "Sheetname") for s in sexpr.children(tree, "sheet")}
     if name in names.values():
         raise ToolInputError(f"{parent.name} already has a sheet named {name!r}.", remedy="Pick another name.")
@@ -243,7 +246,7 @@ def add_sheet(install, parent: str | Path, name: str, file: str | None = None, x
     at = next((i for i, n in enumerate(tree) if isinstance(n, list) and n and n[0] == Sym("sheet_instances")),
               len(tree))
     tree[at:at] = [*wiring, node]
-    parent.write_text(sexpr.dumps(tree), encoding="utf-8")
+    write_checked(parent, sexpr.dumps(tree), loaded)
 
     child = parent.parent / file
     created = False
@@ -260,8 +263,12 @@ def add_sheet(install, parent: str | Path, name: str, file: str | None = None, x
         at = next(i for i, n in enumerate(child_tree) if isinstance(n, list) and n and n[0] == Sym("sheet_instances"))
         child_tree[at:at] = labels
         child.parent.mkdir(parents=True, exist_ok=True)
-        child.write_text(sexpr.dumps(child_tree), encoding="utf-8")
-        created = True
+        try:
+            with child.open("x", encoding="utf-8") as fh:  # never over a file made meanwhile
+                fh.write(sexpr.dumps(child_tree))
+            created = True
+        except FileExistsError:
+            created = False
     return {"parent": str(parent), "sheet": name, "file": str(child), "created_file": created,
             "uuid": sheet_uuid, "page": page, "pins": [p["name"] for p in pins],
             "instance_paths": [f"{pp}/{sheet_uuid}" for pp in parent_paths]}
@@ -305,6 +312,8 @@ def annotate(root: str | Path, reset: bool = False, start: int = 1, dry_run: boo
     """
     root = Path(root).resolve()
     uses, trees = hierarchy._walk(root)
+    # what each file held when read, so a sheet saved in KiCad meanwhile is not overwritten
+    loaded = {key: current_digest(path) for key, (path, tree) in trees.items() if tree is not None}
     if not trees:
         raise ToolInputError(f"Cannot read {root}.")
     project = root.stem
@@ -358,10 +367,15 @@ def annotate(root: str | Path, reset: bool = False, start: int = 1, dry_run: boo
                 prop[2] = new
         changes.append({"file": Path(path).name, "sheet_path": str(pnode[1]), "from": old, "to": new})
     if not dry_run:
-        written = set()
-        for _, (path, tree) in trees.items():
-            if tree is not None and any(c["file"] == Path(path).name for c in changes) and path not in written:
-                Path(path).write_text(sexpr.dumps(tree), encoding="utf-8")
-                written.add(path)
+        touched = {c["file"] for c in changes}
+        to_write = [(key, path, tree) for key, (path, tree) in trees.items()
+                    if tree is not None and Path(path).name in touched]
+        # check every sheet before writing any, so a changed one leaves the project as it was
+        stale = [Path(path).name for key, path, _ in to_write if current_digest(path) != loaded[key]]
+        if stale:
+            raise StaleSchematicError(f"{', '.join(stale)} changed on disk after annotation read the "
+                                      "project; nothing was written.")
+        for key, path, tree in to_write:
+            write_checked(path, sexpr.dumps(tree), loaded[key])
     return {"root": str(root), "project": project, "annotated": len(changes), "changes": changes[:300],
             "dry_run": dry_run}

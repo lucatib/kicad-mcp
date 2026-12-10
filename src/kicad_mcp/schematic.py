@@ -9,6 +9,8 @@ Everything here is read-only. Generation lives in `generator.py`.
 
 from __future__ import annotations
 
+import hashlib
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -83,12 +85,47 @@ def _instance(node: sexpr.SExpr) -> SymbolInstance:
     )
 
 
+# Schematic edits run one at a time in this process. Tool calls run on worker
+# threads, and two edits that each read the hierarchy before either saves could
+# both pick R5, or the second could write over the first.
+EDIT_LOCK = threading.RLock()
+
+
+class StaleSchematicError(ToolInputError):
+    remedy = ("Read the schematic again and redo the edit. If it is open in KiCad, "
+              "save it there first, and use File > Revert after the edit.")
+
+
+def text_digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def current_digest(path: str | Path) -> str | None:
+    try:
+        return text_digest(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+
+
+def write_checked(path: str | Path, text: str, loaded: str | None) -> None:
+    """Write `path` only if it still holds what was read (`loaded`, a text_digest).
+
+    KiCad, or another process, may have saved the file since: writing then
+    would silently drop their change. None means a new file, written as is.
+    """
+    if loaded is not None and current_digest(path) != loaded:
+        raise StaleSchematicError(f"{Path(path).name} changed on disk after this edit read it "
+                                  "(saved in KiCad or by another edit); nothing was written.")
+    Path(path).write_text(text, encoding="utf-8")
+
+
 class Schematic:
     """A parsed `.kicad_sch`."""
 
-    def __init__(self, path: Path, tree: sexpr.SExpr) -> None:
+    def __init__(self, path: Path, tree: sexpr.SExpr, loaded: str | None = None) -> None:
         self.path = path
         self.tree = tree
+        self.loaded = loaded  # text_digest of the file as read, for write_checked
 
     @classmethod
     def load(cls, path: str | Path) -> "Schematic":
@@ -103,14 +140,15 @@ class Schematic:
                 f"Not a schematic file: {p.name}",
                 remedy="Schematic files have the .kicad_sch extension.",
             )
+        text = p.read_text(encoding="utf-8")
         try:
-            tree = sexpr.parse(p.read_text(encoding="utf-8"))
+            tree = sexpr.parse(text)
         except SyntaxError as exc:
             raise ToolInputError(
                 f"Could not parse {p.name}: {exc}",
                 remedy="The file may be corrupt or from an incompatible KiCad version.",
             ) from exc
-        return cls(p, tree)
+        return cls(p, tree, text_digest(text))
 
     # --- header ---------------------------------------------------------
 
