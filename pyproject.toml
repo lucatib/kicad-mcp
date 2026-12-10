@@ -33,7 +33,9 @@ testpaths = ["tests"]
 # suite with `pytest -m ""`. A later -m on the command line replaces this one.
 # -n auto runs the suite on up to 8 processes (tests/conftest.py caps it): it
 # mostly waits on kicad-cli. Pass -n0 to run in one process, e.g. to debug.
-addopts = "-m 'not slow' -n auto"
+# --dist loadgroup keeps tests marked xdist_group("x") on one worker, so a
+# costly module fixture they share (test_fab's package) is built once.
+addopts = "-m 'not slow' -n auto --dist loadgroup"
 markers = [
     "requires_kicad: needs a KiCad installation present",
     "requires_running_kicad: needs KiCad running with the IPC server enabled",
