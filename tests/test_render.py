@@ -64,7 +64,8 @@ def test_render_defaults_outside_the_project(fake_cli):
     out = cli.render_pcb(INSTALL, board)
 
     assert Path(out["output_file"]).parent != board.parent
-    assert Path(out["output_file"]).name == "b-top.png"
+    name = Path(out["output_file"]).name
+    assert name.startswith("b-") and name.endswith("-top.png")  # b-<board path hash>-top.png
 
 
 @pytest.mark.parametrize("kwargs", [

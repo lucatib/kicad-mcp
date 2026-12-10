@@ -201,6 +201,8 @@ def export_pcb(install, board: str | Path, fmt: str, output: str | Path | None =
     args.append(str(src))
 
     before = _snapshot(out) if kind == "dir" else {}
+    # a file already there may be an earlier export: only one this run wrote counts
+    stamp_before = _stamp(out) if kind != "dir" else None
     result = kcli.run_cli(install, args, timeout=timeout)
     result["stdout"] = "\n".join(result["stdout"].splitlines()[-12:])
     if kind == "dir":
@@ -209,7 +211,7 @@ def export_pcb(install, board: str | Path, fmt: str, output: str | Path | None =
         result["files"] = files
         ok = bool(files)
     else:
-        ok = out.is_file()
+        ok = out.is_file() and _stamp(out) != stamp_before
         result["output_file"] = str(out) if ok else None
         if ok:
             result["size_bytes"] = out.stat().st_size
@@ -220,6 +222,15 @@ def export_pcb(install, board: str | Path, fmt: str, output: str | Path | None =
     if not result["ok"] and not result["stderr"]:
         result["remedy"] = "kicad-cli wrote nothing; check the board opens in KiCad 10."
     return result
+
+
+def _stamp(path: Path) -> tuple[int, int] | None:
+    """When and how big `path` is, or None: tells a file this run wrote from one left by an earlier run."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
 
 
 def _snapshot(folder: Path) -> dict[Path, int]:

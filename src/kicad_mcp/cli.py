@@ -9,7 +9,10 @@ and footprints, which is enough to reason about a design without a GUI.
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
+import os
+import uuid
 import re
 import subprocess
 import tempfile
@@ -18,6 +21,7 @@ from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 
+from . import hierarchy
 from .errors import CliError, ToolInputError
 
 DEFAULT_TIMEOUT = 180
@@ -219,11 +223,12 @@ def export_netlist(
 ) -> dict:
     src = _require_file(schematic, ".kicad_sch")
     out = Path(output) if output else src.with_suffix(".net.xml" if fmt == "kicadxml" else ".net")
+    staged = _staging(out)
     result = run_cli(
         install, ["sch", "export", "netlist", "--format", fmt, *_variant_args(src, variant),
-                  "-o", str(out), str(src)]
+                  "-o", str(staged), str(src)]
     )
-    result["output_file"] = str(out) if out.is_file() else None
+    result["output_file"] = str(out) if _publish(staged, out) else None
     return result
 
 
@@ -286,12 +291,17 @@ def run_erc(install, schematic: str | Path, output: str | Path | None = None,
             fmt: str = "report", severity_all: bool = False) -> dict:
     src = _require_file(schematic, ".kicad_sch")
     out = Path(output) if output else src.with_suffix(".erc.rpt" if fmt == "report" else ".erc.json")
-    args = ["sch", "erc", "--format", fmt, "-o", str(out), str(src)]
+    staged = _staging(out)
+    args = ["sch", "erc", "--format", fmt, "-o", str(staged), str(src)]
     if severity_all:
         args.insert(2, "--severity-all")
     result = run_cli(install, args)
-    result["report_file"] = str(out) if out.is_file() else None
-    if out.is_file():
+    published = _publish(staged, out)
+    result["report_file"] = str(out) if published else None
+    if not published:
+        result["note"] = (f"kicad-cli produced no ERC report (its stderr says why); any report already at {out} "
+                          "is from an earlier run and was left untouched.")
+    else:
         try:
             result["report"] = out.read_text(encoding="utf-8", errors="replace")[:20000]
         except OSError:  # pragma: no cover
@@ -387,11 +397,12 @@ def export_bom(install, schematic: str | Path, output: str | Path | None = None,
     if exclude_dnp:
         extra.append("--exclude-dnp")
     out.parent.mkdir(parents=True, exist_ok=True)
+    staged = _staging(out)
     result = run_cli(install, ["sch", "export", "bom", *extra, *_variant_args(src, variant),
-                               "-o", str(out), str(src)])
+                               "-o", str(staged), str(src)])
     result["variant"] = variant
-    result["output_file"] = str(out) if out.is_file() else None
-    if out.is_file():
+    result["output_file"] = str(out) if _publish(staged, out) else None
+    if result["output_file"]:
         result["references_fixed"] = _fix_bom_references(install, src, out, variant)
         try:
             result["preview"] = out.read_text(encoding="utf-8", errors="replace")[:8000]
@@ -440,13 +451,17 @@ def render_pcb(install, board: str | Path, output: str | Path | None = None,
     if output:
         out = Path(output)
     else:
-        out = Path(tempfile.gettempdir()) / "kicad-mcp-renders" / f"{src.stem}-{side}.png"
+        # one file per board, not per board name: two boards called main.kicad_pcb
+        # in different projects must not hand each other their renders
+        tag = hashlib.sha1(os.path.normcase(str(src.resolve())).encode()).hexdigest()[:8]
+        out = Path(tempfile.gettempdir()) / "kicad-mcp-renders" / f"{src.stem}-{tag}-{side}.png"
     if out.suffix.lower() not in (".png", ".jpg", ".jpeg"):
         raise ToolInputError(f"Cannot render to {out.name}.",
                              remedy="Use a .png, .jpg or .jpeg output file.")
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    args = ["pcb", "render", "-o", str(out), "--side", side, "--width", str(width),
+    staged = _staging(out)
+    args = ["pcb", "render", "-o", str(staged), "--side", side, "--width", str(width),
             "--height", str(height), "--quality", quality, "--zoom", str(zoom),
             *_variant_args(src, variant)]
     if rotate:
@@ -457,8 +472,51 @@ def render_pcb(install, board: str | Path, output: str | Path | None = None,
     result = run_cli(install, args)
     # kicad-cli prints a line per layer it builds; only the verdict matters.
     result["stdout"] = "\n".join(result["stdout"].splitlines()[-3:])
-    result["output_file"] = str(out) if out.is_file() else None
+    result["output_file"] = str(out) if _publish(staged, out) else None
+    if result["output_file"] is None:
+        result["note"] = "kicad-cli produced no image; any file already at the output path is not from this run."
     return result
+
+
+def _staging(out: Path) -> Path:
+    """A file beside `out` for one kicad-cli run, with the same extension (kicad-cli picks the format by it)."""
+    return out.with_name(f"{out.stem}.{os.getpid()}-{uuid.uuid4().hex[:8]}.part{out.suffix}")
+
+
+def _publish(staged: Path, out: Path, check=None) -> bool:
+    """Move this run's output over `out` only if kicad-cli wrote it and it passes `check`.
+
+    Otherwise `out` is left as it was, and the caller must not report it: a file
+    there is from an earlier run, maybe of another board.
+    """
+    try:
+        ok = staged.is_file() and staged.stat().st_size > 0 and (check is None or check(staged))
+        if ok:
+            os.replace(staged, out)
+        return ok
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _is_drc_report(path: Path) -> bool:
+    try:
+        report = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(report, dict) and isinstance(report.get("violations"), list)
+
+
+def _sheets_kicad_cannot_load(board: Path) -> tuple[Path, list[str]]:
+    """The board's root schematic, and the sheets of its hierarchy that are missing or unreadable.
+
+    kicad-cli skips a child sheet it cannot load and still counts zero parity
+    issues, which reads as a clean comparison.
+    """
+    root = board.with_suffix(".kicad_sch")
+    if not root.is_file():
+        return root, [str(root)]
+    _, trees = hierarchy._walk(root)  # noqa: SLF001
+    return root, sorted(str(path) for path, tree in trees.values() if tree is None)
 
 
 def summarize_drc_report(report: dict, violation_type: str | None = None,
@@ -516,15 +574,30 @@ def pcb_drc(install, board: str | Path, output: str | Path | None = None,
     src = _require_file(board, ".kicad_pcb")
     out = Path(output) if output else src.with_suffix(".drc.json")
     args = ["pcb", "drc", "--format", "json"]
+    parity_unavailable = None
     if schematic_parity:
-        args.append("--schematic-parity")
+        root, broken = _sheets_kicad_cannot_load(src)
+        if broken:
+            parity_unavailable = {
+                "reason": ("the board's schematic is missing" if broken == [str(root)]
+                           else "sheets of the schematic are missing or unreadable, and kicad-cli would skip them"),
+                "sheets": broken}
+        else:
+            args.append("--schematic-parity")
     if refill_zones:
         args.append("--refill-zones")
-    result = run_cli(install, [*args, "-o", str(out), str(src)])
-    result["report_file"] = str(out) if out.is_file() else None
-    try:
-        report = json.loads(out.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return result  # kicad-cli's stderr says why there is no report
+    staged = _staging(out)
+    result = run_cli(install, [*args, "-o", str(staged), str(src)])
+    if not _publish(staged, out, _is_drc_report):
+        result["report_file"] = None
+        result["note"] = ("kicad-cli produced no DRC report (its stderr says why); any report already at "
+                          f"{out} is from an earlier run and was left untouched.")
+        return result
+    result["report_file"] = str(out)
+    report = json.loads(out.read_text(encoding="utf-8"))
     result.update(summarize_drc_report(report, violation_type, severity, limit))
+    if parity_unavailable:
+        result["schematic_parity_count"] = None
+        result["schematic_parity_by_type"] = None
+        result["schematic_parity_unavailable"] = parity_unavailable
     return result
