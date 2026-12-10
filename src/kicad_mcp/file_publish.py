@@ -1,4 +1,11 @@
-"""Publish complete output files without weakening destination access controls."""
+"""Publish complete output files without weakening destination access controls.
+
+Staging beside the destination lets us publish a complete file atomically.
+A rename installs the staged file with its own metadata. For example, a file
+created with mode 0644 could replace a private 0600 report. Preserving access
+requires checking ownership and ACLs as well as mode bits, so we leave the
+original in place if the platform cannot verify equivalent access controls.
+"""
 
 from __future__ import annotations
 
@@ -44,6 +51,7 @@ def _windows_has_acls(directory: Path) -> bool:
 
 
 def private_mkdtemp(*, prefix: str, directory: Path | None = None) -> Path:
+    """Keep output private while KiCad or the editor is writing it."""
     parent = Path(tempfile.gettempdir()) if directory is None else directory
     if sys.platform == "win32":
         if not _supports_private_directories(sys.platform, sys.version_info[:3]):
@@ -56,6 +64,7 @@ def private_mkdtemp(*, prefix: str, directory: Path | None = None) -> Path:
             info = folder.lstat()
             if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o077:
                 raise PermissionError("The staging directory does not have private permissions.")
+            # An inherited macOS ACL can grant access even with mode 0700.
             if sys.platform == "darwin" and _macos_acl(ctypes.CDLL(None, use_errno=True), folder) is not None:
                 raise PermissionError("The staging directory inherited a macOS ACL. Choose a different folder.")
         except OSError:
@@ -86,6 +95,7 @@ def _macos_acl(libc, path: Path) -> bytes | None:
     size = libc.acl_size
     size.argtypes = [ctypes.c_void_p]
     size.restype = ctypes.c_ssize_t
+    # The binary representation retains flags that the text formatter omits.
     copy = libc.acl_copy_ext
     copy.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ssize_t]
     copy.restype = ctypes.c_ssize_t
@@ -172,7 +182,9 @@ def _copy_windows_access(source: Path, staged: Path) -> None:
     set_security.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_void_p]
     set_security.restype = wintypes.BOOL
     basic_fields = 0x17  # Owner, primary group, DACL and mandatory integrity label.
-    access_fields = basic_fields | 0x20 | 0x40  # Also resource attributes and central access policy.
+    # Resource attributes and central policy can restrict access on managed
+    # shares. Verify those fields too, even if setting them requires privileges.
+    access_fields = basic_fields | 0x20 | 0x40
 
     def descriptor(path: Path, fields: int) -> bytes:
         size = wintypes.DWORD()
@@ -196,16 +208,22 @@ def _copy_windows_access(source: Path, staged: Path) -> None:
 
 
 def _publish_new_file(staged: Path, destination: Path) -> None:
+    """Publish a complete file only if the destination is still free."""
     if sys.platform == "win32":
+        # Windows rename already refuses to overwrite an existing entry.
         staged.rename(destination)
         return
 
     try:
+        # A POSIX rename could overwrite a file created after the existence
+        # check. A hard link publishes the staged bytes only if the name is free.
         os.link(staged, destination)
         return
     except OSError as exc:
         if exc.errno not in (errno.ENOTSUP, errno.ENOSYS, errno.EPERM):
             raise
+        # Where hard links are unavailable, an exclusive rename keeps the
+        # same guarantee without writing partial output to the destination.
         libc = ctypes.CDLL(None, use_errno=True)
         if sys.platform.startswith("linux") and hasattr(libc, "renameat2"):
             rename = libc.renameat2
@@ -238,6 +256,7 @@ def publish_file(staged: Path, destination: Path) -> None:
     if not stat.S_ISREG(info.st_mode):
         raise PermissionError(f"{destination.name} is not a regular output file.")
     if sys.platform == "win32":
+        # Even identical security descriptors cannot preserve per-file encryption.
         if info.st_file_attributes & stat.FILE_ATTRIBUTE_ENCRYPTED:
             raise PermissionError(f"{destination.name} is EFS-encrypted. Choose another destination.")
         if not os.access(destination, os.W_OK):
