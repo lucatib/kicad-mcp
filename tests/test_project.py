@@ -86,3 +86,27 @@ def test_annotate_reset_and_dry_run(install, tmp_path):
     assert sorted(c["to"] for c in dry["changes"]) == ["R1", "R2"] and root.read_text() == before
     project.annotate(root, reset=True)
     assert '"R1"' in root.read_text() and '"R9"' not in root.read_text()
+
+
+def test_annotate_writes_nothing_if_a_sheet_changed_meanwhile(install, tmp_path, monkeypatch):
+    from kicad_mcp.editor import SchematicEditor
+    from kicad_mcp.schematic import StaleSchematicError
+    from kicad_mcp.symbols import SymbolIndex
+    project.create_project(install, tmp_path, "s")
+    root = tmp_path / "s.kicad_sch"
+    index = SymbolIndex(install, tmp_path)
+    e = SchematicEditor.load(root)
+    e.place_symbol(index, "Device:R", {"1": "A", "2": "B"}, reference="R7", value="1k")
+    e.save()
+    real = project.current_digest
+    calls = {"n": 0}
+
+    def saved_in_kicad_after_reading(path):
+        calls["n"] += 1
+        return real(path) if calls["n"] == 1 else "changed"
+
+    monkeypatch.setattr(project, "current_digest", saved_in_kicad_after_reading)
+    before = root.read_text()
+    with pytest.raises(StaleSchematicError):
+        project.annotate(root, reset=True)
+    assert root.read_text() == before

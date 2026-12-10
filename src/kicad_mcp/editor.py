@@ -24,7 +24,7 @@ from .generator import (
     GRID, LABEL_STUB, Join, PlacedSymbol, SchematicBuilder, _local_points, _normalise_key,
     _property, _snap, classify_net,
 )
-from .schematic import LABEL_KINDS, NOTE_KINDS, Schematic
+from .schematic import LABEL_KINDS, NOTE_KINDS, Schematic, text_digest, write_checked
 from .sexpr import Sym
 from .symbols import PinInfo, SymbolIndex, _natural_key, definition_pins
 
@@ -56,14 +56,15 @@ Box = tuple[float, float, float, float]  # x0, y0, x1, y1 in canvas mm
 class SchematicEditor:
     """Loads a `.kicad_sch`, appends content, writes it back."""
 
-    def __init__(self, path: Path, tree: sexpr.SExpr) -> None:
+    def __init__(self, path: Path, tree: sexpr.SExpr, loaded: str | None = None) -> None:
         self.path = Path(path)
         self.tree = tree
+        self.loaded = loaded
 
     @classmethod
     def load(cls, path: str | Path) -> "SchematicEditor":
         sch = Schematic.load(path)
-        return cls(sch.path, sch.tree)
+        return cls(sch.path, sch.tree, sch.loaded)
 
     # --- identity -------------------------------------------------------
 
@@ -1314,7 +1315,10 @@ class SchematicEditor:
         self.tree.extend(trailing)
 
     def save(self) -> Path:
-        self.path.write_text(sexpr.dumps(self.tree), encoding="utf-8")
+        """Write the edit, refusing if the file changed on disk since it was loaded."""
+        text = sexpr.dumps(self.tree)
+        write_checked(self.path, text, self.loaded)
+        self.loaded = text_digest(text)  # a second save checks against this one
         return self.path
 
 
