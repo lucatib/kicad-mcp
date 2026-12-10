@@ -29,3 +29,16 @@ def test_schematic_pin_map_reports_exact_pin_and_peer(monkeypatch):
         "pins": [{"pin": "12", "name": "GPIO8", "net": "/CLK", "peers": [peer]}],
     }
     assert server.schematic_pin_map("board.kicad_sch", "U3")["error"] == "ToolInputError"
+
+def test_schematic_pin_map_filter_matches_pin_name_number_and_net(monkeypatch):
+    monkeypatch.setattr(server, "_read_schematic_netlist", lambda *_: {
+        "components": [{"reference": "U1"}],
+        "nets": [
+            {"name": "/IO/CLK", "nodes": [{"reference": "U1", "pin": "12", "function": "GPIO8"}]},
+            {"name": "/IO/DATA", "nodes": [{"reference": "U1", "pin": "13", "function": "GPIO9"}]},
+        ],
+    })
+    for pattern in ("12", "gpio8", "clk", "/IO/CL*"):
+        result = server.schematic_pin_map("board.kicad_sch", "U1", match=pattern)
+        assert [row["pin"] for row in result["pins"]] == ["12"]
+    assert server.schematic_pin_map("board.kicad_sch", "U1", match="missing")["pins"] == []

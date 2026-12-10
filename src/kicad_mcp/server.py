@@ -565,12 +565,17 @@ def _read_schematic_netlist(path: str, variant: str | None) -> dict:
 
 @mcp.tool(annotations=READ)
 @tool_result
-def schematic_pin_map(path: str, reference: str, variant: str | None = None) -> dict:
+def schematic_pin_map(path: str, reference: str, variant: str | None = None,
+                      match: str | None = None) -> dict:
     """Map a component's netlisted pins to nets and peer pins.
 
     Use a full reference such as U1. Pin names come from the schematic
-    symbol. Pins omitted by the KiCad netlist do not appear in this map.
+    symbol. Use `match` to filter by pin number, pin name or net (case-insensitive
+    glob, e.g. GPIO*). Only pins present in the KiCad netlist are shown.
     """
+    from fnmatch import fnmatchcase
+
+    pattern = match.casefold() if match else None
     data = _read_schematic_netlist(path, variant)
     if "error" in data:
         return data
@@ -580,7 +585,10 @@ def schematic_pin_map(path: str, reference: str, variant: str | None = None) -> 
     pins = []
     for net in data["nets"]:
         for node in net["nodes"]:
-            if node["reference"] == reference:
+            if node["reference"] != reference:
+                continue
+            candidates = (node["pin"], node["function"], net["name"], net["name"].rsplit("/", 1)[-1])
+            if pattern is None or any(fnmatchcase(value.casefold(), pattern) for value in candidates):
                 pins.append({"pin": node["pin"], "name": node["function"], "net": net["name"],
                              "peers": [peer for peer in net["nodes"] if peer != node]})
     pins.sort(key=lambda row: (0, int(row["pin"])) if row["pin"].isdigit() else (1, row["pin"]))
