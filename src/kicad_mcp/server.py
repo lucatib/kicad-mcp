@@ -1261,28 +1261,40 @@ def diff_revisions(new: str, old: str, output_dir: str | None = None, visual: bo
 @mcp.tool()
 @tool_result
 def import_orcad(source: str, output_dir: str | None = None, project_name: str | None = None,
-                 overwrite: bool = False) -> dict:
-    """Convert an OrCAD Capture design (.DSN) into a KiCad project, checked net by net. Works with KiCad closed.
+                 overwrite: bool = False, board: str | bool | None = None) -> dict:
+    """Convert an OrCAD Capture design (.DSN) and its OrCAD Layout board (.MAX) into a KiCad project, checked net by net. Works with KiCad closed.
 
     `source` is the .DSN (or the folder holding it). Every page becomes a sheet
     under a root sheet; symbols go into the project library <name>.kicad_sym
     (multi-unit packages as KiCad units, Capture's invisible power pins as
     hidden power pins); globals become power symbols, ports and off-page
-    connectors global labels, net aliases labels. Footprints are mapped from
-    the OrCAD Layout names (SM/R_0603, SOG.050/8/..., CPCYL1/...) to KiCad's
-    libraries where a rule knows them; the OrCAD name stays in the
-    OrCAD_Footprint field and the unmapped ones are listed.
+    connectors global labels, net aliases labels. Capture stores which wire
+    each pin sits on and which net each wire belongs to; KiCad's own netlist
+    of the result is compared with that, pin by pin.
 
-    Capture stores which wire each pin sits on and which net each wire
-    belongs to; KiCad's own netlist of the result is compared with that, pin
-    by pin: `aligned` is true only when every net matches. The project goes
-    to `output_dir` (default `<name>_kicad` beside the .DSN), which must be
-    empty unless `overwrite`. The full report is `import_report.json` there.
-    The board (OrCAD Layout .MAX) is not read: build it with
-    update_board_from_schematic.
+    The board: `board` is the Layout .MAX; by default the one beside the .DSN
+    with the same name (backups ignored) is used, and board=False skips it.
+    Every part is placed as Layout has it, with its own pads (shapes, sizes,
+    drills, mask openings from its padstacks), silkscreen, assembly drawing
+    and place outline (as courtyard); tracks, vias (free vias included),
+    copper areas and pours (filled), the outline and the free drawing follow,
+    and the project gets Layout's spacing rule. Its footprints go into the
+    project library <name>.pretty, and the schematic's Footprint fields point
+    there. Pads take their nets from the schematic, so board and schematic
+    agree by construction; the report lists where Layout's own nets disagree,
+    KiCad's schematic parity and DRC. Parts only on the board (mounting
+    holes, a display) are board-only footprints.
+
+    Without a board, footprints are mapped from the Layout names (SM/R_0603,
+    SOG.050/8/..., CPCYL1/...) to KiCad's libraries where a rule knows them;
+    the OrCAD name stays in the OrCAD_Footprint field and the unmapped ones
+    are listed. `aligned` is true only when every net matches (and, with a
+    board, parity is clean). The project goes to `output_dir` (default
+    `<name>_kicad` beside the .DSN), which must be empty unless `overwrite`.
+    The full report is `import_report.json` there.
     """
     return _orcad_importer.convert(install(), source, output_dir=output_dir, project_name=project_name,
-                                   overwrite=overwrite)
+                                   overwrite=overwrite, board=board)
 
 
 # --- symbol libraries ----------------------------------------------------

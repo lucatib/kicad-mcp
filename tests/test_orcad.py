@@ -114,7 +114,7 @@ DSN = os.environ.get("KICAD_MCP_ORCAD_DSN")
 def test_import_real_design(tmp_path):
     from kicad_mcp.discovery import find_install
     from kicad_mcp.orcad import importer
-    report = importer.convert(find_install(), DSN, tmp_path / "out", overwrite=True)
+    report = importer.convert(find_install(), DSN, tmp_path / "out", overwrite=True, board=False)
     assert report["aligned"], json.dumps(report["netlist_check"], indent=1)[:2000]
     assert report["components"] > 0
     assert (tmp_path / "out" / "import_report.json").is_file()

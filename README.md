@@ -16,7 +16,7 @@ path from an idea to the files a fab needs:
   and a zip;
 - revision diff of boards and schematics, structural and visual, against a
   file or a git revision;
-- Altium and OrCAD Capture import, and a Python escape hatch for everything else;
+- Altium and OrCAD (Capture and Layout) import, and a Python escape hatch for everything else;
 - stdio, or HTTP for clients on other machines.
 
 Verified with KiCad 10.0.6, 10.0.7 and 10.0.8 (`kicad-python` 0.7.1/0.8.0, `mcp` 2.x).
@@ -86,6 +86,32 @@ needs `--token` (or `KICAD_MCP_TOKEN`): clients then send
 `KICAD_MCP_TRANSPORT`, `KICAD_MCP_HOST`, `KICAD_MCP_PORT` and `KICAD_MCP_PATH`.
 Put it behind TLS (a reverse proxy) before it leaves the LAN.
 
+For a shared server use OAuth 2.1, as the MCP authorization specification
+describes. The server is a resource server of your authorization server
+(Keycloak, Entra ID, Auth0, Okta, Authentik…):
+
+```
+.venv/bin/python -m kicad_mcp --http --host 0.0.0.0 \
+    --oauth-issuer https://login.example.com/realms/eda \
+    --oauth-resource https://cad.example.com/mcp --oauth-scopes kicad
+```
+
+- It publishes its Protected Resource Metadata (RFC 9728) at
+  `/.well-known/oauth-protected-resource/mcp`.
+- It answers unauthenticated requests with 401 and a `WWW-Authenticate`
+  header naming that metadata and the scope, so MCP clients find where to sign
+  in on their own.
+- It accepts only tokens that the issuer signed for this server: the audience
+  must be `--oauth-resource` (RFC 8707), and the token must not be expired and
+  must carry the scopes.
+- JWT access tokens are checked against the issuer's keys, which are
+  discovered through RFC 8414 or OpenID Connect and refetched when the keys
+  rotate. Opaque tokens go through introspection (RFC 7662) with
+  `--oauth-client-id` and `KICAD_MCP_OAUTH_CLIENT_SECRET`.
+- `--oauth-audience` accepts another audience, such as a client id, for
+  servers that do not support resource indicators.
+- Every option also has a `KICAD_MCP_OAUTH_*` variable.
+
 ## Tools
 
 | Area | Tools |
@@ -106,7 +132,7 @@ Put it behind TLS (a reverse proxy) before it leaves the LAN.
 | Schematic, edit | `add_symbol_to_schematic`, `label_pins`, `set_symbol_fields`, `mark_pins_unused`, `rewire_power_symbol`, `move_symbol_fields`, `add_decoupling_capacitors`, `remove_symbols`, `disconnect_pins`, `rename_labels`, `edit_notes`, `route_nets` |
 | Generation | `create_pinout_schematic` (MCU sheet from a firmware pin map) |
 | Libraries | `list_symbol_libraries`, `search_symbols`, `get_symbol_pins`, `create_library_symbol`, `search_footprints`, `get_library_footprint`, `create_library_footprint` |
-| Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included), `import_orcad` (Capture `.DSN` to a KiCad project, checked net by net) |
+| Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included), `import_orcad` (Capture `.DSN` and Layout `.MAX` to a KiCad project, checked net by net) |
 | Escape hatch | `run_kicad_script` |
 
 Resources: `kicad://status`, `kicad://templates`, `kicad://fab-capabilities`,
@@ -178,7 +204,7 @@ Queries carry only the part number or value searched.
   set `KICAD_MCP_NGSPICE`.
 - KiKit drives the panel; set `KICAD_MCP_KIKIT` if it is not on `PATH`.
 
-### OrCAD Capture
+### OrCAD Capture and Layout
 
 `import_orcad` reads a Capture `.DSN` (the OLE file Capture saves) without
 Capture: every page becomes a sheet under a root sheet, packages become KiCad
@@ -188,9 +214,20 @@ labels. OrCAD Layout footprint names (`SM/R_0603`, `SOG.050/8/...`,
 `CPCYL1/D.650/LS.300/...`) map to KiCad's libraries where a rule knows them;
 the rest are listed, with the OrCAD name kept in an `OrCAD_Footprint` field.
 The result is checked against Capture's own connectivity, pin by pin, and
-`aligned` says whether every net matches. Layout boards (`.MAX`) are not read.
-The record layout follows [OpenOrCadParser](https://github.com/Werni2A/OpenOrCadParser)
-(MIT, Dominik Wernberger).
+`aligned` says whether every net matches. The record layout follows
+[OpenOrCadParser](https://github.com/Werni2A/OpenOrCadParser) (MIT, Dominik Wernberger).
+
+The OrCAD Layout board (`.MAX`, the one beside the `.DSN`, or `board=`) comes
+too, read directly (the format was worked out for this project and checked
+against Layout's own Gerbers and drill file: every pad, via and hole lands
+where Layout put it, at its size). Each part keeps its own pads, padstacks
+(mask and paste openings included), silkscreen, assembly drawing and place
+outline (as courtyard); tracks, vias, free vias, copper areas and pours, the
+outline and the free drawing follow, and the project takes Layout's spacing
+rule. The footprints go into `<name>.pretty` and the schematic points at
+them. Pads take their nets from the schematic; where Layout's copper joins
+pads the schematic keeps apart, the report says so, with KiCad's parity and
+DRC beside it.
 
 ### Asking about a design
 

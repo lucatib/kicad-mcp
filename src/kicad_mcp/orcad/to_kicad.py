@@ -441,7 +441,8 @@ def graphic_offset(code: int, w: int, h: int, x: int, y: int) -> tuple[float, fl
 
 class SheetWriter:
     def __init__(self, design: dsn.Design, lib: SymbolLibrary, project: str, root_uuid: str, version: int,
-                 global_names: set[str], footprints: dict[str, tuple[str, str]], pin_labels: dict | None = None):
+                 global_names: set[str], footprints: dict[str, tuple[str, str]], pin_labels: dict | None = None,
+                 board_footprints: dict[str, str] | None = None):
         self.d = design
         self.lib = lib
         self.project = project
@@ -450,6 +451,7 @@ class SheetWriter:
         self.global_names = global_names
         self.footprints = footprints
         self.pin_labels = pin_labels or {}
+        self.board_footprints = board_footprints or {}
         self.pwr = 0
         self.report: dict = defaultdict(list)
 
@@ -572,6 +574,8 @@ class SheetWriter:
         fp_orcad = inst.props.get("PCB Footprint", "") or (self.d.package(inst.package, inst.library).footprint
                                                            if self.d.package(inst.package, inst.library) else "")
         fp, how = self.footprints.get(fp_orcad + "|" + inst.package, ("", ""))
+        if ref in self.board_footprints:        # the part's own footprint, read from the Layout board
+            fp, how = self.board_footprints[ref], "layout"
         node = make("symbol", make("lib_id", self.lib.lib_id(name)), make("at", pm(ox), pm(oy), angle))
         if mirror:
             node.append(make("mirror", Sym(mirror)))

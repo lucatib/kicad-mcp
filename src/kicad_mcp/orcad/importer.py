@@ -19,7 +19,8 @@ from pathlib import Path
 from .. import cli, sexpr
 from ..errors import ToolInputError
 from ..sexpr import make
-from . import dsn
+from . import board as pcb_board
+from . import dsn, layout
 from .footprints import map_footprint
 from .to_kicad import SheetWriter, SymbolLibrary, is_global_power, uid
 
@@ -217,7 +218,7 @@ def _project_json(name: str) -> str:
 
 
 def convert(install, source: str | Path, output_dir: str | Path | None = None, project_name: str | None = None,
-            overwrite: bool = False) -> dict:
+            overwrite: bool = False, board: str | Path | bool | None = None) -> dict:
     src = Path(source).expanduser()
     if src.is_dir():
         found = sorted(p for p in src.iterdir() if p.suffix.lower() == ".dsn" and p.is_file())
@@ -235,6 +236,15 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
     out.mkdir(parents=True, exist_ok=True)
     version = cli.schematic_format_version(install)
 
+    # The Layout board: given, found beside the design, or not wanted (False).
+    max_file = None
+    if board is not False:
+        max_file = Path(board).expanduser() if isinstance(board, (str, Path)) else layout.find_board(src)
+        if max_file is not None and not max_file.is_file():
+            raise ToolInputError(f"No Layout board at {max_file}.", remedy="Pass the .MAX file, or board=False.")
+    pcb_layout = layout.read(max_file) if max_file else None
+    board_fps = pcb_board.footprint_ids(pcb_layout, name) if pcb_layout else {}
+
     lib = SymbolLibrary(design, name)
     fps: dict[str, tuple[str, str]] = {}
     unmapped: dict[str, int] = defaultdict(int)
@@ -245,12 +255,12 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
             key = orc_fp + "|" + inst.package
             if key not in fps:
                 fps[key] = map_footprint(orc_fp, inst.package)
-            if not fps[key][0]:
+            if not fps[key][0] and inst.reference not in board_fps:
                 unmapped[orc_fp or "(none)"] += 1
     root_uuid = uid("root", name)
     orc_nets = orcad_netlist(design)
     writer = SheetWriter(design, lib, name, root_uuid, version, _global_names(design), fps,
-                         shared_pin_labels(design, orc_nets))
+                         shared_pin_labels(design, orc_nets), board_footprints=board_fps)
     files = []
     sheet_nodes = []
     for i, page in enumerate(design.pages):
@@ -292,12 +302,19 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
 
     # check: KiCad's netlist against Capture's own
     from ..altium.verify import schematic_pin_nets
+    kicad_nets = None
     try:
         kicad_nets = schematic_pin_nets(install, root_file)
         check = compare(orc_nets, kicad_nets)
     except cli.CliError as exc:
         check = {"error": str(exc)}
     erc = _erc(install, root_file)
+    refs_all = {i.reference for p in design.pages for i in p.instances}
+    board_report = None
+    if pcb_layout is not None:
+        fields = _symbol_fields([out / f for f in files])
+        board_report = _write_board(install, pcb_layout, out, name, kicad_nets or {}, refs_all, pro, fields,
+                                    [p.name for p in design.pages])
 
     parts = sum(len(p.instances) for p in design.pages)
     refs = {i.reference for p in design.pages for i in p.instances}
@@ -314,9 +331,13 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
         "symbols": len([n for n in lib.nodes if not n.startswith("PWR_")]),
         "power_symbols": len([n for n in lib.nodes if n.startswith("PWR_")]),
         "footprints_mapped": sum(1 for p in design.pages for i in p.instances
-                                 if fps.get((i.props.get("PCB Footprint", "") or "") + "|" + i.package, ("",))[0]),
+                                 if i.reference in board_fps
+                                 or fps.get((i.props.get("PCB Footprint", "") or "") + "|" + i.package, ("",))[0]),
+        "footprints_from_board": sum(1 for p in design.pages for i in p.instances if i.reference in board_fps),
         "footprints_unmapped": dict(sorted(unmapped.items(), key=lambda kv: -kv[1])),
-        "aligned": bool(check.get("mismatches") == 0 and "error" not in check),
+        "aligned": bool(check.get("mismatches") == 0 and "error" not in check
+                        and (board_report is None or board_report.get("aligned"))),
+        "board": board_report,
         "netlist_check": {**check, "issues": check.get("issues", [])[:CAP]},
         "erc": erc,
         "reader_warnings": design.warnings[:CAP],
@@ -325,6 +346,109 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
     (out / "import_report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     report["report_file"] = str(out / "import_report.json")
     return report
+
+
+def _symbol_fields(sheets: list[Path]) -> dict[str, dict[str, str]]:
+    """reference -> the fields its symbol carries, which KiCad's parity wants on the footprint too."""
+    out: dict[str, dict[str, str]] = {}
+    for f in sheets:
+        doc = sexpr.parse(f.read_text(encoding="utf-8"))
+        for sym in sexpr.children(doc, "symbol"):
+            props = {sexpr.as_text(p[1]): sexpr.as_text(p[2]) for p in sexpr.children(sym, "property") if len(p) > 2}
+            ref = props.pop("Reference", "")
+            if ref and not ref.startswith("#"):
+                props.pop("Footprint", None)
+                out.setdefault(ref, {}).update(props)
+    return out
+
+
+def _board_net_name(net: str, sheets: list[str]) -> str:
+    """The netlist's name as the board stores it: a "/" inside a sheet name is {slash} there."""
+    for sheet in sheets:
+        if "/" in sheet and net.startswith(f"/{sheet}/"):
+            return "/" + sheet.replace("/", "{slash}") + net[len(sheet) + 1:]
+    return net
+
+
+def _write_board(install, pcb_layout, out: Path, name: str, kicad_nets: dict, sch_refs: set[str],
+                 pro: Path, fields: dict, sheets: list[str]) -> dict:
+    """The Layout board as <name>.kicad_pcb with its footprints in <name>.pretty, checked by KiCad's DRC."""
+    from ..altium import verify  # noqa: PLC0415
+
+    pin_nets = {pin: _board_net_name(net, sheets) for net, pins in kicad_nets.items() for pin in pins}
+    pcb = out / f"{name}.kicad_pcb"
+    written = pcb_board.write(pcb_layout, pcb, name, pin_nets, sch_refs, fields)
+    w = written["writer"]
+    (out / "fp-lib-table").write_text(
+        f'(fp_lib_table\n\t(version 7)\n\t(lib (name "{name}") (type "KiCad") (uri "${{KIPRJMOD}}/{name}.pretty") '
+        f'(options "") (descr "Footprints read from {pcb_layout.path.name}"))\n)\n', encoding="utf-8")
+    data = json.loads(pro.read_text(encoding="utf-8"))
+    rules = pcb_board.design_rules(pcb_layout, w)
+    data.setdefault("board", {}).setdefault("design_settings", {}).update(rules["board"]["design_settings"])
+    data["net_settings"] = {**data.get("net_settings", {}), **rules["net_settings"]}
+    pro.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    stats = pcb_board.finish(pcb, written["vias_open"])
+
+    placed = set(pcb_board.footprint_ids(pcb_layout, name))
+    board_only = sorted(placed - sch_refs, key=_ref_key)
+    missing = sorted(sch_refs - placed, key=_ref_key)
+    # A pad whose number no symbol pin has: KiCad's netlist lists every pin, unconnected ones too.
+    pads_without_pin = sorted((f"{c.reference}.{pin.name}" for c in pcb_layout.components
+                               if c.reference in sch_refs and c.reference in placed
+                               for pin in pcb_layout.footprints[c.footprint].pins
+                               if (c.reference, pin.name) not in pin_nets), key=_ref_key)
+    parity = None
+    try:
+        parity = verify.parity(install, pcb, set(board_only) | set(missing), output=out / "parity.json")
+    except cli.CliError as exc:
+        parity = {"error": str(exc), "unexplained": []}
+    if parity and missing:
+        # KiCad names a missing footprint by its reference, which may hold spaces its pattern misses.
+        parity["unexplained"] = [e for e in parity.get("unexplained", [])
+                                 if not (e["type"] == "missing_footprint"
+                                         and any(f" {r} (" in e["description"] for r in missing))]
+    drc = _drc(install, pcb, out / "drc.json")
+    report = {
+        "source": str(pcb_layout.path),
+        "board": str(pcb),
+        "footprint_library": str(out / f"{name}.pretty"),
+        "layout_version": pcb_layout.version,
+        **stats,
+        "board_only_parts": board_only,
+        "schematic_parts_not_on_board": missing,
+        "pads_without_schematic_pin": pads_without_pin[:CAP],
+        "layout_nets_without_kicad_net": written["layout_nets_without_kicad_net"][:CAP],
+        "net_disagreements": w.report.get("net_disagreements", [])[:CAP],
+        "parity": parity,
+        "drc": drc,
+        "notes": [dict(kind=k, items=v) for k, v in written["notes"].items() if k != "net_disagreements"],
+    }
+    report["aligned"] = bool(parity and not parity.get("error") and not parity.get("unexplained")
+                             and not report["net_disagreements"] and not missing)
+    return report
+
+
+def _ref_key(ref: str):
+    m = re.match(r"(\D*)(\d*)(.*)", ref)
+    return (m.group(1), int(m.group(2) or 0), m.group(3))
+
+
+def _drc(install, pcb: Path, out: Path) -> dict:
+    """DRC counts by type; the full report stays beside the board."""
+    try:
+        res = cli.run_cli(install, ["pcb", "drc", "--format", "json", "--severity-all", "-o", str(out), str(pcb)],
+                          timeout=900)
+    except cli.CliError as exc:
+        return {"error": str(exc)}
+    if not out.is_file():
+        return {"error": (res.get("stderr") or "no report")[-400:]}
+    data = json.loads(out.read_text(encoding="utf-8"))
+    counts: dict = defaultdict(int)
+    for v in data.get("violations", []):
+        counts[(v.get("severity"), v.get("type"))] += 1
+    return {"report_file": str(out), "unconnected": len(data.get("unconnected_items", [])),
+            "by_type": [{"severity": s, "type": t, "count": n}
+                        for (s, t), n in sorted(counts.items(), key=lambda kv: -kv[1])]}
 
 
 def _erc(install, root: Path) -> dict:
