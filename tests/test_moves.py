@@ -83,3 +83,63 @@ def test_wire_into_a_drawn_bus_is_cut_at_the_branch(install, index, bus):
 def test_bad_move_spec_is_refused(spec):
     with pytest.raises(ToolInputError):
         Move.from_dict(spec)
+
+
+def _symbol(path, ref):
+    tree = sexpr.parse(path.read_text(encoding="utf-8"))
+    return next(s for s in sexpr.children(tree, "symbol")
+                if any(p[1] == "Reference" and p[2] == ref for p in sexpr.children(s, "property")))
+
+
+def _at(path, ref):
+    return tuple(float(v) for v in sexpr.values(_symbol(path, ref), "at")[:2])
+
+
+def _field_at(path, ref, name):
+    prop = next(p for p in sexpr.children(_symbol(path, ref), "property") if p[1] == name)
+    return tuple(float(v) for v in sexpr.values(prop, "at"))
+
+
+def _apply(install, index, path, specs):
+    editor, geom, plan = _plan(install, index, path, specs)
+    report = moves.apply_moves(editor, index, geom, plan, [Move.from_dict(s) for s in specs])
+    editor.save()
+    return plan, report
+
+
+def test_translate_moves_symbol_fields_and_carried(install, index, tmp_path):
+    path = blank(install, tmp_path / "t.kicad_sch")
+    place(index, path, "R1", A, assignments={"2": "GND"})
+    fx, fy, _ = _field_at(path, "R1", "Reference")
+
+    plan, _ = _apply(install, index, path, [{"reference": "R1", "by": [10.16, 0]}])
+
+    assert _at(path, "R1") == (round(A[0] + 10.16, 4), A[1])
+    assert _field_at(path, "R1", "Reference")[:2] == (round(fx + 10.16, 4), fy)
+    gnd = next(n for n in plan.carried if _is_power(n))
+    assert float(sexpr.values(gnd, "at")[0]) == pytest.approx(A[0] + 10.16)
+
+
+def test_rotate_keeps_fields_readable(install, index, tmp_path):
+    path = blank(install, tmp_path / "r.kicad_sch")
+    place(index, path, "R1", A)
+
+    _apply(install, index, path, [{"reference": "R1", "by": [0, 0], "angle": 90}])
+
+    assert _field_at(path, "R1", "Reference")[2] in (0, 90)
+    assert float(sexpr.values(_symbol(path, "R1"), "at")[2]) == 90
+
+
+def test_landing_on_other_net_is_refused(install, index, bus):
+    place(index, bus, "R4", (127.0, 50.8))
+    before = bus.read_bytes()
+    editor, geom, plan = _plan(install, index, bus, [{"reference": "R4", "to": [63.5, 67.31]}])
+
+    with pytest.raises(ToolInputError, match="lands on"):
+        moves.apply_moves(editor, index, geom, plan, [Move.from_dict({"reference": "R4", "to": [63.5, 67.31]})])
+    assert bus.read_bytes() == before
+
+
+def test_overlapping_another_part_is_refused(install, index, bus):
+    with pytest.raises(ToolInputError, match="overlaps"):
+        _apply(install, index, bus, [{"reference": "R1", "to": [77.47, 50.8]}])  # pins clear, bodies not

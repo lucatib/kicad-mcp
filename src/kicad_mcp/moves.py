@@ -12,11 +12,12 @@ Planning decides what travels with the moved parts and what is cut:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from . import sexpr
-from .editor import _embedded_definitions, _placed_unit, _reference
+from .editor import _bounds, _embedded_definitions, _intersects, _local_points, _placed_unit, _reference
 from .errors import ToolInputError
+from .generator import GRID, PlacedSymbol
 from .tidy import Point, SheetGeometry, Wire, _key
 
 ANGLES = (0, 90, 180, 270)
@@ -68,6 +69,8 @@ class Plan:
     broken: list[Cut] = field(default_factory=list)
     #: (reference, pin number) of every moved pin -> its point before the move
     moved_pins: dict = field(default_factory=dict)
+    #: the same pins -> their point after apply_moves
+    new_pins: dict = field(default_factory=dict)
 
 
 def _unit_of(symbol) -> int:
@@ -180,3 +183,165 @@ def _walk(geom, key, start, on_start, moved_points, stay_pins, decor, junction_a
         if decor.get(point):  # a corner carrying a label: the label belongs to the rest
             return Cut(net, key, [w.node for w in walked], point)
         wire = ends_here[0]
+
+
+# --- applying ----------------------------------------------------------------
+
+
+def _snap(v: float) -> float:
+    return round(round(v / GRID) * GRID, 4)
+
+
+def _frame(placed: PlacedSymbol):
+    """(origin, 2x2 matrix) taking library coordinates to the canvas."""
+    o = placed.to_canvas(0.0, 0.0)
+    ex, ey = placed.to_canvas(1.0, 0.0), placed.to_canvas(0.0, 1.0)
+    return o, ((ex[0] - o[0], ey[0] - o[0]), (ex[1] - o[1], ey[1] - o[1]))
+
+
+def _transform(old: PlacedSymbol, new: PlacedSymbol):
+    """Canvas point under `old` -> the same point of the part under `new`."""
+    o, a = _frame(old)
+    n, b = _frame(new)
+    det = a[0][0] * a[1][1] - a[0][1] * a[1][0]
+    inv = ((a[1][1] / det, -a[0][1] / det), (-a[1][0] / det, a[0][0] / det))
+
+    def f(p):
+        dx, dy = p[0] - o[0], p[1] - o[1]
+        lx, ly = inv[0][0] * dx + inv[0][1] * dy, inv[1][0] * dx + inv[1][1] * dy
+        return (round(n[0] + b[0][0] * lx + b[0][1] * ly, 4), round(n[1] + b[1][0] * lx + b[1][1] * ly, 4))
+
+    return f
+
+
+def _set_at(node, p, angle=None) -> None:
+    at = sexpr.child(node, "at")
+    at[1], at[2] = p[0], p[1]
+    if angle is not None:
+        if len(at) > 3:
+            at[3] = angle
+        else:
+            at.append(angle)
+
+
+def _move_fields(symbol, f, turn: float) -> None:
+    for prop in sexpr.children(symbol, "property"):
+        at = sexpr.child(prop, "at")
+        if at is None:
+            continue
+        p = f((float(at[1]), float(at[2])))
+        old = float(at[3]) if len(at) > 3 else 0.0
+        _set_at(prop, p, 90 if round(old + turn) % 180 == 90 else 0)
+
+
+def _body_box(index, embedded, symbol):
+    placed = _placed_unit(index, embedded, symbol)
+    definition = embedded.get(str(sexpr.value(symbol, "lib_id", "")))
+    if placed is None or definition is None:
+        return None
+    pts = [placed.to_canvas(x, y) for x, y in _local_points(definition, placed.unit, include_pins=False)]
+    return _bounds(pts) if pts else None
+
+
+def apply_moves(editor, index, geom: SheetGeometry, plan: Plan, moves: list[Move]) -> dict:
+    """Move the planned parts and what they carry; take the broken runs away.
+
+    Checked first, changing nothing on failure: no moved pin may land on
+    wiring, a pin or a label of another net, and no moved body may overlap
+    another part's.
+    """
+    tree = editor.tree
+    embedded = _embedded_definitions(tree)
+    by_ref = {}
+    for m in moves:
+        by_ref.setdefault(m.reference, []).append(m)
+
+    placements = []  # (symbol, old PlacedSymbol, new PlacedSymbol, transform)
+    for symbol in plan.symbols:
+        old = _placed_unit(index, embedded, symbol)
+        move = next(m for m in by_ref[old.reference] if m.unit is None or m.unit == old.unit)
+        x, y = (move.to if move.to is not None else (old.x + move.by[0], old.y + move.by[1]))
+        new = replace(old, x=_snap(x), y=_snap(y),
+                      angle=move.angle if move.angle is not None else old.angle,
+                      mirror=move.mirror if move.mirror is not None else old.mirror)
+        placements.append((symbol, old, new, _transform(old, new)))
+
+    # Where the moved pins land.
+    removed = {id(n) for cut in plan.broken for n in cut.removed}
+    carried = {id(n) for n in plan.carried}
+    staying = [w for w in geom.wires if id(w.node) not in removed and id(w.node) not in carried]
+    stay_pins = {p: key for key, (p, _) in geom.pins.items() if key not in plan.moved_pins}
+    stay_labels = [lab for lab in geom.labels if id(lab.node) not in carried]
+    new_pins = {}
+    for symbol, old, new, _ in placements:
+        for pin in new.pins:
+            key = (new.reference, pin.number)
+            q = _key(new.pin_point(pin))
+            new_pins[key] = q
+            net = geom.pin_nets.get(key)
+            hit = next((w for w in staying if w.touches(q) and (w.net is None or w.net != net)), None)
+            what = (f"a wire of {hit.net or 'an unnamed net'}" if hit else
+                    f"pin {stay_pins[q][0]}:{stay_pins[q][1]}" if q in stay_pins else
+                    next((f"label {lab.text}" for lab in stay_labels
+                          if lab.at == q and geom.net_at(q) != net), None))
+            if what:
+                raise ToolInputError(
+                    f"{key[0]} pin {key[1]} lands on {what} at ({q[0]:g}, {q[1]:g}).",
+                    remedy="Move it a grid step or two further, or clear that spot first.")
+
+    moving = {id(s) for s in plan.symbols}
+    others = [b for s in sexpr.children(tree, "symbol")
+              if id(s) not in moving and id(s) not in carried and not (_reference(s) or "").startswith("#")
+              for b in [_body_box(index, embedded, s)] if b]
+    for symbol, old, new, f in placements:
+        box = _body_box(index, embedded, symbol)
+        if box is None:
+            continue
+        a, b = f((box[0], box[1])), f((box[2], box[3]))
+        moved_box = (min(a[0], b[0]) + 0.1, min(a[1], b[1]) + 0.1, max(a[0], b[0]) - 0.1, max(a[1], b[1]) - 0.1)
+        if any(_intersects(moved_box, o) for o in others):
+            raise ToolInputError(f"{new.reference} at ({new.x:g}, {new.y:g}) overlaps another part.",
+                                 remedy="Choose a free spot; schematic_audit's picture shows the area.")
+
+    # Nothing refused: change the tree.
+    old_pins = plan.moved_pins
+    owner = {}  # moved pin key -> transform
+    for symbol, old, new, f in placements:
+        for pin in old.pins:
+            owner[(old.reference, pin.number)] = (f, new.angle - old.angle)
+
+    def nearest(p):
+        key = min(old_pins, key=lambda k: abs(old_pins[k][0] - p[0]) + abs(old_pins[k][1] - p[1]))
+        return owner[key]
+
+    for symbol, old, new, f in placements:
+        _move_fields(symbol, f, new.angle - old.angle)
+        _set_at(symbol, (new.x, new.y), new.angle)
+        mirror = sexpr.child(symbol, "mirror")
+        if new.mirror and mirror is None:
+            symbol.insert(symbol.index(sexpr.child(symbol, "at")) + 1, sexpr.make("mirror", sexpr.Sym(new.mirror)))
+        elif new.mirror and mirror is not None:
+            mirror[1] = sexpr.Sym(new.mirror)
+    for node in plan.carried:
+        kind = str(node[0])
+        if kind == "wire":
+            ends = [(float(xy[1]), float(xy[2])) for xy in sexpr.children(sexpr.child(node, "pts"), "xy")]
+            f, _ = nearest(((ends[0][0] + ends[-1][0]) / 2, (ends[0][1] + ends[-1][1]) / 2))
+            for xy, p in zip(sexpr.children(sexpr.child(node, "pts"), "xy"), ends):
+                xy[1], xy[2] = f(p)
+            continue
+        at = sexpr.values(node, "at")
+        p = (float(at[0]), float(at[1]))
+        f, turn = nearest(p)
+        if kind in ("junction", "no_connect"):
+            _set_at(node, f(p))
+        else:  # labels and power symbols turn with the part
+            angle = (float(at[2]) if len(at) > 2 else 0.0) + turn
+            _set_at(node, f(p), round(angle) % 360)
+            if kind == "symbol":
+                _move_fields(node, f, turn)
+    editor.tree[:] = [n for n in editor.tree if id(n) not in removed]
+    plan.new_pins = new_pins
+    return {"moved": [{"reference": new.reference, "unit": new.unit, "at": [new.x, new.y], "angle": new.angle}
+                      for _, _, new, _ in placements],
+            "carried": len(plan.carried), "removed_wires": len(removed)}
