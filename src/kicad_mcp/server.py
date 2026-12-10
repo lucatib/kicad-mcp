@@ -891,7 +891,6 @@ def get_part_offers(part_number: str, provider: str | None = None) -> dict:
 
 
 @mcp.tool(annotations=EDIT_WEB)
-@schematic_edit
 @tool_result
 def import_lcsc_part(project: str, lcsc: str | list[str], library: str = "LCSC", model: bool = True,
                      overwrite: bool = False, place: dict | None = None) -> dict:
@@ -927,22 +926,29 @@ def import_lcsc_part(project: str, lcsc: str | list[str], library: str = "LCSC",
     if place and done:
         if len(done) != 1:
             raise ToolInputError("place works with one imported part at a time.")
-        args = {"path": place["schematic"], "lib_id": done[0]["symbol"],
-                "assignments": place.get("nets") or {}, "footprint": done[0]["footprint"],
-                "library_fields": True}
-        for key in ("x", "y", "reference", "value", "angle", "global_nets"):
-            if key in place:
-                args[key] = place[key]
-        if "reference" not in place:
-            prefix = re.sub(r"[^A-Za-z]", "", str(done[0].get("reference_prefix") or "U")) or "U"
-            args["reference"] = SchematicEditor.load(place["schematic"]).next_reference(prefix)
-        out["placed"] = add_symbol_to_schematic(**args)
-        if isinstance(out["placed"], dict) and out["placed"].get("reference"):
-            editor = SchematicEditor.load(place["schematic"])
-            editor.set_fields(out["placed"]["reference"],
-                              {k: v for k, v in done[0]["fields"].items() if k not in ("Description",)})
-            editor.save()
+        with SCHEMATIC_EDIT_LOCK:  # the download above ran outside it; placing picks a reference
+            out["placed"] = _place_imported(done[0], place)
     return out
+
+
+def _place_imported(part: dict, place: dict):
+    """Place an imported LCSC part on place["schematic"], then copy its LCSC fields onto it."""
+    args = {"path": place["schematic"], "lib_id": part["symbol"],
+            "assignments": place.get("nets") or {}, "footprint": part["footprint"],
+            "library_fields": True}
+    for key in ("x", "y", "reference", "value", "angle", "global_nets"):
+        if key in place:
+            args[key] = place[key]
+    if "reference" not in place:
+        prefix = re.sub(r"[^A-Za-z]", "", str(part.get("reference_prefix") or "U")) or "U"
+        args["reference"] = SchematicEditor.load(place["schematic"]).next_reference(prefix)
+    placed = add_symbol_to_schematic(**args)
+    if isinstance(placed, dict) and placed.get("reference"):
+        editor = SchematicEditor.load(place["schematic"])
+        editor.set_fields(placed["reference"],
+                          {k: v for k, v in part["fields"].items() if k not in ("Description",)})
+        editor.save()
+    return placed
 
 
 def _bom_for_pricing(schematic: str, variant: str | None) -> tuple[list[dict], list[dict]]:
@@ -979,7 +985,6 @@ def price_bom(schematic: str, boards: int = 1, provider: str = "auto", variant: 
 
 
 @mcp.tool(annotations=EDIT_WEB)
-@schematic_edit
 @tool_result
 def assign_lcsc_parts(schematic: str, references: list[str] | None = None, basic_only: bool = True,
                       apply: bool = False, overwrite: bool = False, variant: str | None = None) -> dict:
@@ -1370,6 +1375,7 @@ def get_symbol_pins(lib_id: str, project_dir: str | None = None) -> dict:
 
 
 @mcp.tool(annotations=ADD)
+@schematic_edit
 @tool_result
 def create_library_symbol(
     project_dir: str,
@@ -1739,7 +1745,6 @@ def move_symbol_fields(
 
 
 @mcp.tool(annotations=EDIT)
-@schematic_edit
 @tool_result
 def route_nets(
     path: str,
@@ -1837,6 +1842,7 @@ def add_decoupling_capacitors(
 
 
 @mcp.tool(annotations=ADD)
+@schematic_edit
 @tool_result
 def create_library_footprint(project_dir: str, library: str, name: str, pads: list[dict],
                              description: str = "", tags: str = "",

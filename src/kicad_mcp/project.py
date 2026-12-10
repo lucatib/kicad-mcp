@@ -19,7 +19,7 @@ from . import cli as kcli
 from . import hierarchy, sexpr
 from .errors import ToolInputError
 from .generator import SchematicBuilder
-from .schematic import StaleSchematicError, current_digest, text_digest, write_checked
+from .schematic import EDIT_LOCK, StaleSchematicError, current_digest, text_digest, write_checked
 from .sexpr import Sym, make
 
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._+-]*$")
@@ -371,11 +371,12 @@ def annotate(root: str | Path, reset: bool = False, start: int = 1, dry_run: boo
         to_write = [(key, path, tree) for key, (path, tree) in trees.items()
                     if tree is not None and Path(path).name in touched]
         # check every sheet before writing any, so a changed one leaves the project as it was
-        stale = [Path(path).name for key, path, _ in to_write if current_digest(path) != loaded[key]]
-        if stale:
-            raise StaleSchematicError(f"{', '.join(stale)} changed on disk after annotation read the "
-                                      "project; nothing was written.")
-        for key, path, tree in to_write:
-            write_checked(path, sexpr.dumps(tree), loaded[key])
+        with EDIT_LOCK:
+            stale = [Path(path).name for key, path, _ in to_write if current_digest(path) != loaded[key]]
+            if stale:
+                raise StaleSchematicError(f"{', '.join(stale)} changed on disk after annotation read the "
+                                          "project; nothing was written.")
+            for key, path, tree in to_write:
+                write_checked(path, sexpr.dumps(tree), loaded[key])
     return {"root": str(root), "project": project, "annotated": len(changes), "changes": changes[:300],
             "dry_run": dry_run}

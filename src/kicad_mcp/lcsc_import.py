@@ -27,6 +27,7 @@ from pathlib import Path
 
 from . import hierarchy, sexpr
 from .errors import ToolInputError
+from .schematic import EDIT_LOCK
 from .library import _before_close, _inline, _parse, _read, _usable, _with_entry, _with_symbol
 from .sexpr import Sym, make
 from .symbols import resolve_tables
@@ -760,25 +761,27 @@ def import_part(install, project: str | Path, code: str, library: str = "LCSC", 
         out.update(stats)
 
     node = build_symbol(part, sym_name, fp_id, fields)
-    text = _read(sym_file)
-    if text is not None:
-        tree = _parse(text, sym_file)
-        existing = [n for n in sexpr.children(tree, "symbol") if len(n) > 1 and str(n[1]) == sym_name]
-        if existing and not overwrite:
-            out["symbol_existed"] = True
+    # the project's symbol library and tables: another import or edit may write them too
+    with EDIT_LOCK:
+        text = _read(sym_file)
+        if text is not None:
+            tree = _parse(text, sym_file)
+            existing = [n for n in sexpr.children(tree, "symbol") if len(n) > 1 and str(n[1]) == sym_name]
+            if existing and not overwrite:
+                out["symbol_existed"] = True
+            else:
+                if existing:
+                    tree = [n for n in tree if not (isinstance(n, list) and n and n[0] == Sym("symbol")
+                                                    and len(n) > 1 and str(n[1]) == sym_name)]
+                    text = sexpr.dumps(tree)
+                sym_file.write_bytes(_with_symbol(text, node).encode("utf-8"))
         else:
-            if existing:
-                tree = [n for n in tree if not (isinstance(n, list) and n and n[0] == Sym("symbol")
-                                                and len(n) > 1 and str(n[1]) == sym_name)]
-                text = sexpr.dumps(tree)
-            sym_file.write_bytes(_with_symbol(text, node).encode("utf-8"))
-    else:
-        sym_file.write_bytes(_with_symbol(None, node).encode("utf-8"))
-    out["pins"] = sum(1 for n in sexpr.find_all(node, "pin"))
-    out["registered"] = {
-        "sym-lib-table": _table_entry(folder, install, "sym-lib-table", library, f"${{KIPRJMOD}}/{library}.kicad_sym"),
-        "fp-lib-table": _table_entry(folder, install, "fp-lib-table", library, f"${{KIPRJMOD}}/{library}.pretty"),
-    }
+            sym_file.write_bytes(_with_symbol(None, node).encode("utf-8"))
+        out["pins"] = sum(1 for n in sexpr.find_all(node, "pin"))
+        out["registered"] = {
+            "sym-lib-table": _table_entry(folder, install, "sym-lib-table", library, f"${{KIPRJMOD}}/{library}.kicad_sym"),
+            "fp-lib-table": _table_entry(folder, install, "fp-lib-table", library, f"${{KIPRJMOD}}/{library}.pretty"),
+        }
     out["fields"] = {k: v for k, v in fields.items() if v}
     out["reference_prefix"] = re.sub(r"[^A-Za-z]", "", str(c_para.get("pre", "U"))) or "U"
     return out
