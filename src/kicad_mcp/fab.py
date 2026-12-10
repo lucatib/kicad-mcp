@@ -669,7 +669,7 @@ def manufacturing_package(install, board: str | Path, output_dir: str | Path | N
                           language: str = "it", assembly: bool = True, assembly_pdfs: bool = True,
                           panel: bool | str | dict | None = None, schematic_pdf: bool = True,
                           make_zip: bool = True, revision: str | None = None,
-                          step: bool = False, ipc2581: bool = False, odb: bool = False,
+                          step: bool = False, ipc2581: bool = False, odb: bool = False, interactive_bom: bool = True,
                           rotation_offsets: dict[str, float] | None = None) -> dict:
     """The production file set (esna3.0 layout), gated by DRC; see the module notes."""
     from . import assembly_doc  # noqa: PLC0415
@@ -749,6 +749,13 @@ def manufacturing_package(install, board: str | Path, output_dir: str | Path | N
                 out["files"].update(assembly_doc.make(install, src, asm, language=language, variant=variant))
             except ToolInputError as exc:
                 out["warnings"].append(f"Assembly PDFs not made: {exc.message} {exc.remedy}".strip())
+        if interactive_bom:
+            from . import ibom  # noqa: PLC0415
+            try:
+                made = ibom.interactive_bom(install, src, asm / f"{src.stem}_ibom.html", variant=variant)
+                out["files"]["interactive_bom"] = made["output_file"]
+            except Exception as exc:  # noqa: BLE001 - an extra, never worth failing the package
+                out["warnings"].append(f"Interactive BOM not made: {exc}")
 
     # panel/
     preset = None

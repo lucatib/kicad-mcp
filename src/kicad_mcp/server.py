@@ -29,7 +29,8 @@ from mcp.server.mcpserver import Image, MCPServer
 from . import freshness  # first: its snapshot of src/ is the code this process loads
 from . import cli as kcli
 from .altium import importer as _altium_importer
-from . import analysis, board_edit, circuit, copper, fab, freerouting, parts, project, hierarchy, notify, pcb_common, pcb_file, pcb_live, selection, units
+from .orcad import importer as _orcad_importer
+from . import analysis, board_edit, circuit, copper, fab, finishing, freerouting, ibom, lcsc_import, revdiff, parts, project, hierarchy, notify, pcb_common, pcb_file, pcb_live, selection, units
 from .discovery import find_install, find_installs
 from .editor import SchematicEditor, add_decoupling_capacitors as _add_decoupling_capacitors
 from .errors import KicadMcpError, NoEditorOpenError, ToolInputError
@@ -66,7 +67,11 @@ mcp = MCPServer(
         "assembly PDFs, KiKit panel, schematic PDF, zip); do not assemble it from "
         "export_pcb calls. Check with run_drc (schematic_parity) and check_dfm first. "
         "For real parts, stock and prices use search_parts, assign_lcsc_parts and "
-        "price_bom; new projects start with create_project."
+        "price_bom; a part missing from KiCad's libraries comes in whole (symbol, "
+        "footprint, 3D) with import_lcsc_part. Altium and OrCAD Capture designs convert with import_altium and import_orcad. "
+        "To finish a routed board: add_teardrops, tune_length. To see what changed between "
+        "two revisions (files or git revisions) use diff_revisions. "
+        "New projects start with create_project."
     ),
 )
 
@@ -730,6 +735,7 @@ def export_manufacturing(board: str, output_dir: str | None = None, fab_house: s
                          assembly_pdfs: bool = True, panel: bool | str | dict | None = None,
                          schematic_pdf: bool = True, make_zip: bool = True, revision: str | None = None,
                          step: bool = False, ipc2581: bool = False, odb: bool = False,
+                         interactive_bom: bool = True,
                          rotation_offsets: dict[str, float] | None = None) -> dict:
     """Make the complete production file set of a .kicad_pcb -- PCB, panel and assembly -- ready to send. Works with KiCad closed.
 
@@ -744,7 +750,8 @@ def export_manufacturing(board: str, output_dir: str | None = None, fab_house: s
                                (pick and place, mm, both sides),
                                <board>_piazzamento.pdf (placement drawing, top
                                and bottom), <board>_top_bottom_2D_3D.pdf (2D
-                               copper and silk, 3D renders)
+                               copper and silk, 3D renders), <board>_ibom.html
+                               (interactive BOM for hand assembly; False skips)
       fabrication/panel/gerber/  the panel's Gerbers and drill, User.Comments
                                included (the V-score lines), when a KiKit preset
                                kikit_panel.json is beside the board (or `panel`
@@ -778,7 +785,7 @@ def export_manufacturing(board: str, output_dir: str | None = None, fab_house: s
                                      language=language, assembly=assembly, assembly_pdfs=assembly_pdfs,
                                      panel=panel, schematic_pdf=schematic_pdf, make_zip=make_zip,
                                      revision=revision, step=step, ipc2581=ipc2581, odb=odb,
-                                     rotation_offsets=rotation_offsets)
+                                     interactive_bom=interactive_bom, rotation_offsets=rotation_offsets)
 
 
 @mcp.tool()
@@ -848,6 +855,60 @@ def get_part_offers(part_number: str, provider: str | None = None) -> dict:
     or `provider` names one.
     """
     return parts.get_part(part_number, provider)
+
+
+@mcp.tool()
+@tool_result
+def import_lcsc_part(project: str, lcsc: str | list[str], library: str = "LCSC", model: bool = True,
+                     overwrite: bool = False, place: dict | None = None) -> dict:
+    """Import parts by LCSC number (C6186) into the project: schematic symbol, footprint and 3D model, ready to place.
+
+    Converted from the JLCEDA/EasyEDA official library into the project's own
+    libraries: <library>.kicad_sym, <library>.pretty and <library>.3dshapes
+    (STEP), registered in the project's sym-lib-table and fp-lib-table. The
+    symbol carries Footprint, Datasheet, LCSC, MPN, Manufacturer and the JLCPCB
+    part class, so the BOM and export_manufacturing already have them. `lcsc`
+    takes one number or a list. A part already in the library is kept unless
+    `overwrite`. `place` {"schematic", "nets": {pin: net}, "x", "y",
+    "reference"} also places the (single) imported symbol, as
+    add_symbol_to_schematic does. Find numbers with search_parts. The source,
+    "JLCEDA/EasyEDA official library (https://lceda.cn/, https://easyeda.com)",
+    is written into each part and must be credited when you mention the part.
+    """
+    codes = [lcsc] if isinstance(lcsc, str) else list(lcsc)
+    if not codes:
+        raise ToolInputError("Give at least one LCSC number.")
+    done, failed = [], {}
+    for code in codes:
+        try:
+            done.append(lcsc_import.import_part(install(), project, code, library=library, model=model,
+                                                overwrite=overwrite))
+        except KicadMcpError as exc:
+            failed[code] = exc.message
+    _INDEX_CACHE.clear()
+    _FP_INDEX_CACHE.clear()
+    out = {"imported": done, "source": lcsc_import.SOURCE}
+    if failed:
+        out["failed"] = failed
+    if place and done:
+        if len(done) != 1:
+            raise ToolInputError("place works with one imported part at a time.")
+        args = {"path": place["schematic"], "lib_id": done[0]["symbol"],
+                "assignments": place.get("nets") or {}, "footprint": done[0]["footprint"],
+                "library_fields": True}
+        for key in ("x", "y", "reference", "value", "angle", "global_nets"):
+            if key in place:
+                args[key] = place[key]
+        if "reference" not in place:
+            prefix = re.sub(r"[^A-Za-z]", "", str(done[0].get("reference_prefix") or "U")) or "U"
+            args["reference"] = SchematicEditor.load(place["schematic"]).next_reference(prefix)
+        out["placed"] = add_symbol_to_schematic(**args)
+        if isinstance(out["placed"], dict) and out["placed"].get("reference"):
+            editor = SchematicEditor.load(place["schematic"])
+            editor.set_fields(out["placed"]["reference"],
+                              {k: v for k, v in done[0]["fields"].items() if k not in ("Description",)})
+            editor.save()
+    return out
 
 
 def _bom_for_pricing(schematic: str, variant: str | None) -> tuple[list[dict], list[dict]]:
@@ -1155,6 +1216,73 @@ def import_altium(sources: list[str] | str, output_dir: str | None = None,
     inputs = _altium_importer.check_inputs(sources, output_dir=output_dir,
                                            project_name=project_name, overwrite=overwrite)
     return _altium_importer.convert(install(), inputs)
+
+
+@mcp.tool()
+@tool_result
+def interactive_bom(board: str, output: str | None = None, variant: str | None = None) -> dict:
+    """Write an interactive HTML BOM of a board for hand assembly: one self-contained page. Works with KiCad closed.
+
+    Front and back of the board are drawn from the .kicad_pcb (outline, pads,
+    courtyards); the BOM lines come from the schematic (grouped like the
+    manufacturing BOM, DNP parts listed apart), else from the footprints.
+    Clicking a line lights its parts, clicking a part selects its line, arrow
+    keys walk the list and Space ticks a line as placed (kept in the browser).
+    Default output: fabrication/assembly/<board>_ibom.html, which
+    export_manufacturing also writes.
+    """
+    return ibom.interactive_bom(install(), board, output, variant=variant)
+
+
+@mcp.tool()
+@tool_result
+def diff_revisions(new: str, old: str, output_dir: str | None = None, visual: bool = True) -> dict:
+    """Compare two revisions of a design: what changed, structurally and on the drawing. Works with KiCad closed.
+
+    `new` is a .kicad_pcb, .kicad_sch, .kicad_pro or project folder (a
+    project compares both board and schematic). `old` is the same kind of
+    file or folder, or a git revision of `new`'s repository: HEAD, HEAD~3, a
+    tag or a commit (the project folder at that revision is used whole, so a
+    hierarchy compares correctly).
+
+    Schematic: components added, removed, revalued or with other fields;
+    nets added, removed, renamed; pins moved to another net. Board:
+    footprints added, removed, renumbered, moved or rotated or flipped,
+    revalued, given another footprint; nets added or removed; per net routed
+    length and vias that changed; totals (layers, size, tracks, vias, zones).
+    With `visual`, both versions are plotted on the same page and overlaid
+    (removed red, added green, unchanged grey) per board side, inner layer
+    and schematic sheet, with the changed areas in mm. Output (default
+    revision_diff/ beside `new`): diff.html, diff.json and the PNGs.
+    """
+    return revdiff.diff_revisions(install(), new, old, output_dir, visual=visual)
+
+
+@mcp.tool()
+@tool_result
+def import_orcad(source: str, output_dir: str | None = None, project_name: str | None = None,
+                 overwrite: bool = False) -> dict:
+    """Convert an OrCAD Capture design (.DSN) into a KiCad project, checked net by net. Works with KiCad closed.
+
+    `source` is the .DSN (or the folder holding it). Every page becomes a sheet
+    under a root sheet; symbols go into the project library <name>.kicad_sym
+    (multi-unit packages as KiCad units, Capture's invisible power pins as
+    hidden power pins); globals become power symbols, ports and off-page
+    connectors global labels, net aliases labels. Footprints are mapped from
+    the OrCAD Layout names (SM/R_0603, SOG.050/8/..., CPCYL1/...) to KiCad's
+    libraries where a rule knows them; the OrCAD name stays in the
+    OrCAD_Footprint field and the unmapped ones are listed.
+
+    Capture stores which wire each pin sits on and which net each wire
+    belongs to; KiCad's own netlist of the result is compared with that, pin
+    by pin: `aligned` is true only when every net matches. The project goes
+    to `output_dir` (default `<name>_kicad` beside the .DSN), which must be
+    empty unless `overwrite`. The full report is `import_report.json` there.
+    The board (OrCAD Layout .MAX) is not read: build it with
+    update_board_from_schematic.
+    """
+    return _orcad_importer.convert(install(), source, output_dir=output_dir, project_name=project_name,
+                                   overwrite=overwrite)
 
 
 # --- symbol libraries ----------------------------------------------------
@@ -2068,6 +2196,62 @@ def add_thermal_vias(board: str, reference: str, pad: str | None = None, rows: i
 @mcp.tool()
 @tool_result
 @alerts_board_edit
+def add_teardrops(board: str, include: list[str] | None = None, length_ratio: float = 0.5,
+                  max_length: float = 1.0, width_ratio: float = 1.0, max_width: float = 2.0,
+                  curved: bool = True, nets: list[str] | None = None) -> dict:
+    """Add teardrops where tracks meet vias and pads, as KiCad's own teardrop zones. Edits the file.
+
+    `include` any of "via", "pth" (through-hole pads), "smd" (default via and
+    pth). Each teardrop is `length_ratio` of the pad/via size long (at most
+    `max_length` mm) and `width_ratio` of it wide (at most `max_width` mm),
+    with curved sides unless `curved` is False; tracks nearly as wide as the
+    pad and stubs too short get none (counted in `skipped`). `nets` limits it
+    to those nets. Teardrops this tool or KiCad made before are replaced, and
+    zones are refilled; KiCad keeps them as teardrops (Edit > Teardrops
+    manages them afterwards). remove_teardrops takes them away.
+    """
+    return finishing.add_teardrops(board, include=include, length_ratio=length_ratio, max_length=max_length,
+                                   width_ratio=width_ratio, max_width=max_width, curved=curved, nets=nets)
+
+
+@mcp.tool()
+@tool_result
+@alerts_board_edit
+def remove_teardrops(board: str) -> dict:
+    """Remove every teardrop from a board (KiCad's and this server's). Edits the file."""
+    return finishing.remove_teardrops(board)
+
+
+@mcp.tool()
+@tool_result
+@alerts_board_edit
+def tune_length(board: str, net: str, target_length: float | None = None, match: str | None = None,
+                tolerance: float = 0.05, max_amplitude: float = 2.0, gap: float | None = None,
+                layer: str | None = None, apply: bool = True) -> dict:
+    """Lengthen a routed net with meanders to a target length, or to match another net. Edits the file.
+
+    Give `target_length` in mm, or `match`: the name of a net whose routed
+    length to reach (for a clock against its data, one half of a pair against
+    the other). The longest straight segments get trombone meanders of at
+    most `max_amplitude` mm, legs `gap` mm apart (default the net class clearance, at least a track width), each
+    checked against the other nets' copper with the net class clearance and
+    against the board edge; segments where they would not fit are left alone,
+    and `short_by_mm` says what could not be added. Stops within `tolerance`
+    mm. A net already longer than the target is reported, not shortened.
+    `apply` False only plans it. net_lengths reports lengths afterwards.
+    """
+    plan = finishing.tune_length(board, net, target_length=target_length, match=match, tolerance=tolerance,
+                                 max_amplitude=max_amplitude, gap=gap, layer=layer)
+    if "tracks" not in plan:
+        return plan
+    if not apply:
+        return {**plan["result"], "applied": False}
+    return {**finishing.apply_tuning(plan), "applied": True}
+
+
+@mcp.tool()
+@tool_result
+@alerts_board_edit
 def add_zone(board: str, net: str | None, layers: list[str], points: list[list[float]] | str | None = None,
              rect: dict | None = None, inset: float = 0.0, name: str = "", clearance: float | None = None,
              min_thickness: float | None = None, connection: str = "thermal",
@@ -2295,7 +2479,8 @@ def main() -> None:
     # pcbnew's stripped frames make the core dump hard to read. faulthandler puts
     # the Python stack of every thread on stderr, i.e. in the MCP server log.
     faulthandler.enable(all_threads=True)
-    mcp.run(transport="stdio")
+    from . import transport  # noqa: PLC0415
+    transport.serve(mcp, transport.parse(sys.argv[1:]))
     # After a pcbnew plot the interpreter never finishes exiting (KiCad 10.0.8,
     # native threads left behind), which leaves orphan server processes.
     sys.stdout.flush()

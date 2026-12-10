@@ -6,12 +6,18 @@ path from an idea to the files a fab needs:
   sheets, and annotation;
 - live and file access to boards, with copper editing (tracks, vias, zones,
   keepouts, text) and autorouting;
-- real parts with stock and prices from LCSC/JLCPCB, Octopart, Mouser and Digi-Key;
+- real parts with stock and prices from LCSC/JLCPCB, Octopart, Mouser and Digi-Key,
+  and any LCSC part imported with its symbol, footprint and 3D model;
 - checks: DRC with schematic parity, DFM against the fab's limits, impedance,
   current, net lengths, and SPICE in ngspice;
+- finishing: teardrops, length tuning with meanders;
 - a full manufacturing package with Gerbers, drill files, BOM, placement files,
-  assembly drawings, a V-scored panel, schematic PDF and a zip;
-- Altium import, and a Python escape hatch for everything else.
+  assembly drawings, an interactive HTML BOM, a V-scored panel, schematic PDF
+  and a zip;
+- revision diff of boards and schematics, structural and visual, against a
+  file or a git revision;
+- Altium and OrCAD Capture import, and a Python escape hatch for everything else;
+- stdio, or HTTP for clients on other machines.
 
 Verified with KiCad 10.0.6, 10.0.7 and 10.0.8 (`kicad-python` 0.7.1/0.8.0, `mcp` 2.x).
 
@@ -66,6 +72,20 @@ change, then reconnect the server.
 }
 ```
 
+### Over HTTP
+
+```
+.venv/bin/python -m kicad_mcp --http --port 8765
+```
+
+serves streamable HTTP at `http://127.0.0.1:8765/mcp` (`--sse` for the older
+SSE transport). The tools read and write files and run KiCad scripts, so it
+listens on loopback unless `--host` says otherwise, and any other address
+needs `--token` (or `KICAD_MCP_TOKEN`): clients then send
+`Authorization: Bearer <token>`. The same settings come from
+`KICAD_MCP_TRANSPORT`, `KICAD_MCP_HOST`, `KICAD_MCP_PORT` and `KICAD_MCP_PATH`.
+Put it behind TLS (a reverse proxy) before it leaves the LAN.
+
 ## Tools
 
 | Area | Tools |
@@ -76,15 +96,17 @@ change, then reconnect the server.
 | Board, checks | `validate_board_outline`, `run_drc` (schematic parity, zone refill), `accept_drc_violations`, `check_dfm`, `render_pcb_3d`, `board_statistics` |
 | Board, edit | `update_board_from_schematic`, `place_footprints`, `add_board_footprint`, `set_board_outline`, `extend_board`, `set_net_classes` |
 | Copper | `add_tracks`, `add_thermal_vias`, `add_zone`, `add_rule_area` (keepouts), `fill_zones`, `remove_zones`, `add_board_text`, `add_board_graphics` |
+| Finishing | `add_teardrops`, `remove_teardrops` (KiCad's own teardrop zones), `tune_length` (meanders to a length or to match a net) |
 | Routing | `route_board` (built-in grid router or Freerouting), `unroute_board` |
 | Analysis | `calculate_impedance`, `trace_current` (IPC-2221), `net_lengths` (diff-pair skew, voltage drop), `simulate_spice` (ngspice) |
-| Parts and cost | `search_parts`, `get_part_offers`, `assign_lcsc_parts`, `price_bom` |
-| Manufacturing | `export_manufacturing` (complete package), `export_pcb` (any kicad-cli board format), `export_netlist`, `export_bom`, `export_schematic` |
+| Parts and cost | `search_parts`, `get_part_offers`, `import_lcsc_part` (symbol, footprint and 3D from an LCSC number), `assign_lcsc_parts`, `price_bom` |
+| Manufacturing | `export_manufacturing` (complete package), `interactive_bom` (HTML, for hand assembly), `export_pcb` (any kicad-cli board format), `export_netlist`, `export_bom`, `export_schematic` |
+| Revisions | `diff_revisions` (parts, nets, routing; overlay plots; against a file or a git revision) |
 | Schematic, read | `open_schematic`, `list_schematic_symbols`, `schematic_netlist`, `find_parts`, `circuit_around`, `find_project_files`, `run_erc`, `list_variants` |
 | Schematic, edit | `add_symbol_to_schematic`, `label_pins`, `set_symbol_fields`, `mark_pins_unused`, `rewire_power_symbol`, `move_symbol_fields`, `add_decoupling_capacitors`, `remove_symbols`, `disconnect_pins`, `rename_labels`, `edit_notes`, `route_nets` |
 | Generation | `create_pinout_schematic` (MCU sheet from a firmware pin map) |
 | Libraries | `list_symbol_libraries`, `search_symbols`, `get_symbol_pins`, `create_library_symbol`, `search_footprints`, `get_library_footprint`, `create_library_footprint` |
-| Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included) |
+| Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included), `import_orcad` (Capture `.DSN` to a KiCad project, checked net by net) |
 | Escape hatch | `run_kicad_script` |
 
 Resources: `kicad://status`, `kicad://templates`, `kicad://fab-capabilities`,
@@ -102,7 +124,8 @@ fabrication/
                  (Excellon, PTH/NPTH separate), drill map PDF, drill report
   assembly/      <board>_bom.csv (grouped), <board>_coordinate.csv (pick and
                  place), <board>_piazzamento.pdf (placement drawing, top and
-                 bottom), <board>_top_bottom_2D_3D.pdf
+                 bottom), <board>_top_bottom_2D_3D.pdf, <board>_ibom.html
+                 (interactive BOM: click a line, see its parts on the board)
   panel/gerber/  the panel's Gerbers and drill, when kikit_panel.json is there
   mechanical/    STEP, IPC-2581, ODB++ on request
 panel/<board>_panel.kicad_pcb   the KiKit panel, V-score lines on User.Comments
@@ -122,6 +145,16 @@ LCSC/JLCPCB needs no key. `search_parts` matches resistors and capacitors by
 value and package, and lists JLCPCB basic parts first. `assign_lcsc_parts`
 fills the LCSC field of every BOM line from its value and footprint package.
 `price_bom` costs the design for N boards at the quantity actually bought.
+
+`import_lcsc_part` turns an LCSC number into a part ready to place: the
+schematic symbol, the footprint and the STEP model, converted from the
+JLCEDA/EasyEDA official library into the project's `LCSC.kicad_sym`,
+`LCSC.pretty` and `LCSC.3dshapes`, registered in the project's library
+tables. The symbol carries Datasheet, LCSC, MPN, Manufacturer and the JLCPCB
+part class, so the BOM and the manufacturing package pick them up. With
+`place` it also puts the part on a schematic, wired to its nets. Each part
+names its source, JLCEDA/EasyEDA official library (https://lceda.cn/,
+https://easyeda.com), as that library's terms ask.
 
 For other distributors, set these in the server's `env`:
 
@@ -144,6 +177,20 @@ Queries carry only the part number or value searched.
   ngspice (`.op`, `.tran`, `.ac`, `.dc`). Install ngspice from the distro, or
   set `KICAD_MCP_NGSPICE`.
 - KiKit drives the panel; set `KICAD_MCP_KIKIT` if it is not on `PATH`.
+
+### OrCAD Capture
+
+`import_orcad` reads a Capture `.DSN` (the OLE file Capture saves) without
+Capture: every page becomes a sheet under a root sheet, packages become KiCad
+symbols with their units, Capture's invisible power pins become hidden power
+pins, globals become power symbols, ports and off-page connectors global
+labels. OrCAD Layout footprint names (`SM/R_0603`, `SOG.050/8/...`,
+`CPCYL1/D.650/LS.300/...`) map to KiCad's libraries where a rule knows them;
+the rest are listed, with the OrCAD name kept in an `OrCAD_Footprint` field.
+The result is checked against Capture's own connectivity, pin by pin, and
+`aligned` says whether every net matches. Layout boards (`.MAX`) are not read.
+The record layout follows [OpenOrCadParser](https://github.com/Werni2A/OpenOrCadParser)
+(MIT, Dominik Wernberger).
 
 ### Asking about a design
 
