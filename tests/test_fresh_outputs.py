@@ -1,0 +1,153 @@
+"""kicad-cli outputs come from this run, or are not reported at all."""
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from kicad_mcp import cli
+
+INSTALL = SimpleNamespace(cli_path="kicad-cli")
+REPORT = {"violations": [{"type": "clearance", "severity": "error", "items": []}],
+          "unconnected_items": [], "schematic_parity": []}
+
+
+def fake_cli(monkeypatch, write=None):
+    """Replace kicad-cli: `write(path)` plays the file it would write to its -o argument."""
+    calls = []
+
+    def run(install, args, timeout=0):
+        calls.append(args)
+        out = Path(args[args.index("-o") + 1])
+        if write:
+            write(out)
+        return {"returncode": 0 if write else 1, "stdout": "", "stderr": "" if write else "boom"}
+
+    monkeypatch.setattr(cli, "run_cli", run)
+    return calls
+
+
+def board(tmp_path, name="main"):
+    b = tmp_path / f"{name}.kicad_pcb"
+    b.write_text("(kicad_pcb)")
+    return b
+
+
+def test_failed_drc_does_not_return_the_previous_report(tmp_path, monkeypatch):
+    b = board(tmp_path)
+    old = b.with_suffix(".drc.json")
+    old.write_text(json.dumps(REPORT))
+    fake_cli(monkeypatch, write=None)
+    out = cli.pcb_drc(INSTALL, b)
+    assert out["report_file"] is None and "earlier run" in out["note"]
+    assert "violation_count" not in out and "counts" not in out
+    assert json.loads(old.read_text()) == REPORT  # left as it was
+    assert list(tmp_path.glob("*.part*")) == []
+
+
+def test_a_report_that_is_not_drc_json_is_not_published(tmp_path, monkeypatch):
+    b = board(tmp_path)
+    fake_cli(monkeypatch, write=lambda p: p.write_text("not json"))
+    assert cli.pcb_drc(INSTALL, b)["report_file"] is None
+    assert not b.with_suffix(".drc.json").exists()
+
+
+def test_successful_drc_replaces_the_report(tmp_path, monkeypatch):
+    b = board(tmp_path)
+    b.with_suffix(".drc.json").write_text("{}")
+    fake_cli(monkeypatch, write=lambda p: p.write_text(json.dumps(REPORT)))
+    out = cli.pcb_drc(INSTALL, b)
+    assert out["report_file"] == str(b.with_suffix(".drc.json"))
+    assert json.loads(b.with_suffix(".drc.json").read_text()) == REPORT
+    assert list(tmp_path.glob("*.part*")) == []
+
+
+def _sheet(path: Path, children=()):
+    sheets = "".join(f'(sheet (uuid "u{i}") (property "Sheetfile" "{c}"))' for i, c in enumerate(children))
+    path.write_text(f'(kicad_sch (version 20250114) (uuid "root-{path.stem}") {sheets})')
+
+
+def test_parity_is_unavailable_when_a_child_sheet_cannot_load(tmp_path, monkeypatch):
+    b = board(tmp_path)
+    _sheet(b.with_suffix(".kicad_sch"), children=["power.kicad_sch", "io.kicad_sch"])
+    _sheet(tmp_path / "power.kicad_sch")
+    (tmp_path / "io.kicad_sch").write_text("(kicad_sch (unbalanced")
+    calls = fake_cli(monkeypatch, write=lambda p: p.write_text(json.dumps(REPORT)))
+    out = cli.pcb_drc(INSTALL, b, schematic_parity=True)
+    assert "--schematic-parity" not in calls[0]  # board DRC still runs
+    assert out["schematic_parity_count"] is None
+    assert out["schematic_parity_unavailable"]["sheets"] == [str(tmp_path / "io.kicad_sch")]
+
+
+def test_parity_is_unavailable_without_a_schematic(tmp_path, monkeypatch):
+    b = board(tmp_path)
+    fake_cli(monkeypatch, write=lambda p: p.write_text(json.dumps(REPORT)))
+    out = cli.pcb_drc(INSTALL, b, schematic_parity=True)
+    assert out["schematic_parity_count"] is None
+    assert "missing" in out["schematic_parity_unavailable"]["reason"]
+
+
+def test_parity_runs_when_every_sheet_loads(tmp_path, monkeypatch):
+    b = board(tmp_path)
+    _sheet(b.with_suffix(".kicad_sch"), children=["power.kicad_sch"])
+    _sheet(tmp_path / "power.kicad_sch")
+    calls = fake_cli(monkeypatch, write=lambda p: p.write_text(json.dumps(REPORT)))
+    out = cli.pcb_drc(INSTALL, b, schematic_parity=True)
+    assert "--schematic-parity" in calls[0]
+    assert out["schematic_parity_count"] == 0 and "schematic_parity_unavailable" not in out
+
+
+def test_boards_with_the_same_name_get_their_own_render(tmp_path, monkeypatch):
+    (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir()
+    a, b = board(tmp_path / "a"), board(tmp_path / "b")
+    fake_cli(monkeypatch, write=lambda p: p.write_bytes(b"\x89PNG"))
+    ra, rb = cli.render_pcb(INSTALL, a), cli.render_pcb(INSTALL, b)
+    assert ra["output_file"] and rb["output_file"] and ra["output_file"] != rb["output_file"]
+
+
+def test_failed_render_does_not_return_an_earlier_image(tmp_path, monkeypatch):
+    b = board(tmp_path)
+    fake_cli(monkeypatch, write=lambda p: p.write_bytes(b"\x89PNG"))
+    first = cli.render_pcb(INSTALL, b)["output_file"]
+    assert first and Path(first).is_file()
+    fake_cli(monkeypatch, write=None)
+    again = cli.render_pcb(INSTALL, b)
+    assert again["output_file"] is None and "not from this run" in again["note"]
+
+
+@pytest.mark.parametrize("suffix", [".png", ".jpg"])
+def test_staged_render_keeps_the_extension_kicad_cli_reads(tmp_path, monkeypatch, suffix):
+    b = board(tmp_path)
+    calls = fake_cli(monkeypatch, write=lambda p: p.write_bytes(b"img"))
+    out = cli.render_pcb(INSTALL, b, output=tmp_path / f"view{suffix}")
+    staged = Path(calls[0][calls[0].index("-o") + 1])
+    assert staged.suffix == suffix and staged.parent == tmp_path
+    assert out["output_file"] == str(tmp_path / f"view{suffix}")
+
+
+def test_failed_erc_netlist_and_bom_do_not_return_earlier_files(tmp_path, monkeypatch):
+    sch = tmp_path / "main.kicad_sch"
+    sch.write_text('(kicad_sch (version 20250114) (uuid "r"))')
+    for name in ("main.erc.rpt", "main.net.xml", "bom.csv"):
+        (tmp_path / name).write_text("old")
+    fake_cli(monkeypatch, write=None)
+    assert cli.run_erc(INSTALL, sch)["report_file"] is None
+    assert cli.export_netlist(INSTALL, sch)["output_file"] is None
+    monkeypatch.setattr(cli, "_fix_bom_references", lambda *a, **k: [])
+    assert cli.export_bom(INSTALL, sch, tmp_path / "bom.csv")["output_file"] is None
+    assert all((tmp_path / n).read_text() == "old" for n in ("main.erc.rpt", "main.net.xml", "bom.csv"))
+    assert list(tmp_path.glob("*.part*")) == []
+
+
+def test_pcb_export_reports_only_a_file_this_run_wrote(tmp_path, monkeypatch):
+    from kicad_mcp import fab
+    b = board(tmp_path)
+    out = tmp_path / "board.step"
+    out.write_text("old export")
+    monkeypatch.setattr(fab, "_known_options", lambda *a: frozenset({"force"}))
+    fake_cli(monkeypatch, write=None)
+    monkeypatch.setattr(fab.kcli, "run_cli", cli.run_cli)
+    assert fab.export_pcb(INSTALL, b, "step", out)["output_file"] is None
+    fake_cli(monkeypatch, write=lambda p: p.write_text("new export, longer"))
+    monkeypatch.setattr(fab.kcli, "run_cli", cli.run_cli)
+    assert fab.export_pcb(INSTALL, b, "step", out)["output_file"] == str(out)
