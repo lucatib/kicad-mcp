@@ -46,7 +46,7 @@ from . import pcb_view, sexpr, wiring
 
 mcp = MCPServer(
     name="kicad",
-    version="0.3.2",
+    version="0.3.3",
     instructions=(
         "Tools for KiCad 10. Live PCB access needs KiCad running with the PCB "
         "editor open; schematic tools work on files and need neither. "
