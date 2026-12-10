@@ -27,7 +27,7 @@ def install():
     return find_install()
 
 
-def test_default_package_is_the_esna_layout(install, demo):
+def test_default_package_layout(install, demo):
     m = fab.manufacturing_package(install, demo / "demo.kicad_pcb", assembly_pdfs=False)
     assert "blocked" not in m and m["drc"]["ok"]
     names = set(zipfile.ZipFile(m["files"]["zip"]).namelist())

@@ -1,8 +1,8 @@
 """Assembly documents: the placement drawing and the 2D/3D views, as A4 PDFs.
 
-The layout is the one made for esna3.0 and approved for production there:
-each page has a title, a subtitle (board, date, "not to scale", which side it
-is seen from) and one picture filling the rest.
+The layout is one already approved for production: each page has a title,
+a subtitle (board, date, "not to scale", which side it is seen from) and one
+picture filling the rest.
 
 - `<board>_piazzamento.pdf` (`_placement.pdf` in English): top and bottom
   placement, fab and silkscreen layers in black on white with pad outlines and

@@ -457,8 +457,8 @@ def write_cpl(rows: list[dict], out: Path, fab: str) -> Path:
 
 # --- the package ------------------------------------------------------------
 #
-# The default layout is the one esna3.0 went to production with (PCB, panel and
-# assembly from one zip):
+# The default layout is a complete production set (PCB, panel and assembly
+# from one zip):
 #
 #   <board>.pdf, <board>_bom.csv               schematic PDF and BOM, beside the board
 #   fabrication/gerber/                        Gerbers, PTH/NPTH Excellon (mm), drill maps
@@ -487,7 +487,7 @@ PANEL_PRESET = "kikit_panel.json"
 def board_revision(board: Path, schematic: Path | None) -> str:
     """The revision in the board's title block, else "1" (the first fabrication run).
 
-    The schematic's revision is the design's version (esna3.0's says 3.0), not
+    The schematic's revision is the design's version (e.g. 3.0), not
     the board's fabrication revision, so it is not used."""
     for path in (board,):
         if path is None or not path.is_file():
@@ -518,7 +518,7 @@ def _clear(folder: Path) -> None:
 
 def gerbers_and_drill(install, board: Path, folder: Path, variant: str | None = None,
                       extra_layers: tuple[str, ...] = ()) -> dict:
-    """Gerbers and Excellon as esna3.0 had them: soldermask subtracted from silk,
+    """Gerbers and Excellon for production: soldermask subtracted from silk,
     zones refilled, PTH and NPTH apart in mm, PDF drill maps and a drill report."""
     layers = fab_layers(board)
     names = board_layers(board)["canonical"]
@@ -671,7 +671,7 @@ def manufacturing_package(install, board: str | Path, output_dir: str | Path | N
                           make_zip: bool = True, revision: str | None = None,
                           step: bool = False, ipc2581: bool = False, odb: bool = False, interactive_bom: bool = True,
                           rotation_offsets: dict[str, float] | None = None) -> dict:
-    """The production file set (esna3.0 layout), gated by DRC; see the module notes."""
+    """The production file set, gated by DRC; see the module notes."""
     from . import assembly_doc  # noqa: PLC0415
     if fab not in (None, *FABS):
         raise ToolInputError(f"Unknown fab {fab!r}.", remedy="Use one of: " + ", ".join(FABS))

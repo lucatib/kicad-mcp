@@ -739,7 +739,7 @@ def export_manufacturing(board: str, output_dir: str | None = None, fab_house: s
                          rotation_offsets: dict[str, float] | None = None) -> dict:
     """Make the complete production file set of a .kicad_pcb -- PCB, panel and assembly -- ready to send. Works with KiCad closed.
 
-    The default is the set esna3.0 went to production with, beside the board:
+    The default is a complete production set, beside the board:
       fabrication/gerber/      Gerbers of every fab layer (copper incl. inner,
                                mask, paste, silk with mask subtracted, outline;
                                zones refilled), PTH and NPTH Excellon in mm,

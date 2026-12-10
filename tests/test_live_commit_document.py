@@ -27,7 +27,7 @@ class _FakeBoard:
         self._kicad = _FakeKicad()
         self._doc = base_types_pb2.DocumentSpecifier()
         self._doc.type = base_types_pb2.DOCTYPE_PCB
-        self._doc.board_filename = "esna.kicad_pcb"
+        self._doc.board_filename = "board.kicad_pcb"
 
 
 def test_begin_commit_carries_the_document_header():
@@ -45,7 +45,7 @@ def test_begin_commit_carries_the_document_header():
     assert raw[0] == (1 << 3) | 2
     header = base_types_pb2.ItemHeader()
     header.ParseFromString(raw[2:] if raw[1] < 0x80 else raw[3:])
-    assert header.document.board_filename == "esna.kicad_pcb"
+    assert header.document.board_filename == "board.kicad_pcb"
     assert header.document.type == base_types_pb2.DOCTYPE_PCB
 
 
@@ -90,7 +90,7 @@ def test_end_commit_carries_the_document_header():
     assert end.message == "Place footprints"
     header = _end_commit_header(end)
     assert header is not None
-    assert header.document.board_filename == "esna.kicad_pcb"
+    assert header.document.board_filename == "board.kicad_pcb"
 
 
 def test_dropping_a_commit_also_names_the_document():
@@ -104,7 +104,7 @@ def test_dropping_a_commit_also_names_the_document():
 
     end = board._kicad.sent[-1]
     assert end.action == CommitAction.CMA_DROP
-    assert _end_commit_header(end).document.board_filename == "esna.kicad_pcb"
+    assert _end_commit_header(end).document.board_filename == "board.kicad_pcb"
 
 
 def test_commit_helper_pushes_after_the_change():

@@ -16,7 +16,7 @@ from kicad_mcp.errors import ToolInputError
 
 @pytest.fixture
 def board(tmp_path):
-    p = tmp_path / "esna.kicad_pcb"
+    p = tmp_path / "board.kicad_pcb"
     p.write_text("(kicad_pcb (version 20240108) (generator test))\n")
     return p
 
