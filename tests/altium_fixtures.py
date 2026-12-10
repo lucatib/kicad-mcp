@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import time
 import urllib.request
 from pathlib import Path
 
@@ -92,11 +93,23 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _cached(target: Path, sha: str) -> bool:
+    """Whether `target` holds the pinned file. On Windows another worker may be
+    swapping it in right now, and reading it then raises PermissionError: wait
+    for the swap instead of failing the test."""
+    for attempt in range(20):
+        try:
+            return target.is_file() and _sha256(target) == sha
+        except PermissionError:
+            time.sleep(0.05 * (attempt + 1))
+    return False
+
+
 def altium_fixture(name: str) -> Path:
     """The cached file for `name`, downloading it the first time; skip if offline."""
     url, sha = FIXTURES[name]
     target = CACHE / name
-    if target.is_file() and _sha256(target) == sha:
+    if _cached(target, sha):
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -115,7 +128,7 @@ def altium_fixture(name: str) -> Path:
         os.replace(tmp, target)
     except PermissionError:
         tmp.unlink(missing_ok=True)
-        if not (target.is_file() and _sha256(target) == sha):
+        if not _cached(target, sha):
             raise
     return target
 
