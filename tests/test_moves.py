@@ -143,3 +143,130 @@ def test_landing_on_other_net_is_refused(install, index, bus):
 def test_overlapping_another_part_is_refused(install, index, bus):
     with pytest.raises(ToolInputError, match="overlaps"):
         _apply(install, index, bus, [{"reference": "R1", "to": [77.47, 50.8]}])  # pins clear, bodies not
+
+
+# --- reconnecting and verifying --------------------------------------------
+
+
+def _nodes(path, kind):
+    tree = sexpr.parse(path.read_text(encoding="utf-8"))
+    return {sexpr.dumps(n) for n in sexpr.children(tree, kind)}
+
+
+def _junctions(path):
+    tree = sexpr.parse(path.read_text(encoding="utf-8"))
+    return {tuple(float(v) for v in sexpr.values(j, "at")[:2]) for j in sexpr.children(tree, "junction")}
+
+
+def _geom(install, index, path):
+    return tidy.SheetGeometry.load(SchematicEditor.load(path), index, netlist(install, path))
+
+
+def test_moved_part_rejoins_its_bus_with_a_junction(install, index, bus):
+    res = moves.move_and_verify(install, index, bus, [{"reference": "R2", "by": [0, -10.16]}])
+
+    assert res["written"], res
+    assert res["fallbacks"] == []
+    assert (76.2, 63.5) in _junctions(bus)
+
+
+def test_drawing_outside_cut_runs_is_unchanged(install, index, bus):
+    before = _nodes(bus, "wire")
+    stub = {w for w in before if "76.2 54.61" in w}  # R2's run to the bus
+
+    moves.move_and_verify(install, index, bus, [{"reference": "R2", "by": [0, -10.16]}])
+
+    assert before - stub <= _nodes(bus, "wire")
+
+
+def test_cut_from_shared_gnd_gets_its_own_symbol(install, index, tmp_path):
+    path = blank(install, tmp_path / "g.kicad_sch")
+    place(index, path, "R1", A, assignments={"2": "GND"})
+    place(index, path, "R2", B)
+    draw(path, pin2(A), (50.8, 63.5), (76.2, 63.5), pin2(B))
+
+    res = moves.move_and_verify(install, index, path, [{"reference": "R2", "by": [25.4, 0]}])
+
+    assert res["written"], {k: v for k, v in res.items() if not k.startswith("audit")}
+    assert res["power_symbols_added"] == 1
+
+
+def test_only_the_cut_island_is_joined(install, index, tmp_path):
+    path = blank(install, tmp_path / "i.kicad_sch")
+    for ref, at in (("R1", A), ("R2", B), ("R3", (127.0, 50.8)), ("R4", (152.4, 50.8))):
+        place(index, path, ref, at)
+    draw(path, pin2(A), (50.8, 63.5), (76.2, 63.5), pin2(B), label="N", label_at=(63.5, 63.5))
+    draw(path, pin2((127.0, 50.8)), (127.0, 63.5), (152.4, 63.5), pin2((152.4, 50.8)),
+         label="N", label_at=(139.7, 63.5))
+
+    res = moves.move_and_verify(install, index, path, [{"reference": "R2", "by": [0, -12.7]}])
+
+    assert res["written"], res
+    assert len(_geom(install, index, path).net_pieces("/N")) == 2
+
+
+def test_global_net_fallback_is_a_global_label(install, index, tmp_path, monkeypatch):
+    path = blank(install, tmp_path / "gl.kicad_sch")
+    for ref, at in (("R1", A), ("R2", B), ("R3", C)):
+        place(index, path, ref, at)
+    draw(path, pin2(A), (50.8, 63.5), (101.6, 63.5), pin2(C))
+    draw(path, pin2(B), (76.2, 63.5), junctions=[(76.2, 63.5)])
+    editor = SchematicEditor.load(path)
+    builder = editor._builder()
+    builder.add_global_label("GB", (63.5, 63.5))
+    editor._merge(builder)
+    editor.save()
+    monkeypatch.setattr(moves, "route_islands", lambda *a, **k: None)
+
+    res = moves.move_and_verify(install, index, path, [{"reference": "R2", "by": [0, -10.16]}])
+
+    assert res["fallbacks"][0]["kind"] == "global_label"
+    assert res["verification"].startswith("passed"), res
+
+
+def test_swap_two_parts_in_one_call(install, index, tmp_path):
+    path = blank(install, tmp_path / "sw.kicad_sch")
+    R3, R4 = (25.4, 50.8), (101.6, 50.8)
+    for ref, at in (("R1", A), ("R2", B), ("R3", R3), ("R4", R4)):
+        place(index, path, ref, at)
+    draw(path, pin2(A), (50.8, 63.5), (25.4, 63.5), pin2(R3), label="X", label_at=(38.1, 63.5))
+    draw(path, pin2(B), (76.2, 71.12), (101.6, 71.12), pin2(R4), label="Y", label_at=(88.9, 71.12))
+
+    res = moves.move_and_verify(install, index, path, [{"reference": "R1", "to": list(B)},
+                                                       {"reference": "R2", "to": list(A)}])
+
+    assert res["written"], {k: v for k, v in res.items() if not k.startswith("audit")}
+
+
+def test_swap_onto_a_branch_point_of_another_net_is_refused(install, index, amplikt88):
+    # V2A's anode pin is itself a branch of LTP_A1: that drawing stays, and
+    # V2B's anode (LTP_A2) would land on it.
+    path = amplikt88 / "amplikt88.kicad_sch"
+    before = path.read_bytes()
+    units = {p.unit: (p.x, p.y) for p in SchematicEditor.load(path).placements(index, "V2")}
+
+    with pytest.raises(ToolInputError, match="lands on a wire of /LTP_A1"):
+        moves.move_and_verify(install, index, path, [
+            {"reference": "V2", "unit": 1, "to": list(units[2])},
+            {"reference": "V2", "unit": 2, "to": list(units[1])}])
+    assert path.read_bytes() == before
+
+
+def test_tool_writes_and_shows_before_and_after(bus):
+    from kicad_mcp import server
+
+    report, before, after = server.move_symbols(str(bus), [{"reference": "R2", "by": [0, -10.16]}])
+
+    assert report["written"] and before.data[:4] == after.data[:4] == b"\x89PNG"
+
+
+def test_walk_stops_before_a_wire_carrying_a_label(install, index, tmp_path):
+    path = blank(install, tmp_path / "lw.kicad_sch")
+    place(index, path, "R1", A)
+    place(index, path, "R2", B)
+    draw(path, pin2(A), (50.8, 63.5), (76.2, 63.5), pin2(B), label="N", label_at=(63.5, 63.5))
+
+    _, _, plan = _plan(install, index, path, [{"reference": "R2", "by": [0, -12.7]}])
+
+    cut, = plan.broken
+    assert cut.island_point == (76.2, 63.5) and len(cut.removed) == 1

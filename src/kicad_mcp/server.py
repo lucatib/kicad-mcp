@@ -43,6 +43,7 @@ from .schematic import EDIT_LOCK as SCHEMATIC_EDIT_LOCK, Schematic, find_project
 from .session import SESSION, translate
 from .symbols import SymbolIndex
 from . import pcb_view, sexpr, tidy, tidy_view, wiring
+from . import moves as moves_mod
 
 mcp = MCPServer(
     name="kicad",
@@ -1909,6 +1910,42 @@ def redraw_nets(
     """
     result = wiring.redraw_and_verify(
         install(), symbol_index(_project_dir_of(path, project_dir)), path, nets,
+        dry_run=dry_run, pictures=picture)
+    shots = result.pop("pictures", None)
+    if not shots:
+        return result
+    return [result, *(Image(data=png, format="png") for png in shots)]
+
+
+@mcp.tool(annotations=EDIT)
+@schematic_edit
+@tool_result
+def move_symbols(
+    path: str,
+    moves: list[dict],
+    dry_run: bool = False,
+    picture: bool = True,
+    project_dir: str | None = None,
+):
+    """Move parts on a drawn sheet and keep every connection: for a tidier layout.
+
+    `moves` is a list of {reference, unit?, to: [x, y] | by: [dx, dy],
+    angle?: 0|90|180|270, mirror?: "x"|"y"|null}; all of them are applied and
+    checked together, so two parts can swap places. Wiring that reaches only
+    moved pins (a GND symbol on a foot, the wire between two moved parts)
+    travels with them. A run into wiring that stays is cut back to where it
+    met the rest and drawn again from the moved pin to that same piece; a
+    power net gets its own power symbol instead, and if no path is found a
+    label with the net's name is used and reported in `fallbacks`. Refused,
+    changing nothing, when a moved pin would land on another net's wire, pin
+    or label, or a body on another part. Checked with kicad-cli before
+    writing (identical netlist, no new ERC violations), else nothing is
+    written. Returns the audit totals before and after and, with `picture`,
+    PNGs of the area before and after. Use schematic_audit first to see
+    where crossings and long runs are.
+    """
+    result = moves_mod.move_and_verify(
+        install(), symbol_index(_project_dir_of(path, project_dir)), path, moves,
         dry_run=dry_run, pictures=picture)
     shots = result.pop("pictures", None)
     if not shots:

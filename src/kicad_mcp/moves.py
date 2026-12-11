@@ -14,10 +14,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 
-from . import sexpr
-from .editor import _bounds, _embedded_definitions, _intersects, _local_points, _placed_unit, _reference
+from pathlib import Path
+
+from . import sexpr, tidy, tidy_view, wiring
+from .editor import SchematicEditor, _bounds, _embedded_definitions, _intersects, _local_points, _placed_unit, _reference
 from .errors import ToolInputError
 from .generator import GRID, PlacedSymbol
+from .router import route_islands, route_tree, segments
 from .tidy import Point, SheetGeometry, Wire, _key
 
 ANGLES = (0, 90, 180, 270)
@@ -69,8 +72,9 @@ class Plan:
     broken: list[Cut] = field(default_factory=list)
     #: (reference, pin number) of every moved pin -> its point before the move
     moved_pins: dict = field(default_factory=dict)
-    #: the same pins -> their point after apply_moves
+    #: the same pins -> their point and outward direction after apply_moves
     new_pins: dict = field(default_factory=dict)
+    new_exits: dict = field(default_factory=dict)
 
 
 def _unit_of(symbol) -> int:
@@ -163,7 +167,10 @@ def _walk(geom, key, start, on_start, moved_points, stay_pins, decor, junction_a
         return Cut(net, key, [], start)  # the pin sits among other wiring: nothing to take away
     walked: list[Wire] = []
     point, wire = start, on_start[0]
+    attached = set(decor) | set(stay_pins) | set(junction_at) | {e for w in geom.wires for e in (w.a, w.b)}
     while True:
+        if any(wire.interior(p) for p in attached):  # a label, T or pin midway: the wire belongs to the rest
+            return Cut(net, key, [w.node for w in walked], point)
         walked.append(wire)
         point = wire.b if wire.a == point else wire.a
         others = [w for w in geom.wires if w.touches(point) and all(w is not v for v in walked)]
@@ -278,6 +285,8 @@ def apply_moves(editor, index, geom: SheetGeometry, plan: Plan, moves: list[Move
             key = (new.reference, pin.number)
             q = _key(new.pin_point(pin))
             new_pins[key] = q
+            dx, dy = new.pin_outward(pin)
+            plan.new_exits[key] = (round(dx), round(dy))
             net = geom.pin_nets.get(key)
             hit = next((w for w in staying if w.touches(q) and (w.net is None or w.net != net)), None)
             what = (f"a wire of {hit.net or 'an unnamed net'}" if hit else
@@ -345,3 +354,151 @@ def apply_moves(editor, index, geom: SheetGeometry, plan: Plan, moves: list[Move
     return {"moved": [{"reference": new.reference, "unit": new.unit, "at": [new.x, new.y], "angle": new.angle}
                       for _, _, new, _ in placements],
             "carried": len(plan.carried), "removed_wires": len(removed)}
+
+
+# --- reconnecting -------------------------------------------------------------
+
+LABEL_SIDE = {(1, 0): (0, ["left", "bottom"]), (-1, 0): (180, ["right", "bottom"]),
+              (0, -1): (90, ["left", "bottom"]), (0, 1): (270, ["right", "bottom"])}
+
+
+def _power_symbol_for(editor, index, geom: SheetGeometry, net: str):
+    """(lib_id, value) of a power symbol already on `net`, or None."""
+    embedded = _embedded_definitions(editor.tree)
+    for symbol in sexpr.children(editor.tree, "symbol"):
+        if not (_reference(symbol) or "").startswith("#PWR"):
+            continue
+        placed = _placed_unit(index, embedded, symbol)
+        if placed and any(geom.net_at(_key(placed.pin_point(p))) == net for p in placed.pins):
+            value = next((str(p[2]) for p in sexpr.children(symbol, "property") if p[1] == "Value"), None)
+            return str(sexpr.value(symbol, "lib_id")), value
+    return None
+
+
+def _drop_stale_junction(editor, geom: SheetGeometry, point: Point) -> None:
+    """A junction left with fewer than three arms after a run was cut away."""
+    arms = sum(1 for w in geom.wires if point in (w.a, w.b)) + 2 * sum(1 for w in geom.wires if w.interior(point))
+    arms += sum(1 for p, _ in geom.pins.values() if p == point)
+    if arms < 3:
+        editor.tree[:] = [n for n in editor.tree
+                          if not (isinstance(n, list) and n and n[0] == sexpr.Sym("junction") and _key(sexpr.values(n, "at")) == point)]
+
+
+def _prune_dangling(editor, index, net_before: dict, point: Point) -> None:
+    """Take back a run left hanging at `point`, wire by wire, up to where something else connects."""
+    while point is not None:
+        geom = tidy.SheetGeometry.load(editor, index, net_before)
+        at = [w for w in geom.wires if w.touches(point)]
+        held = (any(p == point for p, _ in geom.pins.values()) or point in geom.power_points
+                or any(lab.at == point for lab in geom.labels)
+                or any(_key(sexpr.values(j, "at")) == point for j in sexpr.children(editor.tree, "junction")))
+        if held or len(at) != 1 or point not in (at[0].a, at[0].b):
+            return
+        wire = at[0]
+        editor.tree[:] = [n for n in editor.tree if n is not wire.node]
+        point = wire.b if wire.a == point else wire.a
+
+
+def _reconnect(editor, index, plan: Plan, net_before: dict, geom_before: SheetGeometry, out: dict) -> None:
+    for cut in plan.broken:
+        q, d = plan.new_pins[cut.pin], plan.new_exits[cut.pin]
+        net = cut.net or geom_before.pin_nets.get(cut.pin)
+        if net is None:
+            continue
+        if net in geom_before.power_nets:
+            found = _power_symbol_for(editor, index, geom_before, net)
+            if found:
+                builder = editor._builder()
+                builder.add_power_symbol(index, found[0], q, d, value=found[1])
+                editor._merge(builder)
+                out["power_symbols_added"] += 1
+                if cut.removed:
+                    _prune_dangling(editor, index, net_before, cut.island_point)
+                continue
+        geom = tidy.SheetGeometry.load(editor, index, net_before)
+        _drop_stale_junction(editor, geom, cut.island_point)
+        geom = tidy.SheetGeometry.load(editor, index, net_before)
+        edges, arms, obj = _join(editor, index, geom, cut, q, d)
+        if edges is None:
+            _fallback_label(editor, geom_before, net, q, d, cut, out)
+            if cut.removed:
+                _prune_dangling(editor, index, net_before, cut.island_point)
+            continue
+        runs, _ = segments(edges) if edges else ([], [])
+        degree = dict(arms)
+        for e in edges:
+            for c in e:
+                degree[c] = degree.get(c, 0) + 1
+        existing = {wiring._cell(_key(sexpr.values(j, "at"))) for j in sexpr.children(editor.tree, "junction")}
+        joints = sorted(c for c in {c for e in edges for c in e} if degree[c] >= 3 and c not in existing)
+        wiring._apply(editor, obj, runs, joints, None)
+        out["added_wires"] += len(runs)
+
+
+def _join(editor, index, geom: SheetGeometry, cut: Cut, q: Point, d):
+    """New wiring from the moved pin back to the piece it was cut from."""
+    pieces = {w.piece for w in geom.wires if w.touches(cut.island_point)}
+    island = [w for w in geom.wires if w.piece in pieces]
+    name = (cut.net or "").lstrip("/")
+    if island:
+        pins = {p: (p, e) for p, e in geom.pins.values() if any(w.touches(p) for w in island)}
+        pins[q] = (q, d)
+        obj = wiring._Net(name, pins=pins, wires=[w.node for w in island],
+                          islands=[{"wires": [w.node for w in island], "pins": set(pins) - {q}}])
+        grid = wiring._grid(editor, index, obj)
+        goals, avoid, arms = wiring._island_cells(editor, obj, grid)
+        if not all(goals):
+            return None, {}, obj
+        start, cut_cell = wiring._cell(q), wiring._cell(cut.island_point)
+        edges = None
+        if any(cut_cell in g for g in goals):  # back where it was cut, so no stub is left dangling
+            edges = route_islands(grid, [{cut_cell}], [start], {start: d}, avoid)
+        if edges is None:
+            edges = route_islands(grid, goals, [start], {start: d}, avoid)
+        return edges, arms, obj
+    other = next(((p, e) for p, e in geom.pins.values() if p == cut.island_point), None)
+    if other is None:
+        return None, {}, None
+    obj = wiring._Net(name, pins={q: (q, d), other[0]: other})
+    grid = wiring._grid(editor, index, obj)
+    cells = {wiring._cell(q): d, wiring._cell(other[0]): other[1]}
+    return route_tree(grid, list(cells), cells), {}, obj
+
+
+def _fallback_label(editor, geom_before: SheetGeometry, net: str, q: Point, d, cut: Cut, out: dict) -> None:
+    angle, justify = LABEL_SIDE.get(tuple(d), (0, ["left", "bottom"]))
+    builder = editor._builder()
+    if net in geom_before.global_nets:
+        builder.add_global_label(net, q, angle, ["left"] if angle in (0, 90) else ["right"])
+        kind = "global_label"
+    else:
+        builder.add_label(net.lstrip("/"), q, angle, justify)
+        kind = "label"
+    editor._merge(builder)
+    out["fallbacks"].append({"net": net, "pin": list(cut.pin), "kind": kind})
+
+
+def move_and_verify(install, index, path, moves: list[dict], dry_run: bool = False,
+                    pictures: bool = False) -> dict:
+    """Plan, apply, rejoin, then prove with kicad-cli (wiring.verify_and_write)."""
+    path = Path(path)
+    editor = SchematicEditor.load(path)
+    original = path.read_text(encoding="utf-8")
+    net_before = wiring._netlist_of_text(install, original)
+    geom_before = tidy.SheetGeometry.load(editor, index, net_before)
+    specs = [Move.from_dict(m) for m in moves]
+    plan = plan_moves(editor, index, geom_before, specs)
+    out = apply_moves(editor, index, geom_before, plan, specs)
+    out.update({"schematic": str(path), "added_wires": 0, "fallbacks": [], "power_symbols_added": 0,
+                "audit_before": tidy.audit(geom_before)["totals"]})
+    _reconnect(editor, index, plan, net_before, geom_before, out)
+    geom_after = tidy.SheetGeometry.load(editor, index, net_before)
+    out["audit_after"] = tidy.audit(geom_after)["totals"]
+    if pictures:
+        pts = list(plan.moved_pins.values()) + list(plan.new_pins.values())
+        x0, y0, x1, y1 = _bounds(pts)
+        box = (x0 - 15, y0 - 15, x1 + 15, y1 + 15)
+        out["pictures"] = tuple(
+            tidy_view.sheet_image(g, e, index, box, tidy_view.marks(tidy.audit(g, region=box)))
+            for e, g in ((SchematicEditor.load(path), geom_before), (editor, geom_after)))
+    return wiring.verify_and_write(install, path, editor, original, net_before, out, dry_run)
