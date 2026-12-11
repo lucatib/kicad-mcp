@@ -36,7 +36,8 @@ LEN_TOL = 0.05             # mm
 # --- inputs ------------------------------------------------------------------
 
 def _git(cwd: Path, *args: str, binary: bool = False):
-    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=120)
+    r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=120,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode != 0:
         raise ToolInputError(f"git {' '.join(args)} failed: {r.stderr.decode(errors='replace').strip()[:300]}",
                              remedy="Give the old version as a file path, or a revision that exists "
@@ -245,7 +246,8 @@ def _raster(svg: Path, png: Path, dpi: float, crop_mm: tuple | None = None) -> b
         x0, y0, x1, y1 = crop_mm
         args += ["--left", f"{-x0}mm", "--top", f"{-y0}mm",
                  "--page-width", f"{x1 - x0}mm", "--page-height", f"{y1 - y0}mm"]
-    r = subprocess.run([*args, "-o", str(png), str(svg)], capture_output=True, timeout=300)
+    r = subprocess.run([*args, "-o", str(png), str(svg)], capture_output=True, timeout=300,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return r.returncode == 0 and png.is_file()
 
 
