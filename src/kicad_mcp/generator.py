@@ -249,13 +249,15 @@ class SchematicBuilder:
 
     def add_power_symbol(self, index: SymbolIndex, lib_id: str, target: tuple[float, float],
                          direction: tuple[float, float], value: str | None = None,
-                         hide_value: bool = False) -> PlacedSymbol:
+                         hide_value: bool = False, level_value: bool = False) -> PlacedSymbol:
         """A power symbol with its pin on `target`, pointing along `direction`.
 
         Rotated so the body lies beyond `target` -- a GND on an upward-facing
         pin points up rather than back over the wire and the part -- and the
         Value placed past the tip, reading along `direction` like a label
         does, so the rails of neighbouring pins 2.54 mm apart never overlap.
+        `level_value` makes the Value of a symbol pointing up or down read
+        horizontally, as on a lone rail drawn by hand.
         The reference comes from the library's own prefix (#PWR, #FLG) and
         is free across the project.
         """
@@ -287,6 +289,9 @@ class SchematicBuilder:
         # A field's stored angle is relative to its symbol's: on one turned
         # 90 or 270 degrees, a stored 90 reads horizontally and 0 vertically.
         text_angle = 90 if (dx == 0) != (angle % 180 == 90) else 0
+        if level_value and dx == 0:
+            reach = max(tip, 0.0) + 1.27  # one line of text past the tip
+            text_angle = 90 if angle % 180 == 90 else 0
         for prop in sexpr.children(self._symbols[-1], "property"):
             if prop[1] == "Value":
                 prop[3] = make("at", round(target[0] + dx * reach, 4), round(target[1] + dy * reach, 4), text_angle)

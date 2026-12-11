@@ -12,6 +12,7 @@ Planning decides what travels with the moved parts and what is cut:
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, replace
 
 from pathlib import Path
@@ -427,9 +428,14 @@ def _reconnect(editor, index, plan: Plan, net_before: dict, geom_before: SheetGe
             continue
         if net in geom_before.power_nets:
             found = _power_symbol_for(editor, index, geom_before, net)
-            if found:
+            spot = _power_spot(editor, index, net_before, found, q, d) if found else None
+            if spot:  # else no clear spot: wire it back to where it was cut instead
+                at, e = spot
                 builder = editor._builder()
-                builder.add_power_symbol(index, found[0], q, d, value=found[1])
+                if at != q:
+                    builder.add_wire(q, at)
+                    out["added_wires"] += 1
+                builder.add_power_symbol(index, found[0], at, e, value=found[1], level_value=True)
                 editor._merge(builder)
                 out["power_symbols_added"] += 1
                 if cut.removed:
@@ -486,6 +492,113 @@ def _join(editor, index, geom: SheetGeometry, cut: Cut, q: Point, d):
 
 
 LABEL_STEPS = 4  # how far out, in 2.54 mm steps, a fallback label may go to read clear
+
+
+def _font_size(node, default: float = 1.27) -> float:
+    font = sexpr.child(sexpr.child(node, "effects") or [], "font") or []
+    size = sexpr.values(font, "size") if font else None
+    return float(size[0]) if size else default
+
+
+def _shown(prop) -> bool:
+    """A field drawn on the sheet: not empty and not hidden (either file format)."""
+    effects = sexpr.child(prop, "effects") or []
+    for hide in (sexpr.child(prop, "hide"), sexpr.child(effects, "hide")):
+        if hide is not None and (len(hide) < 2 or sexpr.as_text(hide[1]) != "no"):
+            return False
+    return len(prop) > 2 and str(prop[2]) != "" and sexpr.Sym("hide") not in effects
+
+
+def _centred_box(x: float, y: float, vertical: bool, text: str, size: float = 1.27):
+    half = (len(text) * size) / 2 + size / 2
+    return ((x - size, y - half, x + size, y + half) if vertical else (x - half, y - size, x + half, y + size))
+
+
+def _power_extent(index, placed, symbol, value_prop) -> list:
+    """Boxes a power symbol takes: its body and, if shown, its value text."""
+    definition = index.definition(placed.lib_id)
+    boxes = []
+    pts = [placed.to_canvas(x, y) for x, y in _local_points(definition, placed.unit, include_pins=False)]
+    if pts:
+        boxes.append(_bounds(pts))
+    if value_prop is not None and _shown(value_prop):
+        at = sexpr.values(value_prop, "at")
+        reads = (float(at[2]) if len(at) > 2 else 0.0) + placed.angle
+        boxes.append(_centred_box(float(at[0]), float(at[1]), round(reads) % 180 == 90, str(value_prop[2]),
+                                  _font_size(value_prop)))
+    return boxes
+
+
+def _occupied(editor, index) -> list:
+    """Boxes of everything drawn that a new symbol or label should keep off:
+    label and note text, part bodies, power symbols and every shown field."""
+    embedded = _embedded_definitions(editor.tree)
+    boxes = [_text_box(float(at[0]), float(at[1]), float(at[2]) if len(at) > 2 else 0.0, str(n[1]), _font_size(n))
+             for kind in ("label", "global_label", "hierarchical_label", "text")
+             for n in sexpr.children(editor.tree, kind) for at in [sexpr.values(n, "at")] if at]
+    for s in sexpr.children(editor.tree, "symbol"):
+        placed = _placed_unit(index, embedded, s)
+        definition = embedded.get(str(sexpr.value(s, "lib_id", "")))
+        if placed is None or definition is None:
+            continue
+        pts = [placed.to_canvas(x, y) for x, y in _local_points(definition, placed.unit, include_pins=False)]
+        if pts:
+            boxes.append(_bounds(pts))
+        for prop in sexpr.children(s, "property"):
+            at = sexpr.values(prop, "at")
+            if len(at) >= 2 and _shown(prop):
+                reads = (float(at[2]) if len(at) > 2 else 0.0) + placed.angle
+                boxes.append(_centred_box(float(at[0]), float(at[1]), round(reads) % 180 == 90, str(prop[2]),
+                                          _font_size(prop)))
+    return boxes
+
+
+def _power_spot(editor, index, net_before: dict, found, q: Point, d) -> tuple[Point, tuple] | None:
+    """Where a power symbol for the pin at `q` stands clear, and the way it points; None if nowhere near.
+
+    The symbol's own upright way first (a GND hanging down), on the pin or
+    at the end of a short stub, then out along the pin, then the other side;
+    never back over the part. A spot is clear when the body, the value text
+    and the stub touch no text, part, other power symbol or wire.
+    """
+    lib_id, value = found
+    occupied = _occupied(editor, index)
+    geom = tidy.SheetGeometry.load(editor, index, net_before)
+    taken = ({p for p, _ in geom.pins.values()} | set(geom.power_points)
+             | {lab.at for lab in geom.labels})
+    d = (round(d[0]), round(d[1]))
+    upright = _upright(index, lib_id)
+    sides = [e for e in (upright, d, (d[1], -d[0]), (-d[1], d[0])) if e != (-d[0], -d[1])]
+    for e in dict.fromkeys(sides):
+        for k in range(0 if e == d else 1, LABEL_STEPS + 1):
+            at = (round(q[0] + e[0] * 2.54 * k, 4), round(q[1] + e[1] * 2.54 * k, 4))
+            run = [(round(q[0] + e[0] * 1.27 * i, 4), round(q[1] + e[1] * 1.27 * i, 4)) for i in range(1, 2 * k + 1)]
+            if any(p in taken or any(w.touches(p) for w in geom.wires) for p in run):
+                break  # the stub would run into something: no further this way
+            builder = editor._builder()
+            placed = builder.add_power_symbol(index, lib_id, at, e, value=value, level_value=True)
+            symbol = builder._symbols[-1]
+            boxes = _power_extent(index, placed, symbol,
+                                  next((p for p in sexpr.children(symbol, "property") if p[1] == "Value"), None))
+            shrunk = [(b[0] + 0.05, b[1] + 0.05, b[2] - 0.05, b[3] - 0.05) for b in boxes]
+            if any(_intersects(b, _bounds([w.a, w.b])) for w in geom.wires for b in shrunk):
+                continue  # over another wire
+            if k:
+                x0, y0, x1, y1 = _bounds([q, at])
+                shrunk.append((x0 - 0.1, y0 - 0.1, x1 + 0.1, y1 + 0.1))  # the stub, through no text
+            if any(_intersects(b, o) for b in shrunk for o in occupied):
+                continue
+            return at, e
+    return None
+
+
+def _upright(index, lib_id: str) -> tuple[int, int]:
+    """The way a power symbol points at angle 0 (a GND down, a +5V up)."""
+    # The library pin's angle points from its end into the body (see add_power_symbol).
+    a = math.radians(index.pins(lib_id)[0].angle)
+    return (round(math.cos(a)), -round(math.sin(a)))
+
+
 
 
 def _label_spot(editor, index, net_before: dict, q: Point, d) -> tuple[Point, tuple]:

@@ -185,10 +185,68 @@ def test_cut_from_shared_gnd_gets_its_own_symbol(install, index, tmp_path):
     place(index, path, "R2", B)
     draw(path, pin2(A), (50.8, 63.5), (76.2, 63.5), pin2(B))
 
+    old = {str(p[2]) for s in sexpr.children(sexpr.parse(path.read_text(encoding="utf-8")), "symbol")
+           for p in sexpr.children(s, "property") if p[1] == "Reference"}
+
     res = moves.move_and_verify(install, index, path, [{"reference": "R2", "by": [25.4, 0]}])
 
     assert res["written"], {k: v for k, v in res.items() if not k.startswith("audit")}
     assert res["power_symbols_added"] == 1
+    tree = sexpr.parse(path.read_text(encoding="utf-8"))
+    for s in sexpr.children(tree, "symbol"):
+        ref = next(str(p[2]) for p in sexpr.children(s, "property") if p[1] == "Reference")
+        if _is_power(s) and ref not in old:  # hanging down, its name reads level beneath it
+            value = next(p for p in sexpr.children(s, "property") if p[1] == "Value")
+            assert (float(sexpr.values(value, "at")[2]) + float(sexpr.values(s, "at")[2])) % 180 == 0
+
+
+def _power_boxes(path, index):
+    """Body and value boxes of every power symbol in the file."""
+    from kicad_mcp.editor import _embedded_definitions
+    from kicad_mcp.moves import _power_extent, _placed_unit
+
+    tree = sexpr.parse(path.read_text(encoding="utf-8"))
+    embedded = _embedded_definitions(tree)
+    out = []
+    for s in sexpr.children(tree, "symbol"):
+        if _is_power(s):
+            placed = _placed_unit(index, embedded, s)
+            value = next(p for p in sexpr.children(s, "property") if p[1] == "Value")
+            out.append(_power_extent(index, placed, s, value))
+    return out
+
+
+def test_new_power_symbol_keeps_clear_of_text(install, index, tmp_path):
+    from kicad_mcp.editor import _intersects, _text_box
+
+    path = blank(install, tmp_path / "gc.kicad_sch")
+    place(index, path, "R1", A, assignments={"2": "GND"})
+    place(index, path, "R2", B)
+    draw(path, pin2(A), (50.8, 63.5), (76.2, 63.5), pin2(B))
+    editor = SchematicEditor.load(path)
+    builder = editor._builder()
+    builder.add_text("NOTE", (99.06, 58.42), 1.27)  # right under R2's foot once it moves
+    editor._merge(builder)
+    editor.save()
+
+    res = moves.move_and_verify(install, index, path, [{"reference": "R2", "by": [25.4, 0]}])
+
+    assert res["written"], {k: v for k, v in res.items() if not k.startswith("audit")}
+    note = _text_box(99.06, 58.42, 0, "NOTE")
+    assert not any(_intersects(box, note) for boxes in _power_boxes(path, index) for box in boxes)
+
+
+def test_power_symbol_with_no_clear_spot_is_wired_back(install, index, tmp_path, monkeypatch):
+    path = blank(install, tmp_path / "gw.kicad_sch")
+    place(index, path, "R1", A, assignments={"2": "GND"})
+    place(index, path, "R2", B)
+    draw(path, pin2(A), (50.8, 63.5), (76.2, 63.5), pin2(B))
+    monkeypatch.setattr(moves, "_power_spot", lambda *a, **k: None)
+
+    res = moves.move_and_verify(install, index, path, [{"reference": "R2", "by": [25.4, 0]}])
+
+    assert res["written"], {k: v for k, v in res.items() if not k.startswith("audit")}
+    assert res["power_symbols_added"] == 0 and res["added_wires"] > 0
 
 
 def test_only_the_cut_island_is_joined(install, index, tmp_path):
