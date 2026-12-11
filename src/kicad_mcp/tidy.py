@@ -83,6 +83,9 @@ class SheetGeometry:
     pin_nets: dict[tuple[str, str], str] = field(default_factory=dict)
     #: pin points of power symbols (#PWR...)
     power_points: set[Point] = field(default_factory=set)
+    #: pin point -> outward direction of the other "#" symbols (PWR_FLAG...):
+    #: not in the netlist, but they hang on a net's wiring all the same
+    flag_pins: dict[Point, tuple[int, int]] = field(default_factory=dict)
     power_nets: set[str] = field(default_factory=set)
     global_nets: set[str] = field(default_factory=set)
     #: piece id -> net name (None when no part pin names it)
@@ -105,8 +108,11 @@ class SheetGeometry:
                 point = _key(placed.pin_point(pin))
                 if placed.reference.startswith("#PWR"):
                     geom.power_points.add(point)
-                elif not placed.reference.startswith("#"):
-                    dx, dy = placed.pin_outward(pin)
+                    continue
+                dx, dy = placed.pin_outward(pin)
+                if placed.reference.startswith("#"):
+                    geom.flag_pins[point] = (round(dx), round(dy))
+                else:
                     geom.pins[(placed.reference, pin.number)] = (point, (round(dx), round(dy)))
 
         for w in sexpr.children(tree, "wire"):

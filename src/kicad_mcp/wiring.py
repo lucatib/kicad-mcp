@@ -252,7 +252,10 @@ def redraw_nets(editor: SchematicEditor, index: SymbolIndex, netlist: dict, nets
 
     Pins, power symbols and global/hierarchical labels stay; the net's
     local labels go and one comes back on the new wire, as route_nets does.
-    Power nets and nets not wholly on this sheet are skipped.
+    A PWR_FLAG on the wiring is an end of the new tree, like a pin. Power
+    nets and nets not wholly on this sheet are skipped, and so is a net whose
+    new tree would cross more wires, be longer, or be no better at all: it
+    stays as drawn, reported "unchanged" with both measures.
     """
     result: dict[str, list] = {"routed": [], "unrouted": [], "skipped": []}
     geom = tidy.SheetGeometry.load(editor, index, netlist)
@@ -285,6 +288,11 @@ def redraw_nets(editor: SchematicEditor, index: SymbolIndex, netlist: dict, nets
             angle = float((sexpr.values(lab.node, "at") + [0, 0, 0])[2])
             exit_dir = {0: (-1, 0), 180: (1, 0), 90: (0, 1), 270: (0, -1)}.get(int(angle) % 360, (-1, 0))
             pins.setdefault(lab.at, (lab.at, exit_dir))
+        # A PWR_FLAG (or other "#" symbol) on the net's wiring is not in the
+        # netlist, but its wire goes with the net's: it is an end of the tree too.
+        for point, exit_dir in geom.flag_pins.items():
+            if any(w.touches(point) for w in wires):
+                pins.setdefault(point, (point, exit_dir))
         text = name.lstrip("/")
         net = _Net(text, pins={_key(p): (p, d) for p, d in pins.values()}, labels=local,
                    stubs=[w.node for w in wires] + junctions)
@@ -293,11 +301,20 @@ def redraw_nets(editor: SchematicEditor, index: SymbolIndex, netlist: dict, nets
             continue
         grid = _grid(editor, index, net)
         cells = {_cell(p): d for p, d in net.pins.values()}
-        edges = route_tree(grid, list(cells), cells, bend_cost)
-        if edges is None:
+        best = _best_tree(grid, cells, bend_cost)
+        if best is None:
             result["unrouted"].append({"net": asked, "reason": "no clear path between its pins; left as drawn"})
             continue
-        runs, joints = segments(edges)
+        (cross, length, _), runs, joints = best
+        old_cross, old_length = _drawn_crossings(grid, wires), sum(w.length for w in wires)
+        if cross > old_cross or length > old_length + 0.01 or (
+                cross == old_cross and length > old_length - 0.01):
+            result["skipped"].append({
+                "net": asked,
+                "reason": (f"unchanged: drawn again it would be {length:.2f} mm with {cross} crossing(s), "
+                           f"against {old_length:.2f} mm with {old_cross} now; left as drawn"),
+            })
+            continue
         spot = None
         if not named and local:
             spot = _label_spot(runs, joints, grid, set(cells))
@@ -305,11 +322,48 @@ def redraw_nets(editor: SchematicEditor, index: SymbolIndex, netlist: dict, nets
                 result["unrouted"].append({"net": asked, "reason": "no free spot for its name label; left as drawn"})
                 continue
         _apply(editor, net, runs, joints, spot)
-        length = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in runs) * GRID
         result["routed"].append({"net": asked, "pins": len(cells), "wires": len(runs),
                                  "junctions": len(joints), "length_mm": round(length, 2),
-                                 "removed_wires": len(wires)})
+                                 "was_mm": round(old_length, 2), "crossings": cross,
+                                 "was_crossings": old_cross, "removed_wires": len(wires)})
     return result
+
+
+def _best_tree(grid: Grid, cells: dict[Cell, Dir], bend_cost: int, tries: int = 8):
+    """route_tree grown from several pins, the best kept: fewest crossings, then shortest.
+
+    The tree grows greedily from its first pin, so which pin that is decides
+    where the trunk runs; one start can cross a wire another goes round.
+    Returns ((crossings, length mm, runs), runs, junctions), or None.
+    """
+    pins = list(cells)
+    best = None
+    for k in range(min(tries, len(pins))):
+        edges = route_tree(grid, pins[k:] + pins[:k], cells, bend_cost)
+        if edges is None:
+            continue
+        runs, joints = segments(edges)
+        on = {c for e in edges for c in e}
+        cross = sum(1 for c in on if c in grid.horizontal or c in grid.vertical)
+        length = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in runs) * GRID
+        score = (cross, round(length, 2), len(runs))
+        if best is None or score < best[0]:
+            best = (score, runs, joints)
+    return best
+
+
+def _drawn_crossings(grid: Grid, wires) -> int:
+    """How many other nets' wires the net's drawing crosses now (`grid` holds them, not it)."""
+    count = 0
+    for w in wires:
+        a, b = _cell(w.a), _cell(w.b)
+        if a is None or b is None or not w.orthogonal:
+            continue
+        across = grid.vertical if w.horizontal else grid.horizontal
+        step = ((b[0] > a[0]) - (b[0] < a[0]), (b[1] > a[1]) - (b[1] < a[1]))
+        span = abs(a[0] - b[0]) + abs(a[1] - b[1])
+        count += sum(1 for k in range(1, span) if (a[0] + step[0] * k, a[1] + step[1] * k) in across)
+    return count
 
 
 def redraw_and_verify(install, index: SymbolIndex, path: str | Path, nets: list[str],

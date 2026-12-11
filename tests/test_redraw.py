@@ -79,3 +79,37 @@ def test_tool_writes_and_shows_before_and_after(sheet):
     report, before, after = out
     assert report["written"] and "pictures" not in report
     assert before.data[:4] == after.data[:4] == b"\x89PNG"
+
+
+def test_power_flag_on_a_redrawn_net_stays_wired(install, index, tmp_path):
+    from tidy_fixtures import blank, draw, pin1, pin2
+    path = blank(install, tmp_path / "f.kicad_sch")
+    for ref, at in (("R1", (50.8, 50.8)), ("R2", (50.8, 101.6)), ("R3", (76.2, 76.2))):
+        place(index, path, ref, at)
+    draw(path, pin2((50.8, 50.8)), pin1((50.8, 101.6)), label="M", label_at=(50.8, 63.5))
+    draw(path, (50.8, 76.2), (38.1, 76.2), junctions=[(50.8, 76.2)])  # PWR_FLAG tee'd in
+    editor = SchematicEditor.load(path)
+    builder = editor._builder()
+    builder.add_power_symbol(index, "power:PWR_FLAG", (38.1, 76.2), (-1, 0), hide_value=True)
+    editor._merge(builder)
+    editor.save()
+    # R3 reached the long way round: worth redrawing.
+    draw(path, pin1((76.2, 76.2)), (76.2, 58.42), (63.5, 58.42), (63.5, 88.9), (50.8, 88.9),
+         junctions=[(50.8, 88.9)])
+
+    res = wiring.redraw_and_verify(install, index, path, ["M"])
+
+    assert res["written"], res
+    assert res["erc_violations"]["after"] <= res["erc_violations"]["before"]
+    geom = tidy.SheetGeometry.load(SchematicEditor.load(path), index, netlist(install, path))
+    assert geom.net_at((38.1, 76.2)) == "/M", "the PWR_FLAG lost its wire"
+
+
+def test_drawing_already_at_its_best_is_left_alone(install, index, sheet):
+    wiring.redraw_and_verify(install, index, sheet, ["A"])  # now as short as it gets
+    before = sheet.read_bytes()
+
+    res = wiring.redraw_and_verify(install, index, sheet, ["A"])
+
+    assert not res["routed"] and "unchanged" in res["skipped"][0]["reason"], res
+    assert sheet.read_bytes() == before

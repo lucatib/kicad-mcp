@@ -1905,8 +1905,10 @@ def redraw_nets(
 
     Each net's drawn wires, junctions and local labels are taken away and the
     net is routed afresh pin to pin as one tree, keeping one label with its
-    name; pins, power symbols and global/hierarchical labels stay. Power nets
-    and nets not wholly on this sheet are skipped. Checked with kicad-cli
+    name; pins, power symbols, PWR_FLAGs and global/hierarchical labels stay
+    and are wired into the new tree. Power nets and nets not wholly on this
+    sheet are skipped; so is a net the redraw would not improve (more
+    crossings, longer, or no better), left as drawn. Checked with kicad-cli
     before writing (identical netlist, no new ERC violations), else nothing
     is written. Returns the audit totals before and after and, with
     `picture`, PNGs of the area before and after. Find candidates with
