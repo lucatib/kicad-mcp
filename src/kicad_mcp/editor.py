@@ -815,6 +815,7 @@ class SchematicEditor:
     def placements(self, index: SymbolIndex, reference: str) -> list[PlacedSymbol]:
         """Every placed unit of `reference`, with its orientation and own pins."""
         found = []
+        embedded = _embedded_definitions(self.tree)
         for symbol in sexpr.children(self.tree, "symbol"):
             if _reference(symbol) != reference:
                 continue
@@ -829,7 +830,7 @@ class SchematicEditor:
                 x=float(at[0]), y=float(at[1]),
                 angle=float(at[2]) if len(at) > 2 else 0.0,
                 unit=unit, uuid="", mirror=str(mirror) if mirror else None,
-                pins=[p for p in index.pins(lib_id) if p.unit in (0, unit)],
+                pins=[p for p in _symbol_pins(index, embedded, symbol) if p.unit in (0, unit)],
             ))
         if not found:
             raise ToolInputError(
@@ -1435,6 +1436,13 @@ def _embedded_definitions(tree: sexpr.SExpr) -> dict[str, sexpr.SExpr]:
     }
 
 
+def _symbol_pins(index: SymbolIndex, embedded: dict[str, sexpr.SExpr], symbol: sexpr.SExpr) -> list[PinInfo]:
+    """A placed symbol's pins from the copy the file embeds (what KiCad reads), else the library."""
+    lib_id = str(sexpr.value(symbol, "lib_id", ""))
+    definition = embedded.get(str(sexpr.value(symbol, "lib_name", "") or lib_id))
+    return definition_pins(definition) if definition is not None else index.pins(lib_id)
+
+
 def _placed_unit(
     index: SymbolIndex, embedded: dict[str, sexpr.SExpr], symbol: sexpr.SExpr
 ) -> PlacedSymbol | None:
@@ -1448,8 +1456,7 @@ def _placed_unit(
         return None
     unit = int(sexpr.value(symbol, "unit", 1) or 1)
     try:
-        definition = embedded.get(lib_id)
-        pins = definition_pins(definition) if definition is not None else index.pins(lib_id)
+        pins = _symbol_pins(index, embedded, symbol)
     except KicadMcpError:
         return None
     mirror = sexpr.value(symbol, "mirror")

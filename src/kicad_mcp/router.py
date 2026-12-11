@@ -42,6 +42,12 @@ class Grid:
         self.horizontal: set[Cell] = set()  # interior of a foreign horizontal wire
         self.vertical: set[Cell] = set()    # interior of a foreign vertical wire
 
+    def copy(self) -> "Grid":
+        other = Grid(self.cols, self.rows)
+        for name in ("blocked", "forbidden", "soft", "near", "horizontal", "vertical"):
+            setattr(other, name, set(getattr(self, name)))
+        return other
+
     def inside(self, c: Cell) -> bool:
         return 0 <= c[0] < self.cols and 0 <= c[1] < self.rows
 

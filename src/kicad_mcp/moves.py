@@ -484,6 +484,7 @@ def move_and_verify(install, index, path, moves: list[dict], dry_run: bool = Fal
     path = Path(path)
     editor = SchematicEditor.load(path)
     original = path.read_text(encoding="utf-8")
+    project = wiring.begin_checks(install, path, original)
     net_before = wiring._netlist_of_text(install, original)
     geom_before = tidy.SheetGeometry.load(editor, index, net_before)
     specs = [Move.from_dict(m) for m in moves]
@@ -501,4 +502,4 @@ def move_and_verify(install, index, path, moves: list[dict], dry_run: bool = Fal
         out["pictures"] = tuple(
             tidy_view.sheet_image(g, e, index, box, tidy_view.marks(tidy.audit(g, region=box)))
             for e, g in ((SchematicEditor.load(path), geom_before), (editor, geom_after)))
-    return wiring.verify_and_write(install, path, editor, original, net_before, out, dry_run)
+    return wiring.verify_and_write(install, path, editor, original, out, dry_run, project)

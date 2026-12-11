@@ -21,13 +21,12 @@ only leave the sheet as good as it was:
 
 from __future__ import annotations
 
-import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import cli as kcli
-from . import sexpr, tidy, tidy_view
-from .editor import SchematicEditor, _bounds, _local_points, _on_segment, _text_box, _wire_ends
+from . import sexpr, tidy, tidy_view, verify
+from .editor import SchematicEditor, _bounds, _symbol_pins, _local_points, _on_segment, _text_box, _wire_ends
 from .errors import ToolInputError
 from .generator import GRID, PlacedSymbol
 from .router import Cell, Dir, Grid, route_islands, route_tree, segments
@@ -177,6 +176,7 @@ def route_and_verify(
     path = Path(path)
     editor = SchematicEditor.load(path)
     original = path.read_text(encoding="utf-8")
+    project = begin_checks(install, path, original)
     net_before = _netlist_of_text(install, original)
     result = route_nets(editor, index, net_before, nets=nets, max_length=max_length)
     result["schematic"] = str(path)
@@ -184,29 +184,34 @@ def route_and_verify(
     if not result["routed"]:
         result["message"] = "Nothing was routed; the file is unchanged."
         return result
-    return verify_and_write(install, path, editor, original, net_before, result, dry_run)
+    return verify_and_write(install, path, editor, original, result, dry_run, project)
+
+
+def begin_checks(install, path: Path, original_text: str) -> verify.Project:
+    """Start the 'before' side of the kicad-cli check now, while the edit is worked out."""
+    project = verify.Project(path)
+    verify.start(install, project, original_text)
+    return project
 
 
 def verify_and_write(install, path: Path, editor: SchematicEditor, original_text: str,
-                     net_before: dict, result: dict, dry_run: bool) -> dict:
+                     result: dict, dry_run: bool, project: verify.Project | None = None) -> dict:
     """Prove an edited sheet with kicad-cli, then write it -- or write nothing.
 
-    Both versions are checked the same way, from copies in one scratch
-    folder: the netlist must be identical and ERC must report no more
-    violations. Only then -- and never with `dry_run` -- is the original
-    replaced, and only if nobody changed it on disk meanwhile.
+    Both versions are checked the same way, on the whole project the sheet
+    belongs to (verify.Project): the netlist must be identical and ERC must
+    report no more violations. Only then -- and never with `dry_run` -- is
+    the original replaced, and only if nobody changed it on disk meanwhile.
     """
     path = Path(path)
     result.setdefault("schematic", str(path))
     result["written"] = False
-    with tempfile.TemporaryDirectory(prefix="kicad-mcp-verify-") as tmp:
-        before = Path(tmp) / "before.kicad_sch"
-        after = Path(tmp) / "after.kicad_sch"
-        before.write_text(original_text, encoding="utf-8")
-        after.write_text(sexpr.dumps(editor.tree), encoding="utf-8")
-        net_after = _netlist(install, after)
-        erc = {"before": _erc_count(install, before), "after": _erc_count(install, after)}
-        result["erc_violations"] = erc
+    project = project or verify.Project(path)
+    before = verify.start(install, project, original_text)
+    after = verify.start(install, project, sexpr.dumps(editor.tree))
+    net_before, net_after = before[0].result(), after[0].result()
+    erc = {"before": before[1].result(), "after": after[1].result()}
+    result["erc_violations"] = erc
 
     changed = _connectivity_diff(net_before, net_after)
     if changed:
@@ -234,10 +239,8 @@ def verify_and_write(install, path: Path, editor: SchematicEditor, original_text
 
 
 def _netlist_of_text(install, text: str) -> dict:
-    with tempfile.TemporaryDirectory(prefix="kicad-mcp-net-") as tmp:
-        sheet = Path(tmp) / "before.kicad_sch"
-        sheet.write_text(text, encoding="utf-8")
-        return _netlist(install, sheet)
+    """The sheet's own netlist, on its own: the local view the geometry works from."""
+    return verify.sheet_netlist(install, text, "before.kicad_sch")
 
 
 # --- redrawing nets that are already drawn ------------------------------
@@ -319,6 +322,7 @@ def redraw_and_verify(install, index: SymbolIndex, path: str | Path, nets: list[
     path = Path(path)
     editor = SchematicEditor.load(path)
     original = path.read_text(encoding="utf-8")
+    project = begin_checks(install, path, original)
     net_before = _netlist_of_text(install, original)
     geom_before = tidy.SheetGeometry.load(editor, index, net_before)
     result = redraw_nets(editor, index, net_before, nets)
@@ -335,7 +339,7 @@ def redraw_and_verify(install, index: SymbolIndex, path: str | Path, nets: list[
         wanted = {n for n in names if n and n.lstrip("/") in {r["net"].lstrip("/") for r in result["routed"]}}
         result["pictures"] = tidy_view.before_after(
             (SchematicEditor.load(path), geom_before), (editor, geom_after), index, wanted)
-    return verify_and_write(install, path, editor, original, net_before, result, dry_run)
+    return verify_and_write(install, path, editor, original, result, dry_run, project)
 
 
 # --- which nets, which pins ----------------------------------------------
@@ -561,13 +565,34 @@ def _island_cells(editor, net: _Net, grid: Grid):
 # --- the obstacle map ----------------------------------------------------
 
 
-def _grid(editor: SchematicEditor, index: SymbolIndex, net: _Net) -> Grid:
-    """Everything on the sheet except `net`'s own labels and stubs, as router cells."""
+def _hidden(prop) -> bool:
+    """A field KiCad does not draw: (hide yes) on it or in its effects."""
+    def hides(node) -> bool:
+        return node == sexpr.Sym("hide") or (isinstance(node, list) and bool(node) and node[0] == sexpr.Sym("hide")
+                                              and (len(node) < 2 or str(node[1]) == "yes"))
+    effects = sexpr.child(prop, "effects") or []
+    return any(hides(n) for n in prop) or any(hides(n) for n in effects)
+
+
+def _static_signature(editor: SchematicEditor) -> tuple:
+    """What the fixed layer of the grid depends on: symbols, their fields, texts, sheets."""
+    sig: list = [editor.page_size(), id(sexpr.child(editor.tree, "lib_symbols"))]
+    for symbol in sexpr.children(editor.tree, "symbol"):
+        sig.append((id(symbol), str(sexpr.value(symbol, "lib_id", "")), tuple(sexpr.values(symbol, "at") or ()),
+                    str(sexpr.value(symbol, "unit", "")), str(sexpr.value(symbol, "mirror", "")),
+                    tuple((tuple(sexpr.values(p, "at") or ()), str(p[2]) if len(p) > 2 else "", _hidden(p))
+                          for p in sexpr.children(symbol, "property"))))
+    for text in sexpr.children(editor.tree, "text"):
+        sig.append((id(text), str(text[1]), tuple(sexpr.values(text, "at") or ())))
+    for sheet in sexpr.children(editor.tree, "sheet"):
+        sig.append((id(sheet), tuple(sexpr.values(sheet, "at") or ()), tuple(sexpr.values(sheet, "size") or ())))
+    return tuple(sig)
+
+
+def _static_layer(editor: SchematicEditor, index: SymbolIndex) -> tuple[Grid, set[Cell]]:
+    """The cells that do not change while nets are routed: page edges, parts, their fields, texts, sheets."""
     w, h = editor.page_size()
     grid = Grid(int(w / GRID) + 1, int(h / GRID) + 1)
-    own = {_cell(p) for p, _ in net.pins.values()}
-    removed = {id(n) for n in net.labels + net.stubs + net.wires}
-
     area = editor.drawing_area()
     title = editor.title_block()
     for cx in range(grid.cols):
@@ -604,7 +629,7 @@ def _grid(editor: SchematicEditor, index: SymbolIndex, net: _Net) -> Grid:
             outline = [placed.to_canvas(px, py) for px, py in _local_points(definition, unit, include_pins=False)]
             _fill(grid, _bounds(outline), body)
         try:
-            pins = [p for p in index.pins(lib_id) if p.unit in (0, unit)]
+            pins = [p for p in _symbol_pins(index, embedded, symbol) if p.unit in (0, unit)]
         except ToolInputError:
             pins = []
         for pin in pins:
@@ -619,9 +644,37 @@ def _grid(editor: SchematicEditor, index: SymbolIndex, net: _Net) -> Grid:
                 body((point[0] + inward[0] * k, point[1] + inward[1] * k))
         for prop in sexpr.children(symbol, "property"):
             p_at = sexpr.values(prop, "at")
-            if p_at and "(hide yes)" not in sexpr.dumps(prop):
+            if p_at and not _hidden(prop):
                 box = _text_box(float(p_at[0]) - len(str(prop[2])) * 0.635, float(p_at[1]), 0.0, str(prop[2]))
                 _fill(grid, box, grid.soften)
+
+    for text in sexpr.children(editor.tree, "text"):
+        at = sexpr.values(text, "at")
+        if at:
+            _fill(grid, _text_box(float(at[0]), float(at[1]), 0.0, str(text[1])), grid.soften)
+    for sheet in sexpr.children(editor.tree, "sheet"):
+        at, size = sexpr.values(sheet, "at"), sexpr.values(sheet, "size")
+        if at and size:
+            x, y = float(at[0]), float(at[1])
+            _fill(grid, (x, y, x + float(size[0]), y + float(size[1])), grid.block)
+    return grid, bodies
+
+
+def _grid(editor: SchematicEditor, index: SymbolIndex, net: _Net) -> Grid:
+    """Everything on the sheet except `net`'s own labels and stubs, as router cells.
+
+    The fixed layer (parts, fields, texts, sheets) is built once per editor and
+    reused while those stay put; wires, labels and junctions, which routing
+    changes, are added for each net.
+    """
+    sig = _static_signature(editor)
+    cached = getattr(editor, "_static_grid", None)
+    if cached is None or cached[0] != sig:
+        cached = (sig, *_static_layer(editor, index))
+        editor._static_grid = cached
+    grid, bodies = cached[1].copy(), cached[2]
+    own = {_cell(p) for p, _ in net.pins.values()}
+    removed = {id(n) for n in net.labels + net.stubs + net.wires}
 
     for kind in ("label", "global_label", "hierarchical_label"):
         for label in sexpr.children(editor.tree, kind):
@@ -633,10 +686,6 @@ def _grid(editor: SchematicEditor, index: SymbolIndex, net: _Net) -> Grid:
                 grid.forbid(cell)
             _fill(grid, _text_box(float(at[0]), float(at[1]), float(at[2]) if len(at) > 2 else 0.0,
                                   str(label[1])), grid.soften)
-    for text in sexpr.children(editor.tree, "text"):
-        at = sexpr.values(text, "at")
-        if at:
-            _fill(grid, _text_box(float(at[0]), float(at[1]), 0.0, str(text[1])), grid.soften)
     for kind in ("junction", "no_connect"):
         for node in sexpr.children(editor.tree, kind):
             if id(node) in removed:
@@ -652,11 +701,6 @@ def _grid(editor: SchematicEditor, index: SymbolIndex, net: _Net) -> Grid:
             _fill(grid, _bounds(_wire_ends(wire)), grid.block)
         else:
             grid.add_wire(a, b)
-    for sheet in sexpr.children(editor.tree, "sheet"):
-        at, size = sexpr.values(sheet, "at"), sexpr.values(sheet, "size")
-        if at and size:
-            x, y = float(at[0]), float(at[1])
-            _fill(grid, (x, y, x + float(size[0]), y + float(size[1])), grid.block)
 
     # Our own pins are where the route starts and ends, whatever sits there.
     for cell in own:
