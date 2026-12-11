@@ -18,6 +18,7 @@ import fnmatch
 import json
 import math
 import os
+import shutil
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -1041,30 +1042,40 @@ def route(
     return {"board": str(path), "dry_run": dry_run, "applied": applied, **out}
 
 
+def _open_routing_copy(live, path: Path, directory: Path, preview: str | None):
+    copy = directory / path.name
+    if preview is None:
+        live.save_as(str(copy), overwrite=True, include_project=True)
+    else:
+        # Save Copy with project settings can write the original project.
+        # Use the live board text and the last saved settings for a preview.
+        copy.write_text(preview, encoding="utf-8")
+        project = path.with_suffix(".kicad_pro")
+        if project.is_file():
+            shutil.copyfile(project, copy.with_suffix(".kicad_pro"))
+    return _open(copy)
+
+
 def route_live(live, path: Path, dry_run: bool = False, **kwargs) -> dict:
-    """`route` on the board open in KiCad: planned on a saved copy, applied as one undo step."""
-    if dry_run:
-        # KiCad 10's Save Copy API can save settings in the original project.
+    """`route` on the board open in KiCad: plan on a copy and apply as one undo step."""
+    capture = getattr(live, "get_as_string", None)
+    if dry_run and capture is None:
         return route(path, dry_run=True, **kwargs)
     with pcb_file._LOCK, tempfile.TemporaryDirectory(prefix="kicad-mcp-route-") as tmp:
-        snapshot = live.get_as_string() if hasattr(live, "get_as_string") else None
-        copy = Path(tmp) / path.name
-        live.save_as(str(copy), overwrite=True, include_project=True)
-        pcbnew = pcb_file._pcbnew()
-        pcb = pcbnew.LoadBoard(str(copy))
-        if pcb is None:
-            raise ToolInputError("pcbnew could not load a copy of the open board.",
-                                 remedy="Check that the board opens in KiCad 10.")
+        snapshot = capture() if capture is not None else None
+        pcbnew, pcb, _ = _open_routing_copy(live, path, Path(tmp), snapshot if dry_run else None)
         if kwargs.get("passes") is None:
             kwargs["passes"] = 4
         out, tracks, vias, taken_up = _plan_route(pcbnew, pcb, path.with_suffix(".kicad_dru"), **kwargs)
         removed = [t.m_Uuid.AsString() for t in taken_up]
         layers = {layer: str(pcb.GetLayerName(layer)) for layer in {t[1] for t in tracks}}
         tracks = [(net, layers[layer], *rest) for net, layer, *rest in tracks]
-        applied = not out["nets_failed"] and bool(removed or tracks or vias)
-        if applied:
-            pcb_live.apply_route(live, removed, tracks, vias, snapshot=snapshot)
-    return {"board": str(path), "live": True, "dry_run": False, "applied": applied, **out}
+    applied = not dry_run and not out["nets_failed"] and bool(removed or tracks or vias)
+    if applied:
+        pcb_live.apply_route(live, removed, tracks, vias, snapshot=snapshot)
+    if dry_run:
+        out["snapshot"] = "live_board"
+    return {"board": str(path), "live": True, "dry_run": dry_run, "applied": applied, **out}
 
 
 # --- Freerouting --------------------------------------------------------------
@@ -1157,23 +1168,18 @@ def freeroute_live(live, path: Path, keep_existing: bool = False, passes: int | 
                    threads: int | None = None, optimize: bool = True, timeout: float = 600.0,
                    dry_run: bool = False) -> dict:
     """`freeroute` on the board open in KiCad: routed on a saved copy, laid as one undo step."""
-    if dry_run:
+    capture = getattr(live, "get_as_string", None)
+    if dry_run and capture is None:
         return freeroute(path, keep_existing=keep_existing, passes=passes, threads=threads,
                          optimize=optimize, timeout=timeout, dry_run=True)
-    if any(track.locked for track in [*live.get_tracks(), *live.get_vias()]):
+    if not dry_run and any(track.locked for track in [*live.get_tracks(), *live.get_vias()]):
         raise ToolInputError(
             "The board has locked tracks or vias that a Freerouting session could replace.",
             remedy="Use the grid router to route around locked copper.",
         )
     with pcb_file._LOCK, tempfile.TemporaryDirectory(prefix="kicad-mcp-freerouting-") as tmp:
-        snapshot = live.get_as_string() if hasattr(live, "get_as_string") else None
-        copy = Path(tmp) / path.name
-        live.save_as(str(copy), overwrite=True, include_project=True)
-        pcbnew = pcb_file._pcbnew()
-        pcb = pcbnew.LoadBoard(str(copy))
-        if pcb is None:
-            raise ToolInputError("pcbnew could not load a copy of the open board.",
-                                 remedy="Check that the board opens in KiCad 10.")
+        snapshot = capture() if capture is not None else None
+        pcbnew, pcb, _ = _open_routing_copy(live, path, Path(tmp), snapshot if dry_run else None)
         work = Path(tmp) / "route"
         work.mkdir()
         out, removed = _freeroute(pcbnew, pcb, work, keep_existing, passes, threads, optimize, timeout)
@@ -1187,10 +1193,12 @@ def freeroute_live(live, path: Path, keep_existing: bool = False, passes: int | 
                 a, b = t.GetStart(), t.GetEnd()
                 tracks.append((net, str(pcb.GetLayerName(t.GetLayer())),
                                _mm(a.x), _mm(a.y), _mm(b.x), _mm(b.y), _mm(t.GetWidth())))
-        applied = _freerouting_complete(out) and bool(removed or tracks or vias)
-        if applied:
-            pcb_live.apply_route(live, removed, tracks, vias, snapshot=snapshot)
-    return {"board": str(path), "live": True, "dry_run": False, "applied": applied, **out}
+    applied = not dry_run and _freerouting_complete(out) and bool(removed or tracks or vias)
+    if applied:
+        pcb_live.apply_route(live, removed, tracks, vias, snapshot=snapshot)
+    if dry_run:
+        out["snapshot"] = "live_board"
+    return {"board": str(path), "live": True, "dry_run": dry_run, "applied": applied, **out}
 
 
 def _rule(netclass) -> autoroute.Rule:

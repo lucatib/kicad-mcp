@@ -414,7 +414,10 @@ def test_dry_run_writes_nothing(board):
 
 
 @pytest.mark.parametrize("router, saved_route", [("grid", "route"), ("freerouting", "freeroute")])
-def test_routing_preview_routes_saved_board_without_ipc(monkeypatch, tmp_path, router, saved_route):
+@pytest.mark.parametrize("live", [None, SimpleNamespace()])
+def test_routing_preview_uses_saved_board_when_no_snapshot_is_available(
+    monkeypatch, tmp_path, router, saved_route, live,
+):
     from kicad_mcp import board_edit, server
 
     path = tmp_path / "test.kicad_pcb"
@@ -425,12 +428,49 @@ def test_routing_preview_routes_saved_board_without_ipc(monkeypatch, tmp_path, r
         assert dry_run
         return expected
 
-    def query(board):
-        pytest.fail("a preview should never connect to the open board")
-
     monkeypatch.setattr(board_edit, saved_route, route)
-    monkeypatch.setattr(server, "_live_for", query)
+    monkeypatch.setattr(server, "_live_for", lambda path: live)
     assert server.route_board(str(path), router=router, dry_run=True) == expected
+
+
+@pytest.mark.requires_kicad
+@pytest.mark.parametrize("router", ["grid", "freerouting"])
+def test_routing_preview_uses_unsaved_geometry_and_saved_project_settings(board, monkeypatch, router):
+    from kicad_mcp import board_edit, server
+
+    pcbnew = pytest.importorskip("pcbnew")
+    open_board = pcbnew.LoadBoard(str(board))
+    footprint = next(fp for fp in open_board.GetFootprints() if fp.GetReference() == "J2")
+    footprint.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(35), pcbnew.FromMM(12)))
+    snapshot = board.with_name("snapshot.kicad_pcb")
+    pcbnew.SaveBoard(str(snapshot), open_board)
+    live = SimpleNamespace(get_as_string=lambda: snapshot.read_text(encoding="utf-8"))
+    monkeypatch.setattr(server, "_live_for", lambda path: live)
+
+    project = board.with_suffix(".kicad_pro")
+    original = board.read_bytes(), project.read_bytes()
+
+    def check_snapshot(pcb):
+        copy = Path(pcb.GetFileName())
+        assert copy.parent != board.parent
+        assert copy.with_suffix(".kicad_pro").read_bytes() == original[1]
+        fp = next(fp for fp in pcb.GetFootprints() if fp.GetReference() == "J2")
+        assert pcbnew.ToMM(fp.GetPosition().y) == 12
+
+    def plan(pcbnew, pcb, *args, **kwargs):
+        check_snapshot(pcb)
+        return {"nets_failed": 0}, [], [], []
+
+    def freeroute(pcbnew, pcb, *args):
+        check_snapshot(pcb)
+        return {"unconnected": 0, "unrouted": 0, "violations": 0}, []
+
+    monkeypatch.setattr(board_edit, "_plan_route", plan)
+    monkeypatch.setattr(board_edit, "_freeroute", freeroute)
+    out = server.route_board(str(board), router=router, dry_run=True)
+
+    assert out["snapshot"] == "live_board" and out["live"] and not out["applied"]
+    assert (board.read_bytes(), project.read_bytes()) == original
 
 
 @pytest.mark.requires_kicad

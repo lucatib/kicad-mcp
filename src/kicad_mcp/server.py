@@ -2225,8 +2225,10 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
     on a copy and laid on the open board, live, as one undo step (save it from
     KiCad); otherwise the file is edited, and if KiCad has it open the user is
     alerted to reload it.
-    For either router, `dry_run=True` plans from the saved board and its saved
-    settings without saving or changing the open editor.
+    For either router, `dry_run=True` previews the open board through a read-only
+    IPC snapshot when supported and otherwise previews the saved board. The
+    result identifies `snapshot` as `live_board` or `saved_board`. Both previews
+    use saved project settings and leave the board and project files intact.
 
     Tracks get the width of their net class and keep its clearance (the larger
     of the two classes'), and the board's custom rules in the .kicad_dru beside
@@ -2262,13 +2264,13 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
         board_edit._check_freerouting_options(options)
         fr = dict(keep_existing=keep_existing, passes=passes, threads=threads,
                   optimize=optimize, timeout=timeout, dry_run=dry_run)
-        live = None if dry_run else _live_for(board)
+        live = _live_for(board)
         if live is not None:
             return board_edit.freeroute_live(live, Path(board).resolve(), **fr)
         return board_edit.freeroute(board, **fr)
     if router != "grid":
         raise ToolInputError(f"Unknown router {router!r}.", remedy="Use 'grid' or 'freerouting'.")
-    live = None if dry_run else _live_for(board)
+    live = _live_for(board)
     if live is not None:
         return board_edit.route_live(live, Path(board).resolve(), dry_run=dry_run, **options)
     return board_edit.route(board, dry_run=dry_run, **options)
