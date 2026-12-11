@@ -2046,7 +2046,7 @@ def alerts_board_edit(fn):
             notify.show("KiCad MCP: board edit failed",
                         "\n\n".join(part for part in (message, remedy) if part))
             raise
-        if not out.get("live") and _board_lock(board) is not None:
+        if out.get("applied", True) and not out.get("live") and _board_lock(board) is not None:
             message = (f"{board.name} was changed on disk while KiCad has it open. "
                        "In the PCB editor use File > Revert to reload it. "
                        "Do not save first: saving overwrites the change. "
@@ -2213,7 +2213,8 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
     pushes and rips up tracks, so it completes dense SMD boards the grid router
     cannot. It needs Freerouting installed (kicad_status says; install_freerouting
     installs the latest). With it: every net is routed (`nets`, `exclude` and
-    `first` are refused); without `keep_existing` all tracks are taken up first;
+    `first` are refused); boards with locked tracks or vias are refused.
+    Without `keep_existing` all tracks are taken up first.
     `passes` caps its autorouter passes (default 100), `threads` its threads
     (default all cores), `optimize` False skips its optimizer pass, and
     `timeout` (s) stops it, losing the run. It follows net class widths,
@@ -2224,6 +2225,8 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
     on a copy and laid on the open board, live, as one undo step (save it from
     KiCad); otherwise the file is edited, and if KiCad has it open the user is
     alerted to reload it.
+    For either router, `dry_run=True` plans from the saved board and its saved
+    settings without saving or changing the open editor.
 
     Tracks get the width of their net class and keep its clearance (the larger
     of the two classes'), and the board's custom rules in the .kicad_dru beside
@@ -2232,8 +2235,8 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
     per layer and net. A rule whose condition uses something the reader does
     not model is skipped and listed in `rules_not_understood`.
 
-    `nets` and `exclude` are names or globs. Without `keep_existing` the tracks
-    the chosen nets have are taken up and routed again; with it they stay, and
+    `nets` and `exclude` are names or globs. Without `keep_existing` the unlocked
+    tracks on the chosen nets are taken up and routed again; with it they stay, and
     only what is missing is added, joining each net's islands of copper
     (pads and existing tracks) into one. The rest of the board is routed
     around. Short nets go first unless `first` names the ones to lead. `grid`
@@ -2241,7 +2244,9 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
     ways through and takes longer. `layer_cost` is a cost per copper layer,
     front first ([3, 1] keeps tracks on the back where it can); `via_cost` is
     in mm of track; `allow_vias` False changes layer only at through-hole
-    pads. `dry_run` reports what would be laid and writes nothing.
+    pads. For both routers, `applied` is true when a completed route was
+    applied. Incomplete plans are returned for diagnosis without applying
+    them to the board.
 
     Filled copper zones and track/via keepout areas constrain the search. If a
     pass fails, bounded retries rebuild the candidate from scratch, prioritize
@@ -2257,13 +2262,13 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
         board_edit._check_freerouting_options(options)
         fr = dict(keep_existing=keep_existing, passes=passes, threads=threads,
                   optimize=optimize, timeout=timeout, dry_run=dry_run)
-        live = _live_for(board)
+        live = None if dry_run else _live_for(board)
         if live is not None:
             return board_edit.freeroute_live(live, Path(board).resolve(), **fr)
         return board_edit.freeroute(board, **fr)
     if router != "grid":
         raise ToolInputError(f"Unknown router {router!r}.", remedy="Use 'grid' or 'freerouting'.")
-    live = _live_for(board)
+    live = None if dry_run else _live_for(board)
     if live is not None:
         return board_edit.route_live(live, Path(board).resolve(), dry_run=dry_run, **options)
     return board_edit.route(board, dry_run=dry_run, **options)

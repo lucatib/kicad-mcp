@@ -136,6 +136,25 @@ def test_a_dry_run_says_nothing(monkeypatch, board, alerts):
     assert alerts == []
 
 
+@pytest.mark.parametrize("router,saved_route", [("grid", "route"), ("freerouting", "freeroute")])
+@pytest.mark.parametrize("applied", [False, True])
+def test_only_a_saved_route_asks_the_user_to_reload(monkeypatch, board, alerts, router, saved_route, applied):
+    _no_kicad(monkeypatch)
+    _lock(board)
+
+    def route(*args, **kwargs):
+        if applied:
+            _writer(board)()
+        return {"applied": applied}
+
+    monkeypatch.setattr(board_edit, saved_route, route)
+    out = server.route_board(str(board), router=router)
+
+    assert out["applied"] is applied
+    assert ("kicad_reload" in out) is applied
+    assert len(alerts) == int(applied)
+
+
 def test_a_failed_edit_alerts_the_user(monkeypatch, board, alerts):
     def fail(*args, **kwargs):
         raise ToolInputError("The board has no outline.")
