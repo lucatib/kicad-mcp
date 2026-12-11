@@ -154,8 +154,8 @@ before a tool changes or removes what a design already has.
 | Parts and cost | `search_parts`, `get_part_offers`, `import_lcsc_part` (symbol, footprint and 3D from an LCSC number), `assign_lcsc_parts`, `price_bom` |
 | Manufacturing | `export_manufacturing` (complete package), `interactive_bom` (HTML, for hand assembly), `export_pcb` (any kicad-cli board format), `export_netlist`, `export_bom`, `export_schematic` |
 | Revisions | `diff_revisions` (parts, nets, routing; overlay plots; against a file or a git revision) |
-| Schematic, read | `open_schematic`, `list_schematic_symbols`, `schematic_netlist`, `find_parts`, `circuit_around`, `find_project_files`, `run_erc`, `list_variants` |
-| Schematic, edit | `add_symbol_to_schematic`, `label_pins`, `set_symbol_fields`, `mark_pins_unused`, `rewire_power_symbol`, `move_symbol_fields`, `add_decoupling_capacitors`, `remove_symbols`, `disconnect_pins`, `rename_labels`, `edit_notes`, `route_nets` |
+| Schematic, read | `open_schematic`, `list_schematic_symbols`, `schematic_netlist`, `find_parts`, `circuit_around`, `find_project_files`, `run_erc`, `list_variants`, `schematic_audit` (crossings, long and detouring wires, label-joined nets, with a marked picture) |
+| Schematic, edit | `add_symbol_to_schematic`, `label_pins`, `set_symbol_fields`, `mark_pins_unused`, `rewire_power_symbol`, `move_symbol_fields`, `add_decoupling_capacitors`, `remove_symbols`, `disconnect_pins`, `rename_labels`, `edit_notes`, `route_nets`, `redraw_nets` (draw a drawn net again, shorter), `move_symbols` (move parts and keep every connection) |
 | Generation | `create_pinout_schematic` (MCU sheet from a firmware pin map) |
 | Libraries | `list_symbol_libraries`, `search_symbols`, `get_symbol_pins`, `create_library_symbol`, `search_footprints`, `get_library_footprint`, `create_library_footprint` |
 | Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included), `import_orcad` (Capture `.DSN` and Layout `.MAX` to a KiCad project, checked net by net) |

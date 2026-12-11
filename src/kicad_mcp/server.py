@@ -72,6 +72,7 @@ mcp = MCPServer(
         "For real parts, stock and prices use search_parts, assign_lcsc_parts and "
         "price_bom; a part missing from KiCad's libraries comes in whole (symbol, "
         "footprint, 3D) with import_lcsc_part. Altium and OrCAD Capture designs convert with import_altium and import_orcad. "
+        "To tidy a drawn schematic sheet: schematic_audit, then redraw_nets or move_symbols. "
         "To finish a routed board: add_teardrops, tune_length. To see what changed between "
         "two revisions (files or git revisions) use diff_revisions. "
         "New projects start with create_project."
