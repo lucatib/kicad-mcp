@@ -2652,16 +2652,22 @@ def run_kicad_script(code: str, timeout: int = 30) -> dict:
     Available names: `kicad` (live KiCad client), `board` (open board, or None),
     `connection_error` (why they are None, else None), `kipy`, `pcbnew`, and
     `sexpr` for KiCad file parsing.
-    Print output is captured; assign to `result` to return a value.
+    Print output is captured; assign to `result` to return a value. Only one
+    script runs at a time. The timeout in seconds includes worker startup
+    and stops the worker when it expires. A nonpositive timeout expires
+    before startup. Committed edits and programs launched by the script
+    can outlive the worker.
 
     Group live edits into one undo step with `with board_commit("message"):` --
-    it pushes on success and drops the commit if the block raises. In kipy
-    0.7.1 and 0.8.0, KIID takes keywords only: `KIID(value="...")`, or reuse `item.id`.
+    it pushes on success and drops the commit if the block raises. After the
+    worker exits, the server tries to discard an open commit on the startup
+    board using the worker's IPC client. Close commits you open through a
+    separate client or on another board. In kipy 0.7.1 and 0.8.0, KIID takes
+    keywords only: `KIID(value="...")`, or reuse `item.id`.
     With KiCad closed, use `pcbnew.LoadBoard(path)` for file-based PCB work.
     To take items off such a board use `board.Delete(item)`, never `board.Remove(item)`:
-    a removed item that Python later frees breaks pcbnew for the whole server process
-    (every board tool then fails with SwigPyObject errors until the server restarts);
-    the result reports `pcbnew_broken` if that happened.
+    a removed item that Python later frees can break pcbnew in the worker.
+    The result reports `pcbnew_broken` if that happened.
     For DRC use the run_drc tool: pcbnew.WriteDRCReport segfaults outside the PCB
     editor, so here it raises instead.
 

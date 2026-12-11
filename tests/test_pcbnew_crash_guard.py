@@ -48,10 +48,9 @@ def test_a_pcbnew_without_the_function_is_left_alone():
 
 def test_a_script_calling_write_drc_report_gets_a_traceback_not_a_crash(monkeypatch):
     pytest.importorskip("pcbnew")
-    monkeypatch.setattr(sandbox.SESSION, "connect", lambda: None)
-    monkeypatch.setattr(sandbox.SESSION, "board", lambda: None)
+    monkeypatch.setattr(sandbox.SESSION, "connect", lambda **kwargs: None)
 
-    out = sandbox.run_script(
+    out = sandbox._execute_script(
         "import pcbnew\npcbnew.WriteDRCReport(pcbnew.BOARD(), 'x.rpt', pcbnew.EDA_UNITS_MM, False)"
     )
 
