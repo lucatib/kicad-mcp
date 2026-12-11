@@ -270,3 +270,48 @@ def test_walk_stops_before_a_wire_carrying_a_label(install, index, tmp_path):
 
     cut, = plan.broken
     assert cut.island_point == (76.2, 63.5) and len(cut.removed) == 1
+
+
+# --- moves that leave pins where they were ---------------------------------
+
+
+def test_a_move_that_moves_nothing_is_refused(install, index, bus):
+    before = bus.read_bytes()
+
+    with pytest.raises(ToolInputError, match="already"):
+        moves.move_and_verify(install, index, bus, [{"reference": "R2", "to": list(B)}])
+    assert bus.read_bytes() == before
+
+
+def test_a_pin_that_stays_put_keeps_its_wiring(install, index, bus):
+    # Turned a quarter about its pin 2: pin 2 stays at (76.2, 54.61) on its run to the bus.
+    stub = {w for w in _nodes(bus, "wire") if "76.2 54.61" in w}
+
+    res = moves.move_and_verify(install, index, bus, [{"reference": "R2", "to": [72.39, 54.61], "angle": 90}])
+
+    assert res["written"], {k: v for k, v in res.items() if not k.startswith("audit")}
+    assert stub <= _nodes(bus, "wire")
+    assert res["added_wires"] == 0 and res["fallbacks"] == []
+    assert _junctions(bus) == {(76.2, 63.5)}
+
+
+def test_fallback_label_keeps_clear_of_other_text(install, index, bus, monkeypatch):
+    from kicad_mcp.editor import _intersects, _text_box
+
+    editor = SchematicEditor.load(bus)
+    builder = editor._builder()
+    builder.add_label("OTHER", (76.2, 48.26), 270, ["right", "bottom"])  # where R2's fallback label would read
+    editor._merge(builder)
+    editor.save()
+    monkeypatch.setattr(moves, "route_islands", lambda *a, **k: None)
+
+    res = moves.move_and_verify(install, index, bus, [{"reference": "R2", "by": [0, -10.16]}])
+
+    assert res["written"] and res["fallbacks"], {k: v for k, v in res.items() if not k.startswith("audit")}
+    tree = sexpr.parse(bus.read_text(encoding="utf-8"))
+    other = next(lab for lab in sexpr.children(tree, "label") if str(lab[1]) == "OTHER")
+    other_box = _text_box(*(float(v) for v in sexpr.values(other, "at")[:3]), "OTHER")
+    fallback = [lab for lab in sexpr.children(tree, "label")
+                if str(lab[1]) == "BUS" and tuple(float(v) for v in sexpr.values(lab, "at")[:2]) != (63.5, 63.5)]
+    box = _text_box(*(float(v) for v in sexpr.values(fallback[0], "at")[:3]), "BUS")
+    assert not _intersects(box, other_box)

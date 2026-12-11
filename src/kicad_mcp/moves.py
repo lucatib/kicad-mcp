@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import sexpr, tidy, tidy_view, wiring
-from .editor import SchematicEditor, _bounds, _embedded_definitions, _intersects, _local_points, _placed_unit, _reference
+from .editor import SchematicEditor, _bounds, _text_box, _embedded_definitions, _intersects, _local_points, _placed_unit, _reference
 from .errors import ToolInputError
 from .generator import GRID, PlacedSymbol
 from .router import route_islands, route_tree, segments
@@ -72,13 +72,27 @@ class Plan:
     broken: list[Cut] = field(default_factory=list)
     #: (reference, pin number) of every moved pin -> its point before the move
     moved_pins: dict = field(default_factory=dict)
+    #: pins of moved parts that end where they were: their wiring is left alone
+    fixed: set = field(default_factory=set)
     #: the same pins -> their point and outward direction after apply_moves
     new_pins: dict = field(default_factory=dict)
     new_exits: dict = field(default_factory=dict)
 
 
+def _new_placement(old: PlacedSymbol, moves: list[Move]) -> PlacedSymbol:
+    move = next(m for m in moves if m.reference == old.reference and (m.unit is None or m.unit == old.unit))
+    x, y = (move.to if move.to is not None else (old.x + move.by[0], old.y + move.by[1]))
+    return replace(old, x=_snap(x), y=_snap(y),
+                   angle=move.angle if move.angle is not None else old.angle,
+                   mirror=move.mirror if move.mirror is not None else old.mirror)
+
+
 def _unit_of(symbol) -> int:
     return int(sexpr.value(symbol, "unit", 1) or 1)
+
+
+def _unit_count(tree, reference: str) -> int:
+    return sum(1 for s in sexpr.children(tree, "symbol") if _reference(s) == reference)
 
 
 def plan_moves(editor, index, geom: SheetGeometry, moves: list[Move]) -> Plan:
@@ -94,8 +108,20 @@ def plan_moves(editor, index, geom: SheetGeometry, moves: list[Move]) -> Plan:
         plan.symbols += [s for s in found if all(s is not t for t in plan.symbols)]
     for symbol in plan.symbols:
         placed = _placed_unit(index, embedded, symbol)
-        for pin in placed.pins if placed else []:
-            plan.moved_pins[(placed.reference, pin.number)] = _key(placed.pin_point(pin))
+        if placed is None:
+            continue
+        new = _new_placement(placed, moves)
+        if (new.x, new.y, new.angle % 360, new.mirror) == (placed.x, placed.y, placed.angle % 360, placed.mirror):
+            what = placed.reference + (f" unit {placed.unit}" if _unit_count(tree, placed.reference) > 1 else "")
+            raise ToolInputError(
+                f"Nothing moves: {what} is already at ({placed.x:g}, {placed.y:g}), angle {placed.angle:g}.",
+                remedy="Give another 'to', 'by', angle or mirror; list_schematic_symbols shows where each unit is.")
+        for pin in placed.pins:
+            key = (placed.reference, pin.number)
+            if _key(new.pin_point(pin)) == _key(placed.pin_point(pin)):
+                plan.fixed.add(key)  # it ends where it was: like wiring that stays
+            else:
+                plan.moved_pins[key] = _key(placed.pin_point(pin))
     moved_points = set(plan.moved_pins.values())
     moved_ids = {id(s) for s in plan.symbols}
 
@@ -259,18 +285,10 @@ def apply_moves(editor, index, geom: SheetGeometry, plan: Plan, moves: list[Move
     """
     tree = editor.tree
     embedded = _embedded_definitions(tree)
-    by_ref = {}
-    for m in moves:
-        by_ref.setdefault(m.reference, []).append(m)
-
     placements = []  # (symbol, old PlacedSymbol, new PlacedSymbol, transform)
     for symbol in plan.symbols:
         old = _placed_unit(index, embedded, symbol)
-        move = next(m for m in by_ref[old.reference] if m.unit is None or m.unit == old.unit)
-        x, y = (move.to if move.to is not None else (old.x + move.by[0], old.y + move.by[1]))
-        new = replace(old, x=_snap(x), y=_snap(y),
-                      angle=move.angle if move.angle is not None else old.angle,
-                      mirror=move.mirror if move.mirror is not None else old.mirror)
+        new = _new_placement(old, moves)
         placements.append((symbol, old, new, _transform(old, new)))
 
     # Where the moved pins land.
@@ -283,6 +301,8 @@ def apply_moves(editor, index, geom: SheetGeometry, plan: Plan, moves: list[Move
     for symbol, old, new, _ in placements:
         for pin in new.pins:
             key = (new.reference, pin.number)
+            if key in plan.fixed:
+                continue
             q = _key(new.pin_point(pin))
             new_pins[key] = q
             dx, dy = new.pin_outward(pin)
@@ -420,7 +440,7 @@ def _reconnect(editor, index, plan: Plan, net_before: dict, geom_before: SheetGe
         geom = tidy.SheetGeometry.load(editor, index, net_before)
         edges, arms, obj = _join(editor, index, geom, cut, q, d)
         if edges is None:
-            _fallback_label(editor, geom_before, net, q, d, cut, out)
+            _fallback_label(editor, index, net_before, geom_before, net, q, d, cut, out)
             if cut.removed:
                 _prune_dangling(editor, index, net_before, cut.island_point)
             continue
@@ -465,14 +485,51 @@ def _join(editor, index, geom: SheetGeometry, cut: Cut, q: Point, d):
     return route_tree(grid, list(cells), cells), {}, obj
 
 
-def _fallback_label(editor, geom_before: SheetGeometry, net: str, q: Point, d, cut: Cut, out: dict) -> None:
-    angle, justify = LABEL_SIDE.get(tuple(d), (0, ["left", "bottom"]))
+LABEL_STEPS = 4  # how far out, in 2.54 mm steps, a fallback label may go to read clear
+
+
+def _label_spot(editor, index, net_before: dict, q: Point, d) -> tuple[Point, tuple]:
+    """Where a label on the pin at `q` reads clear of other text and parts, and the way it reads.
+
+    On the pin itself if that is clear, else at the end of a short stub: out
+    along the pin first, then to either side, up to LABEL_STEPS grid steps.
+    """
+    embedded = _embedded_definitions(editor.tree)
+    boxes = [_text_box(float(at[0]), float(at[1]), float(at[2]) if len(at) > 2 else 0.0, str(n[1]))
+             for kind in ("label", "global_label", "hierarchical_label", "text")
+             for n in sexpr.children(editor.tree, kind) for at in [sexpr.values(n, "at")] if at]
+    boxes += [b for s in sexpr.children(editor.tree, "symbol") if not (_reference(s) or "").startswith("#")
+              for b in [_body_box(index, embedded, s)] if b]
+    geom = tidy.SheetGeometry.load(editor, index, net_before)
+    taken = {p for p, _ in geom.pins.values()} | set(geom.power_points)
+    d = tuple(d)
+    for e in (d, (d[1], -d[0]), (-d[1], d[0])):
+        angle = LABEL_SIDE.get(e, (0, None))[0]
+        for k in range(0 if e == d else 1, LABEL_STEPS + 1):
+            at = (round(q[0] + e[0] * 2.54 * k, 4), round(q[1] + e[1] * 2.54 * k, 4))
+            run = [(round(q[0] + e[0] * 1.27 * i, 4), round(q[1] + e[1] * 1.27 * i, 4)) for i in range(1, 2 * k + 1)]
+            if any(p in taken or any(w.touches(p) for w in geom.wires) for p in run):
+                break  # the stub would run into something: no further this way
+            box = _text_box(at[0], at[1], angle, "N" * 6)  # room for a short net name
+            if not any(_intersects(box, b) for b in boxes):
+                return at, e
+    return q, d
+
+
+def _fallback_label(editor, index, net_before: dict, geom_before: SheetGeometry, net: str, q: Point, d,
+                    cut: Cut, out: dict) -> None:
+    text = net.lstrip("/") if net not in geom_before.global_nets else net
+    at, e = _label_spot(editor, index, net_before, q, d)
+    angle, justify = LABEL_SIDE.get(tuple(e), (0, ["left", "bottom"]))
     builder = editor._builder()
+    if at != q:
+        builder.add_wire(q, at)
+        out["added_wires"] += 1
     if net in geom_before.global_nets:
-        builder.add_global_label(net, q, angle, ["left"] if angle in (0, 90) else ["right"])
+        builder.add_global_label(net, at, angle, ["left"] if angle in (0, 90) else ["right"])
         kind = "global_label"
     else:
-        builder.add_label(net.lstrip("/"), q, angle, justify)
+        builder.add_label(text, at, angle, justify)
         kind = "label"
     editor._merge(builder)
     out["fallbacks"].append({"net": net, "pin": list(cut.pin), "kind": kind})
