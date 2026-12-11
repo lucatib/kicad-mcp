@@ -14,9 +14,11 @@ import json
 import os
 import uuid
 import re
+import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
@@ -492,6 +494,10 @@ def _publish(staged: Path, out: Path, check=None) -> bool:
     try:
         ok = staged.is_file() and staged.stat().st_size > 0 and (check is None or check(staged))
         if ok:
+            if out.is_file():
+                # the staged file was created under the umask; a report someone made
+                # private (0600) must not come back readable by everyone
+                shutil.copymode(out, staged)
             os.replace(staged, out)
         return ok
     finally:
@@ -506,17 +512,47 @@ def _is_drc_report(path: Path) -> bool:
     return isinstance(report, dict) and isinstance(report.get("violations"), list)
 
 
-def _sheets_kicad_cannot_load(board: Path) -> tuple[Path, list[str]]:
-    """The board's root schematic, and the sheets of its hierarchy that are missing or unreadable.
+def _sheets_kicad_cannot_load(install, board: Path) -> tuple[Path, list[str]]:
+    """The board's root schematic, and the sheets of its hierarchy kicad-cli cannot load.
 
-    kicad-cli skips a child sheet it cannot load and still counts zero parity
-    issues, which reads as a clean comparison.
+    kicad-cli skips a child sheet it cannot load, says nothing, and compares the
+    board with the rest, so the sheet's mismatches vanish from the count. A file
+    can parse here and still be refused there (a newer format, an unknown token,
+    a bad number), so every sheet that parses is also loaded by kicad-cli itself.
     """
     root = board.with_suffix(".kicad_sch")
     if not root.is_file():
         return root, [str(root)]
     _, trees = hierarchy._walk(root)  # noqa: SLF001
-    return root, sorted(str(path) for path, tree in trees.values() if tree is None)
+    broken = {str(path) for path, tree in trees.values() if tree is None}
+    parsed = [path for path, tree in trees.values() if tree is not None]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        for path, loads in zip(parsed, pool.map(lambda p: _kicad_loads(install, p), parsed)):
+            if not loads:
+                broken.add(str(path))
+    return root, sorted(broken)
+
+
+def _kicad_loads(install, sheet: Path) -> bool:
+    try:
+        st = sheet.stat()
+    except OSError:
+        return False
+    return _kicad_loads_cached(str(install.cli_path), str(sheet), st.st_mtime_ns, st.st_size)
+
+
+@lru_cache(maxsize=256)
+def _kicad_loads_cached(cli_path: str, sheet: str, mtime_ns: int, size: int) -> bool:
+    """Does kicad-cli load this one sheet? Loading a parent skips a broken child
+    without failing, so each file answers only for itself. ~0.5 s, cached per file state."""
+    with tempfile.TemporaryDirectory(prefix="kicad-mcp-") as tmp:
+        try:
+            result = run_cli(SimpleNamespace(cli_path=cli_path),
+                             ["sch", "export", "netlist", "-o", str(Path(tmp) / "probe.net"), sheet],
+                             timeout=120)
+        except CliError:
+            return False
+    return result["returncode"] == 0
 
 
 def summarize_drc_report(report: dict, violation_type: str | None = None,
@@ -576,11 +612,13 @@ def pcb_drc(install, board: str | Path, output: str | Path | None = None,
     args = ["pcb", "drc", "--format", "json"]
     parity_unavailable = None
     if schematic_parity:
-        root, broken = _sheets_kicad_cannot_load(src)
+        root, broken = _sheets_kicad_cannot_load(install, src)
         if broken:
             parity_unavailable = {
-                "reason": ("the board's schematic is missing" if broken == [str(root)]
-                           else "sheets of the schematic are missing or unreadable, and kicad-cli would skip them"),
+                "reason": ("the board's schematic is missing" if not root.is_file()
+                           else "kicad-cli cannot load these sheets (missing, unreadable, a newer "
+                                "format or invalid content) and would silently leave them out of "
+                                "the comparison"),
                 "sheets": broken}
         else:
             args.append("--schematic-parity")

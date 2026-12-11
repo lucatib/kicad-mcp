@@ -1,5 +1,7 @@
 """kicad-cli outputs come from this run, or are not reported at all."""
 import json
+import os
+import stat
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -67,6 +69,10 @@ def _sheet(path: Path, children=()):
     path.write_text(f'(kicad_sch (version 20250114) (uuid "root-{path.stem}") {sheets})')
 
 
+def _drc_call(calls):
+    return next(c for c in calls if c[:2] == ["pcb", "drc"])
+
+
 def test_parity_is_unavailable_when_a_child_sheet_cannot_load(tmp_path, monkeypatch):
     b = board(tmp_path)
     _sheet(b.with_suffix(".kicad_sch"), children=["power.kicad_sch", "io.kicad_sch"])
@@ -74,9 +80,62 @@ def test_parity_is_unavailable_when_a_child_sheet_cannot_load(tmp_path, monkeypa
     (tmp_path / "io.kicad_sch").write_text("(kicad_sch (unbalanced")
     calls = fake_cli(monkeypatch, write=lambda p: p.write_text(json.dumps(REPORT)))
     out = cli.pcb_drc(INSTALL, b, schematic_parity=True)
-    assert "--schematic-parity" not in calls[0]  # board DRC still runs
+    assert "--schematic-parity" not in _drc_call(calls)  # board DRC still runs
     assert out["schematic_parity_count"] is None
     assert out["schematic_parity_unavailable"]["sheets"] == [str(tmp_path / "io.kicad_sch")]
+
+
+def test_parity_is_unavailable_when_kicad_refuses_a_sheet_that_parses(tmp_path, monkeypatch):
+    """A newer format or invalid content parses as s-expressions, but kicad-cli
+    cannot load it, skips it, and counts the rest as a clean comparison."""
+    b = board(tmp_path)
+    _sheet(b.with_suffix(".kicad_sch"), children=["power.kicad_sch", "io.kicad_sch"])
+    _sheet(tmp_path / "power.kicad_sch")
+    (tmp_path / "io.kicad_sch").write_text('(kicad_sch (version 20990101) (uuid "x"))')
+    calls = []
+
+    def run(install, args, timeout=0):
+        calls.append(args)
+        if args[:3] == ["sch", "export", "netlist"] and args[-1].endswith("io.kicad_sch"):
+            return {"returncode": 3, "stdout": "Failed to load schematic", "stderr": ""}
+        Path(args[args.index("-o") + 1]).write_text(json.dumps(REPORT))
+        return {"returncode": 0, "stdout": "", "stderr": ""}
+
+    monkeypatch.setattr(cli, "run_cli", run)
+    out = cli.pcb_drc(INSTALL, b, schematic_parity=True)
+    assert "--schematic-parity" not in _drc_call(calls)
+    assert out["schematic_parity_count"] is None
+    assert out["schematic_parity_unavailable"]["sheets"] == [str(tmp_path / "io.kicad_sch")]
+    assert "cannot load" in out["schematic_parity_unavailable"]["reason"]
+
+
+def test_drc_gate_blocks_when_parity_cannot_run(tmp_path, monkeypatch):
+    from kicad_mcp import fab
+    b = board(tmp_path)
+    _sheet(b.with_suffix(".kicad_sch"), children=["io.kicad_sch"])
+    (tmp_path / "io.kicad_sch").write_text("(kicad_sch (unbalanced")
+    clean = {"violations": [], "unconnected_items": [], "schematic_parity": []}
+    fake_cli(monkeypatch, write=lambda p: p.write_text(json.dumps(clean)))
+    monkeypatch.setattr(fab, "_scratch", lambda name: tmp_path / name)
+    gate = fab.drc_gate(INSTALL, b)
+    assert gate["ok"] is False
+    assert gate["parity_unavailable"]["sheets"] == [str(tmp_path / "io.kicad_sch")]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_rerun_keeps_the_report_permissions(tmp_path, monkeypatch):
+    b = board(tmp_path)
+    report = b.with_suffix(".drc.json")
+    report.write_text("{}")
+    report.chmod(0o600)
+    fake_cli(monkeypatch, write=lambda p: p.write_text(json.dumps(REPORT)))
+    old = os.umask(0o022)
+    try:
+        cli.pcb_drc(INSTALL, b)
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(report.stat().st_mode) == 0o600
+    assert json.loads(report.read_text()) == REPORT
 
 
 def test_parity_is_unavailable_without_a_schematic(tmp_path, monkeypatch):
@@ -93,7 +152,7 @@ def test_parity_runs_when_every_sheet_loads(tmp_path, monkeypatch):
     _sheet(tmp_path / "power.kicad_sch")
     calls = fake_cli(monkeypatch, write=lambda p: p.write_text(json.dumps(REPORT)))
     out = cli.pcb_drc(INSTALL, b, schematic_parity=True)
-    assert "--schematic-parity" in calls[0]
+    assert "--schematic-parity" in _drc_call(calls)
     assert out["schematic_parity_count"] == 0 and "schematic_parity_unavailable" not in out
 
 

@@ -667,7 +667,10 @@ def run_drc(path: str, violation_type: str | None = None, severity: str | None =
     `violation_type` (glob, e.g. 'invalid_outline' or 'silk_*') and `severity`
     ('error' or 'warning'). The full JSON stays in `report_file`.
     `schematic_parity` also checks the board against the schematic (missing
-    or extra footprints, net and field mismatches: `schematic_parity_by_type`);
+    or extra footprints, net and field mismatches: `schematic_parity_by_type`).
+    If kicad-cli cannot load a sheet (missing, newer format, invalid content)
+    it would silently leave it out, so parity is not run: the counts are null
+    and `schematic_parity_unavailable` names the sheets.
     `refill_zones` refills zones first, as KiCad's DRC dialog can.
     """
     return kcli.pcb_drc(install(), path, violation_type=violation_type,

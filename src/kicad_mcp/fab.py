@@ -661,17 +661,23 @@ def drc_gate(install, board: Path, parity: bool = True) -> dict:
         return {"type": v.get("type"), "description": v.get("description"),
                 "items": [i.get("description") for i in v.get("items", [])]}
 
-    return {
-        "ok": not errors and not report.get("unconnected_items") and not parity_errors,
+    # parity asked for but not run (a sheet kicad-cli cannot load): no parity errors
+    # in the report means nothing was compared, not that board and schematic agree
+    unavailable = drc.get("schematic_parity_unavailable")
+    out = {
+        "ok": not errors and not report.get("unconnected_items") and not parity_errors and not unavailable,
         "errors": [brief(v) for v in errors],
         "accepted": [brief(v) for v in accepted_hits],
         "unconnected": len(report.get("unconnected_items", [])),
         "parity_errors": [brief(v) for v in parity_errors],
         "warnings": len(warnings),
         "warnings_by_type": drc.get("counts_by_type", {}),
-        "parity_warnings_by_type": drc.get("schematic_parity_by_type", {}),
+        "parity_warnings_by_type": drc.get("schematic_parity_by_type") or {},
         "report_file": str(tmp),
     }
+    if unavailable:
+        out["parity_unavailable"] = unavailable
+    return out
 
 
 def manufacturing_package(install, board: str | Path, output_dir: str | Path | None = None,
@@ -702,7 +708,8 @@ def manufacturing_package(install, board: str | Path, output_dir: str | Path | N
         if not gate["ok"] and not allow_drc_errors:
             out["blocked"] = True
             out["remedy"] = ("Fix the DRC errors, unrouted connections and schematic parity errors "
-                             "(run_drc lists them). A violation you have decided to live with: "
+                             "(run_drc lists them), and any sheet in drc.parity_unavailable that "
+                             "kicad-cli cannot load. A violation you have decided to live with: "
                              "accept_drc_violations. Or pass allow_drc_errors=True.")
             return out
 
