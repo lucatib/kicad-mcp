@@ -43,7 +43,7 @@ def test_keepout_blocks_tracks_in_drc(demo):
     assert area.GetDoNotAllowTracks() and area.GetDoNotAllowVias()
     report = demo / "d.json"
     subprocess.run(["kicad-cli", "pcb", "drc", "--format", "json", "-o", str(report), str(_board(demo))],
-                   capture_output=True, check=False)
+                   capture_output=True, check=False, stdin=subprocess.DEVNULL)
     kinds = {v["type"] for v in json.loads(report.read_text())["violations"]}
     assert "items_not_allowed" in kinds  # the routed tracks cross it
 

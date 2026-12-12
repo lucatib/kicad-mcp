@@ -335,7 +335,8 @@ it is `up_to_date`. To use another copy, set `KICAD_MCP_FREEROUTING` to a
 .venv\Scripts\python.exe -m pytest -q
 ```
 
-The suite runs in parallel (`-n0` for a single process). `requires_kicad`
+The suite runs on up to 8 processes (`-n0` for a single one), with KiCad
+settings of its own rather than yours. `requires_kicad`
 tests need an install. `slow` tests are skipped by default: `-m slow` runs only
 them, `-m ""` runs everything. Live IPC behaviour is checked by hand.
 

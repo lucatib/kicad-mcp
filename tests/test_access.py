@@ -127,7 +127,7 @@ def test_script_tool_is_listed_only_when_allowed(args, offered):
             "print(json.dumps([t.name for t in asyncio.run(mcp.list_tools())]))")
     env = {k: v for k, v in os.environ.items() if not k.startswith("KICAD_MCP_")}
     res = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True,
-                         check=True, timeout=60)
+                         check=True, timeout=60, stdin=subprocess.DEVNULL)
     names = json.loads(res.stdout.strip().splitlines()[-1])
     assert "list_footprints" in names
     assert ("run_kicad_script" in names) is offered
