@@ -283,7 +283,13 @@ jobs. It does not shove tracks aside.
 `router="freerouting"` exports the board to Specctra DSN, runs
 [Freerouting](https://github.com/freerouting/freerouting) and imports the result.
 It completes dense boards, but it follows only the net classes, not the
-`.kicad_dru` rules. After either router, run `run_drc`.
+`.kicad_dru` rules, and it refuses a board with locked tracks or vias. After
+either router, run `run_drc`.
+
+A route that leaves connections open is reported but not applied. With
+`allow_partial=True` what was routed is laid anyway. Tracks taken up for a net
+that then failed are lost, unless you also pass `keep_existing=True`. Locked
+copper always stays.
 
 `install_freerouting` installs the latest Freerouting CLI release, which brings
 its own Java. It checks the download against the published SHA-256 and unpacks

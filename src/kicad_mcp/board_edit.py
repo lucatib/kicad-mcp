@@ -981,10 +981,26 @@ def _plan_route(pcbnew, pcb, dru_path: Path | None, nets, exclude, first, grid, 
     if dru.skipped:
         out["rules_not_understood"] = dru.skipped
     if failed:
-        out["notes"] = ["An incomplete route leaves the board unchanged. "
+        out["notes"] = ["An incomplete route changes the board only with allow_partial=True. "
                         "Pads left off could not be reached at the net's width and clearance: "
                         "move parts apart, use a finer grid, or route those nets first with `first`."]
     return out, tracks, vias, taken_up
+
+
+def _to_apply(out: dict, complete: bool, changes: bool, laid: bool, dry_run: bool, allow_partial: bool) -> bool:
+    """Whether a plan goes on the board; marks `out` when that is an incomplete one.
+
+    An incomplete plan needs `allow_partial` and copper to lay: without any it
+    could only take tracks away.
+    """
+    if dry_run:
+        return False
+    if complete:
+        return changes
+    if allow_partial and laid:
+        out["partial"] = True
+        return True
+    return False
 
 
 def route(
@@ -1000,6 +1016,7 @@ def route(
     edge_clearance: float | None = None,
     keep_existing: bool = False,
     dry_run: bool = False,
+    allow_partial: bool = False,
 ) -> dict:
     """Route nets with `autoroute`, at each net class's width and clearance and the board's custom rules.
 
@@ -1007,6 +1024,7 @@ def route(
     unlocked tracks the chosen nets already have are taken up first; with it they stay
     and only the missing connections are added. Filled copper zones and track/via keepout areas
     are obstacles; unfilled copper zones are filled on the in-memory board for planning.
+    A plan that leaves a connection open is written only with `allow_partial`.
     """
     passes = 4 if passes is None else passes
     with pcb_file._LOCK:
@@ -1014,7 +1032,8 @@ def route(
         out, tracks, vias, taken_up = _plan_route(
             pcbnew, pcb, path.with_suffix(".kicad_dru"), nets, exclude, first, grid, via_cost,
             layer_cost, allow_vias, passes, edge_clearance, keep_existing)
-        applied = not dry_run and not out["nets_failed"] and bool(tracks or vias or taken_up)
+        applied = _to_apply(out, not out["nets_failed"], bool(tracks or vias or taken_up),
+                            bool(tracks or vias), dry_run, allow_partial)
         if applied:
             for track in taken_up:
                 pcb.Delete(track)
@@ -1056,7 +1075,7 @@ def _open_routing_copy(live, path: Path, directory: Path, preview: str | None):
     return _open(copy)
 
 
-def route_live(live, path: Path, dry_run: bool = False, **kwargs) -> dict:
+def route_live(live, path: Path, dry_run: bool = False, allow_partial: bool = False, **kwargs) -> dict:
     """`route` on the board open in KiCad: plan on a copy and apply as one undo step."""
     capture = getattr(live, "get_as_string", None)
     if dry_run and capture is None:
@@ -1070,7 +1089,8 @@ def route_live(live, path: Path, dry_run: bool = False, **kwargs) -> dict:
         removed = [t.m_Uuid.AsString() for t in taken_up]
         layers = {layer: str(pcb.GetLayerName(layer)) for layer in {t[1] for t in tracks}}
         tracks = [(net, layers[layer], *rest) for net, layer, *rest in tracks]
-    applied = not dry_run and not out["nets_failed"] and bool(removed or tracks or vias)
+    applied = _to_apply(out, not out["nets_failed"], bool(removed or tracks or vias),
+                        bool(tracks or vias), dry_run, allow_partial)
     if applied:
         pcb_live.apply_route(live, removed, tracks, vias, snapshot=snapshot)
     if dry_run:
@@ -1133,7 +1153,7 @@ def _freeroute(pcbnew, pcb, workdir: Path, keep_existing: bool, passes: int | No
     }
     if not _freerouting_complete(out):
         out["notes"].append("The route had unresolved connections or reported violations. "
-                            "It was not applied to the board.")
+                            "It changes the board only with allow_partial=True.")
     return out, ids
 
 
@@ -1151,12 +1171,13 @@ def _freerouting_complete(report: dict) -> bool:
 
 def freeroute(board: str | Path, keep_existing: bool = False, passes: int | None = None,
               threads: int | None = None, optimize: bool = True, timeout: float = 600.0,
-              dry_run: bool = False) -> dict:
+              dry_run: bool = False, allow_partial: bool = False) -> dict:
     """Route a .kicad_pcb file with Freerouting (KiCad closed)."""
     with pcb_file._LOCK, tempfile.TemporaryDirectory(prefix="kicad-mcp-freerouting-") as tmp:
         pcbnew, pcb, path = _open(board)
         out, _ = _freeroute(pcbnew, pcb, Path(tmp), keep_existing, passes, threads, optimize, timeout)
-        applied = not dry_run and _freerouting_complete(out)
+        applied = _to_apply(out, _freerouting_complete(out), True, bool(list(pcb.GetTracks())),
+                            dry_run, allow_partial)
         if applied:
             _save(pcbnew, pcb, path)
     if dry_run:
@@ -1166,7 +1187,7 @@ def freeroute(board: str | Path, keep_existing: bool = False, passes: int | None
 
 def freeroute_live(live, path: Path, keep_existing: bool = False, passes: int | None = None,
                    threads: int | None = None, optimize: bool = True, timeout: float = 600.0,
-                   dry_run: bool = False) -> dict:
+                   dry_run: bool = False, allow_partial: bool = False) -> dict:
     """`freeroute` on the board open in KiCad: routed on a saved copy, laid as one undo step."""
     capture = getattr(live, "get_as_string", None)
     if dry_run and capture is None:
@@ -1193,7 +1214,8 @@ def freeroute_live(live, path: Path, keep_existing: bool = False, passes: int | 
                 a, b = t.GetStart(), t.GetEnd()
                 tracks.append((net, str(pcb.GetLayerName(t.GetLayer())),
                                _mm(a.x), _mm(a.y), _mm(b.x), _mm(b.y), _mm(t.GetWidth())))
-    applied = not dry_run and _freerouting_complete(out) and bool(removed or tracks or vias)
+    applied = _to_apply(out, _freerouting_complete(out), bool(removed or tracks or vias),
+                        bool(tracks or vias), dry_run, allow_partial)
     if applied:
         pcb_live.apply_route(live, removed, tracks, vias, snapshot=snapshot)
     if dry_run:

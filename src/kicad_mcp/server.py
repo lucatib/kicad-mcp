@@ -2317,7 +2317,8 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
                 layer_cost: list[float] | None = None, allow_vias: bool = True,
                 passes: int | None = None, edge_clearance: float | None = None,
                 keep_existing: bool = False, threads: int | None = None,
-                optimize: bool = True, timeout: float = 600.0, dry_run: bool = False) -> dict:
+                optimize: bool = True, timeout: float = 600.0, dry_run: bool = False,
+                allow_partial: bool = False) -> dict:
     """Autoroute a .kicad_pcb with the built-in grid router or with Freerouting.
 
     `router` is "grid" (built in, default) or "freerouting": Freerouting
@@ -2357,9 +2358,14 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
     ways through and takes longer. `layer_cost` is a cost per copper layer,
     front first ([3, 1] keeps tracks on the back where it can); `via_cost` is
     in mm of track; `allow_vias` False changes layer only at through-hole
-    pads. For both routers, `applied` is true when a completed route was
-    applied. Incomplete plans are returned for diagnosis without applying
-    them to the board.
+    pads.
+
+    For both routers, `applied` says whether the board was changed. A route
+    that leaves connections open (or, with Freerouting, reports violations) is
+    returned for diagnosis and not applied, unless `allow_partial`: then what
+    was routed is laid and the result says `partial`. Tracks taken up for a net
+    that then failed are gone in that case; use `keep_existing` to keep them.
+    Locked copper always stays.
 
     Filled copper zones and track/via keepout areas constrain the search. If a
     pass fails, bounded retries rebuild the candidate from scratch, prioritize
@@ -2374,7 +2380,7 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
     if router == "freerouting":
         board_edit._check_freerouting_options(options)
         fr = dict(keep_existing=keep_existing, passes=passes, threads=threads,
-                  optimize=optimize, timeout=timeout, dry_run=dry_run)
+                  optimize=optimize, timeout=timeout, dry_run=dry_run, allow_partial=allow_partial)
         live = _live_for(board)
         if live is not None:
             return board_edit.freeroute_live(live, Path(board).resolve(), **fr)
@@ -2383,8 +2389,9 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
         raise ToolInputError(f"Unknown router {router!r}.", remedy="Use 'grid' or 'freerouting'.")
     live = _live_for(board)
     if live is not None:
-        return board_edit.route_live(live, Path(board).resolve(), dry_run=dry_run, **options)
-    return board_edit.route(board, dry_run=dry_run, **options)
+        return board_edit.route_live(live, Path(board).resolve(), dry_run=dry_run,
+                                     allow_partial=allow_partial, **options)
+    return board_edit.route(board, dry_run=dry_run, allow_partial=allow_partial, **options)
 
 
 @mcp.tool(annotations=INSTALL)
