@@ -1,6 +1,7 @@
 """kicad-cli outputs come from this run, or are not reported at all."""
 import json
 import os
+import shutil
 import stat
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from kicad_mcp import cli
+from kicad_mcp.discovery import find_install
 
 INSTALL = SimpleNamespace(cli_path="kicad-cli")
 REPORT = {"violations": [{"type": "clearance", "severity": "error", "items": []}],
@@ -154,6 +156,42 @@ def test_parity_runs_when_every_sheet_loads(tmp_path, monkeypatch):
     out = cli.pcb_drc(INSTALL, b, schematic_parity=True)
     assert "--schematic-parity" in _drc_call(calls)
     assert out["schematic_parity_count"] == 0 and "schematic_parity_unavailable" not in out
+
+
+@pytest.mark.requires_kicad
+@pytest.mark.slow
+@pytest.mark.parametrize("child_state", ["valid", "missing", "newer", "malformed"])
+def test_native_drc_reports_when_parity_cannot_check_a_child_sheet(tmp_path, child_state):
+    """KiCad can skip a broken child and still emit a clean parity array."""
+    fixture = Path(__file__).parent / "fixtures" / "drc_parity"
+    folder = shutil.copytree(fixture, tmp_path.resolve() / "drc_parity")
+    child = folder / "sub.kicad_sch"
+    if child_state == "missing":
+        child.unlink()
+    elif child_state in ("newer", "malformed"):
+        # KiCad checks the format version on sheets whose header includes
+        # generator_version. Keep that field in the newer-format case.
+        old, new = {
+            "newer": ("(version 20260306)", "(version 20990101)"),
+            "malformed": ("(at 190.5 101.6 0)", "(at oops 101.6 0)"),
+        }[child_state]
+        contents = child.read_text(encoding="utf-8")
+        assert old in contents
+        child.write_text(contents.replace(old, new, 1), encoding="utf-8")
+
+    out = cli.pcb_drc(find_install(), folder / "proj.kicad_pcb", schematic_parity=True)
+
+    # The board has no outline so the report must still contain a DRC finding
+    # even when the schematic cannot be compared.
+    assert out["returncode"] == 0
+    assert out["counts_by_type"]["invalid_outline"] == 1
+    assert out["report_file"] == str(folder / "proj.drc.json")
+    if child_state == "valid":
+        assert out["schematic_parity_count"] == 1  # R1 is absent from the board
+        assert "schematic_parity_unavailable" not in out
+    else:
+        assert out["schematic_parity_count"] is None
+        assert out["schematic_parity_unavailable"]["sheets"] == [str(child)]
 
 
 def test_boards_with_the_same_name_get_their_own_render(tmp_path, monkeypatch):
