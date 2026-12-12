@@ -18,6 +18,7 @@ import fnmatch
 import json
 import math
 import os
+import shutil
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -818,7 +819,7 @@ def _islands(shapes: list[autoroute.Shape], ends: list[list[tuple]]) -> list[int
 
 
 def _kept_points(net: str, group, shape: autoroute.Shape, grid: float) -> list[autoroute.Pad]:
-    """Lattice nodes on a kept track, where a new track may join it."""
+    """Lattice nodes on a kept track, or endpoints for off-grid stubs."""
     x1, y1, x2, y2, r = shape.geometry
     n = max(1, math.ceil(math.hypot(x2 - x1, y2 - y1) / (grid / 2)))
     seen, out = set(), []
@@ -832,7 +833,11 @@ def _kept_points(net: str, group, shape: autoroute.Shape, grid: float) -> list[a
         if shape.distance(nx, ny) <= 0:
             out.append(autoroute.Pad(net, f"~{net}", nx, ny,
                                      autoroute.Shape("circle", (nx, ny, 0.001), shape.layers, net), group))
-    return out
+    return out or [
+        autoroute.Pad(net, f"~{net}", x, y,
+                      autoroute.Shape("circle", (x, y, 0.001), shape.layers, net), group)
+        for x, y in dict.fromkeys(((x1, y1), (x2, y2)))
+    ]
 
 
 def _plan_route(pcbnew, pcb, dru_path: Path | None, nets, exclude, first, grid, via_cost, layer_cost,
@@ -897,7 +902,7 @@ def _plan_route(pcbnew, pcb, dru_path: Path | None, nets, exclude, first, grid, 
     taken_up, fixed, kept = [], list(holes) + zone_obstacles, {}
     for track in list(pcb.GetTracks()):
         net = str(track.GetNetname())
-        if net in chosen and not keep_existing:
+        if net in chosen and not keep_existing and not track.IsLocked():
             taken_up.append(track)
             continue
         nc = netclass_of.get(net, "")
@@ -919,24 +924,23 @@ def _plan_route(pcbnew, pcb, dru_path: Path | None, nets, exclude, first, grid, 
             kept.setdefault(net, []).append((shape, ends))
 
     # Kept copper joins pads into groups; points on it are where new tracks may land.
-    if keep_existing:
-        for net, pieces in kept.items():
-            own = [p for p in pads if p.net == net]
-            shapes = [p.shape for p in own] + [s for s, _ in pieces]
-            ends = [[(p.x, p.y)] for p in own] + [e for _, e in pieces]
-            group = _islands(shapes, ends)
-            sizes = {g: group.count(g) for g in group}
-            for k, p in enumerate(own):
-                if sizes[group[k]] > 1:
-                    pads[pads.index(p)] = autoroute.Pad(p.net, p.name, p.x, p.y, p.shape, (net, group[k]))
-            for k, (shape, _) in enumerate(pieces):
-                g = (net, group[len(own) + k])
-                if shape.kind == "capsule":
-                    pads.extend(_kept_points(net, g, shape, grid))
-                else:
-                    x, y, _r = shape.geometry
-                    pads.append(autoroute.Pad(net, f"~{net}", x, y,
-                                              autoroute.Shape("circle", (x, y, 0.001), shape.layers, net), g))
+    for net, pieces in kept.items():
+        own = [p for p in pads if p.net == net]
+        shapes = [p.shape for p in own] + [s for s, _ in pieces]
+        ends = [[(p.x, p.y)] for p in own] + [e for _, e in pieces]
+        group = _islands(shapes, ends)
+        sizes = {g: group.count(g) for g in group}
+        for k, p in enumerate(own):
+            if sizes[group[k]] > 1:
+                pads[pads.index(p)] = autoroute.Pad(p.net, p.name, p.x, p.y, p.shape, (net, group[k]))
+        for k, (shape, _) in enumerate(pieces):
+            g = (net, group[len(own) + k])
+            if shape.kind == "capsule":
+                pads.extend(_kept_points(net, g, shape, grid))
+            else:
+                x, y, _r = shape.geometry
+                pads.append(autoroute.Pad(net, f"~{net}", x, y,
+                                          autoroute.Shape("circle", (x, y, 0.001), shape.layers, net), g))
 
     by_net: dict[str, list] = {}
     for p in pads:
@@ -977,7 +981,8 @@ def _plan_route(pcbnew, pcb, dru_path: Path | None, nets, exclude, first, grid, 
     if dru.skipped:
         out["rules_not_understood"] = dru.skipped
     if failed:
-        out["notes"] = ["Pads left off could not be reached at the net's width and clearance: "
+        out["notes"] = ["An incomplete route leaves the board unchanged. "
+                        "Pads left off could not be reached at the net's width and clearance: "
                         "move parts apart, use a finer grid, or route those nets first with `first`."]
     return out, tracks, vias, taken_up
 
@@ -999,7 +1004,7 @@ def route(
     """Route nets with `autoroute`, at each net class's width and clearance and the board's custom rules.
 
     `nets` and `exclude` are names or globs. Without `keep_existing` the
-    tracks the chosen nets already have are taken up first; with it they stay
+    unlocked tracks the chosen nets already have are taken up first; with it they stay
     and only the missing connections are added. Filled copper zones and track/via keepout areas
     are obstacles; unfilled copper zones are filled on the in-memory board for planning.
     """
@@ -1009,7 +1014,8 @@ def route(
         out, tracks, vias, taken_up = _plan_route(
             pcbnew, pcb, path.with_suffix(".kicad_dru"), nets, exclude, first, grid, via_cost,
             layer_cost, allow_vias, passes, edge_clearance, keep_existing)
-        if not dry_run:
+        applied = not dry_run and not out["nets_failed"] and bool(tracks or vias or taken_up)
+        if applied:
             for track in taken_up:
                 pcb.Delete(track)
             for net, layer, x1, y1, x2, y2, width in tracks:
@@ -1031,28 +1037,45 @@ def route(
             if copper_zones:
                 pcbnew.ZONE_FILLER(pcb).Fill(copper_zones)
             _save(pcbnew, pcb, path)
-    return {"board": str(path), "dry_run": dry_run, **out}
+    if dry_run:
+        out.update(snapshot="saved_board", live=False)
+    return {"board": str(path), "dry_run": dry_run, "applied": applied, **out}
+
+
+def _open_routing_copy(live, path: Path, directory: Path, preview: str | None):
+    copy = directory / path.name
+    if preview is None:
+        live.save_as(str(copy), overwrite=True, include_project=True)
+    else:
+        # Save Copy with project settings can write the original project.
+        # Use the live board text and the last saved settings for a preview.
+        copy.write_text(preview, encoding="utf-8")
+        project = path.with_suffix(".kicad_pro")
+        if project.is_file():
+            shutil.copyfile(project, copy.with_suffix(".kicad_pro"))
+    return _open(copy)
 
 
 def route_live(live, path: Path, dry_run: bool = False, **kwargs) -> dict:
-    """`route` on the board open in KiCad: planned on a saved copy, applied as one undo step."""
+    """`route` on the board open in KiCad: plan on a copy and apply as one undo step."""
+    capture = getattr(live, "get_as_string", None)
+    if dry_run and capture is None:
+        return route(path, dry_run=True, **kwargs)
     with pcb_file._LOCK, tempfile.TemporaryDirectory(prefix="kicad-mcp-route-") as tmp:
-        copy = Path(tmp) / path.name
-        live.save_as(str(copy), overwrite=True, include_project=True)
-        pcbnew = pcb_file._pcbnew()
-        pcb = pcbnew.LoadBoard(str(copy))
-        if pcb is None:
-            raise ToolInputError("pcbnew could not load a copy of the open board.",
-                                 remedy="Check that the board opens in KiCad 10.")
+        snapshot = capture() if capture is not None else None
+        pcbnew, pcb, _ = _open_routing_copy(live, path, Path(tmp), snapshot if dry_run else None)
         if kwargs.get("passes") is None:
             kwargs["passes"] = 4
         out, tracks, vias, taken_up = _plan_route(pcbnew, pcb, path.with_suffix(".kicad_dru"), **kwargs)
         removed = [t.m_Uuid.AsString() for t in taken_up]
         layers = {layer: str(pcb.GetLayerName(layer)) for layer in {t[1] for t in tracks}}
         tracks = [(net, layers[layer], *rest) for net, layer, *rest in tracks]
-    if not dry_run:
-        pcb_live.apply_route(live, removed, tracks, vias)
-    return {"board": str(path), "live": True, "dry_run": dry_run, **out}
+    applied = not dry_run and not out["nets_failed"] and bool(removed or tracks or vias)
+    if applied:
+        pcb_live.apply_route(live, removed, tracks, vias, snapshot=snapshot)
+    if dry_run:
+        out["snapshot"] = "live_board"
+    return {"board": str(path), "live": True, "dry_run": dry_run, "applied": applied, **out}
 
 
 # --- Freerouting --------------------------------------------------------------
@@ -1066,6 +1089,11 @@ def _freeroute(pcbnew, pcb, workdir: Path, keep_existing: bool, passes: int | No
                threads: int | None, optimize: bool, timeout: float) -> tuple[dict, list[str]]:
     """Route `pcb` in place with Freerouting; returns the report and the ids of the tracks it had."""
     before = list(pcb.GetTracks())
+    if any(track.IsLocked() for track in before):
+        raise ToolInputError(
+            "The board has locked tracks or vias that a Freerouting session could replace.",
+            remedy="Use the grid router to route around locked copper.",
+        )
     ids = [t.m_Uuid.AsString() for t in before]
     if not keep_existing:
         for t in before:
@@ -1082,6 +1110,9 @@ def _freeroute(pcbnew, pcb, workdir: Path, keep_existing: bool, passes: int | No
     if not pcbnew.ImportSpecctraSES(pcb, str(ses)):
         raise ToolInputError("pcbnew could not import Freerouting's session file.",
                              remedy="Check the Freerouting version with kicad_status.")
+    copper_zones = [zone for zone in pcb.Zones() if not zone.GetIsRuleArea()]
+    if copper_zones:
+        pcbnew.ZONE_FILLER(pcb).Fill(copper_zones)
     pcb.BuildConnectivity()
     tracks = [t for t in pcb.GetTracks() if t.Type() != pcbnew.PCB_VIA_T]
     vias = [t for t in pcb.GetTracks() if t.Type() == pcbnew.PCB_VIA_T]
@@ -1100,6 +1131,9 @@ def _freeroute(pcbnew, pcb, workdir: Path, keep_existing: bool, passes: int | No
         "notes": ["Freerouting follows the net classes' widths and clearances; the custom rules "
                   "in .kicad_dru are not exported to it. Check the result with run_drc."],
     }
+    if not _freerouting_complete(out):
+        out["notes"].append("The route had unresolved connections or reported violations. "
+                            "It was not applied to the board.")
     return out, ids
 
 
@@ -1111,6 +1145,10 @@ def _check_freerouting_options(options: dict) -> None:
             remedy="Leave them out (keep_existing=True keeps the tracks already laid), or use router='grid'.")
 
 
+def _freerouting_complete(report: dict) -> bool:
+    return not (report["unconnected"] or report["unrouted"] or report["violations"])
+
+
 def freeroute(board: str | Path, keep_existing: bool = False, passes: int | None = None,
               threads: int | None = None, optimize: bool = True, timeout: float = 600.0,
               dry_run: bool = False) -> dict:
@@ -1118,26 +1156,30 @@ def freeroute(board: str | Path, keep_existing: bool = False, passes: int | None
     with pcb_file._LOCK, tempfile.TemporaryDirectory(prefix="kicad-mcp-freerouting-") as tmp:
         pcbnew, pcb, path = _open(board)
         out, _ = _freeroute(pcbnew, pcb, Path(tmp), keep_existing, passes, threads, optimize, timeout)
-        if not dry_run:
-            copper_zones = [zone for zone in pcb.Zones() if not zone.GetIsRuleArea()]
-            if copper_zones:
-                pcbnew.ZONE_FILLER(pcb).Fill(copper_zones)
+        applied = not dry_run and _freerouting_complete(out)
+        if applied:
             _save(pcbnew, pcb, path)
-    return {"board": str(path), "dry_run": dry_run, **out}
+    if dry_run:
+        out.update(snapshot="saved_board", live=False)
+    return {"board": str(path), "dry_run": dry_run, "applied": applied, **out}
 
 
 def freeroute_live(live, path: Path, keep_existing: bool = False, passes: int | None = None,
                    threads: int | None = None, optimize: bool = True, timeout: float = 600.0,
                    dry_run: bool = False) -> dict:
     """`freeroute` on the board open in KiCad: routed on a saved copy, laid as one undo step."""
+    capture = getattr(live, "get_as_string", None)
+    if dry_run and capture is None:
+        return freeroute(path, keep_existing=keep_existing, passes=passes, threads=threads,
+                         optimize=optimize, timeout=timeout, dry_run=True)
+    if not dry_run and any(track.locked for track in [*live.get_tracks(), *live.get_vias()]):
+        raise ToolInputError(
+            "The board has locked tracks or vias that a Freerouting session could replace.",
+            remedy="Use the grid router to route around locked copper.",
+        )
     with pcb_file._LOCK, tempfile.TemporaryDirectory(prefix="kicad-mcp-freerouting-") as tmp:
-        copy = Path(tmp) / path.name
-        live.save_as(str(copy), overwrite=True, include_project=True)
-        pcbnew = pcb_file._pcbnew()
-        pcb = pcbnew.LoadBoard(str(copy))
-        if pcb is None:
-            raise ToolInputError("pcbnew could not load a copy of the open board.",
-                                 remedy="Check that the board opens in KiCad 10.")
+        snapshot = capture() if capture is not None else None
+        pcbnew, pcb, _ = _open_routing_copy(live, path, Path(tmp), snapshot if dry_run else None)
         work = Path(tmp) / "route"
         work.mkdir()
         out, removed = _freeroute(pcbnew, pcb, work, keep_existing, passes, threads, optimize, timeout)
@@ -1151,9 +1193,12 @@ def freeroute_live(live, path: Path, keep_existing: bool = False, passes: int | 
                 a, b = t.GetStart(), t.GetEnd()
                 tracks.append((net, str(pcb.GetLayerName(t.GetLayer())),
                                _mm(a.x), _mm(a.y), _mm(b.x), _mm(b.y), _mm(t.GetWidth())))
-    if not dry_run:
-        pcb_live.apply_route(live, removed, tracks, vias)
-    return {"board": str(path), "live": True, "dry_run": dry_run, **out}
+    applied = not dry_run and _freerouting_complete(out) and bool(removed or tracks or vias)
+    if applied:
+        pcb_live.apply_route(live, removed, tracks, vias, snapshot=snapshot)
+    if dry_run:
+        out["snapshot"] = "live_board"
+    return {"board": str(path), "live": True, "dry_run": dry_run, "applied": applied, **out}
 
 
 def _rule(netclass) -> autoroute.Rule:

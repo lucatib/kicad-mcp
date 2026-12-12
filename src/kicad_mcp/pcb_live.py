@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import pcb_common, units
+from .errors import ToolInputError
 
 
 def _ref(fp) -> str:
@@ -374,15 +375,18 @@ def file_path(board) -> str | None:
 
 
 def apply_route(board, removed: list[str], tracks: list[tuple], vias: list[tuple],
-                message: str = "Autoroute") -> None:
+                message: str = "Autoroute", *, snapshot: str | None = None) -> None:
     """Take up the tracks with ids in `removed`, lay `tracks` (net, layer name,
-    x1, y1, x2, y2, width) and `vias` (net, x, y, diameter, drill), in mm."""
+    x1, y1, x2, y2, width) and `vias` (net, x, y, diameter, drill), in mm.
+
+    Autoroute can supply the board text captured before planning to detect
+    changes to pads, obstacles, or copper outside the removal list.
+    """
     from kipy.board_types import Track, Via
     from kipy.geometry import Vector2
 
     nets = {n.name: n for n in board.get_nets()}
     gone = set(removed)
-    old = [t for t in list(board.get_tracks()) + list(board.get_vias()) if t.id.value in gone]
     new = []
     for net, layer, x1, y1, x2, y2, width in tracks:
         t = Track()
@@ -401,7 +405,18 @@ def apply_route(board, removed: list[str], tracks: list[tuple], vias: list[tuple
         new.append(v)
 
     def change():
-        if old:
+        if snapshot is not None and board.get_as_string() != snapshot:
+            raise ToolInputError(
+                "The open PCB changed while the route was being planned.",
+                remedy="Review the open board and run the router again.",
+            )
+        if gone:
+            old = [t for t in [*board.get_tracks(), *board.get_vias()] if t.id.value in gone]
+            if {t.id.value for t in old} != gone or any(t.locked for t in old):
+                raise ToolInputError(
+                    "The open board's routing changed or was locked while the route was being planned.",
+                    remedy="Review the open board and run the router again.",
+                )
             board.remove_items(old)
         if new:
             board.create_items(new)

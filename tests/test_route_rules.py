@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -161,6 +162,235 @@ def test_keep_existing_adds_only_what_is_missing(board):
     assert new and min(s[0] for s in new) > 5.0
 
 
+def _lock_first_track(path):
+    pcbnew = pytest.importorskip("pcbnew")
+    pcb = pcbnew.LoadBoard(str(path))
+    track = next(iter(pcb.GetTracks()))
+    track.SetLocked(True)
+    pcbnew.SaveBoard(str(path), pcb)
+    return track.m_Uuid.AsString()
+
+
+@pytest.mark.requires_kicad
+def test_grid_router_preserves_locked_copper(board):
+    from kicad_mcp import board_edit
+
+    uid = _lock_first_track(board)
+    out = board_edit.route(board, grid=0.5)
+
+    pcbnew = pytest.importorskip("pcbnew")
+    saved = pcbnew.LoadBoard(str(board))
+    assert out["applied"] and out["taken_up"] == 0
+    assert any(t.m_Uuid.AsString() == uid and t.IsLocked() for t in saved.GetTracks())
+
+
+def test_off_grid_kept_segment_provides_endpoints_to_join_its_island():
+    from kicad_mcp import board_edit
+
+    segment = autoroute.Shape("capsule", (11, 10, 29, 10, 0.125), (0,), "signal")
+    points = board_edit._kept_points("signal", "locked-island", segment, 0.635)
+
+    assert {(p.x, p.y, p.group) for p in points} == {
+        (11, 10, "locked-island"), (29, 10, "locked-island"),
+    }
+
+
+def test_live_freerouting_refuses_locked_copper_before_saving(tmp_path):
+    from kicad_mcp import board_edit
+    from kicad_mcp.errors import ToolInputError
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a refused Freerouting run must not save a copy")
+
+    live = SimpleNamespace(get_tracks=list, get_vias=lambda: [SimpleNamespace(locked=True)],
+                           save_as=unexpected)
+    with pytest.raises(ToolInputError, match="locked tracks or vias"):
+        board_edit.freeroute_live(live, tmp_path / "board.kicad_pcb")
+
+
+@pytest.mark.requires_kicad
+def test_incomplete_grid_route_leaves_existing_copper_on_disk(board):
+    from kicad_mcp import board_edit
+
+    board.with_suffix(".kicad_dru").write_text(
+        '(version 1)\n(rule "no new tracks" (constraint disallow track) (condition "A.NetName == \'N\'"))\n',
+        encoding="utf-8",
+    )
+    before = board.read_bytes()
+    out = board_edit.route(board, grid=0.5, allow_vias=False)
+
+    assert out["nets_failed"] >= 1 and out["taken_up"] == 1
+    assert not out["applied"]
+    assert board.read_bytes() == before
+
+
+@pytest.mark.requires_kicad
+def test_freerouting_refuses_to_replace_locked_copper(board):
+    from kicad_mcp import board_edit
+    from kicad_mcp.errors import ToolInputError
+
+    _lock_first_track(board)
+    before = board.read_bytes()
+    with pytest.raises(ToolInputError, match="locked tracks or vias"):
+        board_edit.freeroute(board)
+    assert board.read_bytes() == before
+
+
+@pytest.mark.parametrize("tracks", [[], [SimpleNamespace(id=SimpleNamespace(value="x"), locked=True)]])
+def test_live_route_rejects_copper_removed_or_locked_since_planning(tracks):
+    from kicad_mcp import pcb_live
+    from kicad_mcp.errors import ToolInputError
+
+    events = []
+
+    def get_tracks():
+        assert events == ["begin"]
+        return tracks
+
+    live = SimpleNamespace(
+        get_tracks=get_tracks, get_vias=list, get_nets=list,
+        begin_commit=lambda: events.append("begin"), drop_commit=lambda commit: events.append("drop"),
+    )
+    with pytest.raises(ToolInputError, match="changed or was locked"):
+        pcb_live.apply_route(live, ["x"], [], [])
+    assert events == ["begin", "drop"]
+
+
+def test_live_route_refuses_changed_board_even_without_copper_to_remove():
+    from kicad_mcp import pcb_live
+    from kicad_mcp.errors import ToolInputError
+
+    events = []
+
+    def snapshot():
+        assert events == ["begin"]
+        return "board with a moved pad"
+
+    live = SimpleNamespace(
+        get_as_string=snapshot, get_nets=list, create_items=lambda items: events.append("create"),
+        begin_commit=lambda: events.append("begin"), drop_commit=lambda commit: events.append("drop"),
+    )
+    track = ("", "F.Cu", 1, 2, 3, 2, 0.25)
+    with pytest.raises(ToolInputError, match="open PCB changed"):
+        pcb_live.apply_route(live, [], [track], [], snapshot="original board")
+    assert events == ["begin", "drop"]
+
+
+@pytest.mark.requires_kicad
+@pytest.mark.parametrize("can_snapshot", [True, False])
+def test_live_route_applies_one_commit(board, can_snapshot):
+    from kipy.board_types import Net
+
+    from kicad_mcp import board_edit
+
+    events = []
+
+    def snapshot():
+        events.append("snapshot")
+        return board.read_text(encoding="utf-8")
+
+    def save_copy(path, **kwargs):
+        events.append("copy")
+        Path(path).write_bytes(board.read_bytes())
+
+    pcbnew = pytest.importorskip("pcbnew")
+    pcb = pcbnew.LoadBoard(str(board))
+    (old,) = pcb.GetTracks()
+    net = Net()
+    net.name = "N"
+    track = SimpleNamespace(id=SimpleNamespace(value=old.m_Uuid.AsString()), locked=False)
+    live = SimpleNamespace(
+        save_as=save_copy, get_tracks=lambda: [track], get_vias=list, get_nets=lambda: [net],
+        begin_commit=lambda: events.append("begin"), drop_commit=lambda commit: events.append("drop"),
+        push_commit=lambda commit, message: events.append(message),
+        remove_items=lambda items: events.append("remove"), create_items=lambda items: events.append("create"),
+    )
+    if can_snapshot:
+        live.get_as_string = snapshot
+    before = board.read_bytes()
+
+    result = board_edit.route_live(
+        live, board, nets=None, exclude=None, first=None, grid=0.5, via_cost=10.0, layer_cost=None,
+        allow_vias=True, passes=None, edge_clearance=None, keep_existing=False,
+    )
+
+    assert result["applied"] and result["live"]
+    preparation = ["snapshot", "copy", "begin", "snapshot"] if can_snapshot else ["copy", "begin"]
+    assert events == [*preparation, "remove", "create", "Autoroute"]
+    assert board.read_bytes() == before
+
+
+@pytest.mark.requires_kicad
+def test_add_tracks_keeps_its_live_commit_message(board, monkeypatch):
+    from kipy.board_types import Net
+
+    from kicad_mcp import server
+
+    events = []
+    net = Net()
+    net.name = "N"
+    live = SimpleNamespace(
+        get_nets=lambda: [net], begin_commit=lambda: events.append("begin"),
+        create_items=lambda items: events.append(len(items)),
+        push_commit=lambda commit, message: events.append(message),
+    )
+    monkeypatch.setattr(server, "_live_for", lambda path: live)
+
+    result = server.add_tracks(str(board), tracks=[
+        {"net": "N", "layer": "F.Cu", "points": [[15, 10], [20, 10]], "width": 0.25},
+    ])
+
+    assert result["live"] and result["tracks_added"] == 1
+    assert events == ["begin", 1, "Add tracks"]
+
+
+@pytest.mark.requires_kicad
+def test_incomplete_freerouting_result_leaves_the_board_on_disk(board, monkeypatch):
+    from kicad_mcp import board_edit
+
+    def incomplete(pcbnew, pcb, *args):
+        pcb.Delete(next(iter(pcb.GetTracks())))
+        return {"unconnected": 1, "unrouted": None, "violations": None}, []
+
+    monkeypatch.setattr(board_edit, "_freeroute", incomplete)
+    before = board.read_bytes()
+
+    out = board_edit.freeroute(board)
+
+    assert not out["applied"]
+    assert board.read_bytes() == before
+
+
+@pytest.mark.requires_kicad
+def test_freerouting_counts_connections_through_refilled_copper(board, monkeypatch):
+    from kicad_mcp import board_edit
+
+    pcbnew = pytest.importorskip("pcbnew")
+    pcb = pcbnew.LoadBoard(str(board))
+    zone = pcbnew.ZONE(pcb)
+    zone.SetLayer(pcbnew.B_Cu)
+    zone.SetNet(pcb.FindNet("N"))
+    zone.SetPadConnection(pcbnew.ZONE_CONNECTION_FULL)
+    outline = zone.Outline()
+    outline.NewOutline()
+    for x, y in ((2, 2), (38, 2), (38, 18), (2, 18)):
+        outline.Append(pcbnew.FromMM(x), pcbnew.FromMM(y))
+    pcb.Add(zone)
+    pcbnew.SaveBoard(str(board), pcb)
+    # The two through-hole pads are routed by the plane, so the session has no tracks.
+    monkeypatch.setattr(pcbnew, "ExportSpecctraDSN", lambda *args: True)
+    monkeypatch.setattr(pcbnew, "ImportSpecctraSES", lambda *args: True)
+    monkeypatch.setattr(board_edit.freerouting, "run", lambda *args, **kwargs: {
+        "version": "test", "unrouted": 0, "violations": 0, "seconds": 0, "log_tail": "",
+    })
+
+    result = board_edit.freeroute(board)
+
+    assert result["tracks"] == 0
+    assert result["unconnected"] == 0
+    assert result["applied"]
+
+
 @pytest.mark.requires_kicad
 def test_rules_file_keeps_tracks_off_a_layer(board):
     from kicad_mcp import board_edit
@@ -175,10 +405,72 @@ def test_rules_file_keeps_tracks_off_a_layer(board):
 @pytest.mark.requires_kicad
 def test_dry_run_writes_nothing(board):
     from kicad_mcp import board_edit
-    before = board.read_bytes()
+    project = board.with_suffix(".kicad_pro")
+    before = board.read_bytes(), project.read_bytes()
     out = board_edit.route(board, grid=0.5, dry_run=True)
     assert out["dry_run"] and out["tracks"] >= 1
-    assert board.read_bytes() == before
+    assert out["snapshot"] == "saved_board"
+    assert (board.read_bytes(), project.read_bytes()) == before
+
+
+@pytest.mark.parametrize("router, saved_route", [("grid", "route"), ("freerouting", "freeroute")])
+@pytest.mark.parametrize("live", [None, SimpleNamespace()])
+def test_routing_preview_uses_saved_board_when_no_snapshot_is_available(
+    monkeypatch, tmp_path, router, saved_route, live,
+):
+    from kicad_mcp import board_edit, server
+
+    path = tmp_path / "test.kicad_pcb"
+    expected = {"dry_run": True, "snapshot": "saved_board", "live": False}
+
+    def route(board, *, dry_run, **kwargs):
+        assert Path(board) == path
+        assert dry_run
+        return expected
+
+    monkeypatch.setattr(board_edit, saved_route, route)
+    monkeypatch.setattr(server, "_live_for", lambda path: live)
+    assert server.route_board(str(path), router=router, dry_run=True) == expected
+
+
+@pytest.mark.requires_kicad
+@pytest.mark.parametrize("router", ["grid", "freerouting"])
+def test_routing_preview_uses_unsaved_geometry_and_saved_project_settings(board, monkeypatch, router):
+    from kicad_mcp import board_edit, server
+
+    pcbnew = pytest.importorskip("pcbnew")
+    open_board = pcbnew.LoadBoard(str(board))
+    footprint = next(fp for fp in open_board.GetFootprints() if fp.GetReference() == "J2")
+    footprint.SetPosition(pcbnew.VECTOR2I(pcbnew.FromMM(35), pcbnew.FromMM(12)))
+    snapshot = board.with_name("snapshot.kicad_pcb")
+    pcbnew.SaveBoard(str(snapshot), open_board)
+    live = SimpleNamespace(get_as_string=lambda: snapshot.read_text(encoding="utf-8"))
+    monkeypatch.setattr(server, "_live_for", lambda path: live)
+
+    project = board.with_suffix(".kicad_pro")
+    original = board.read_bytes(), project.read_bytes()
+
+    def check_snapshot(pcb):
+        copy = Path(pcb.GetFileName())
+        assert copy.parent != board.parent
+        assert copy.with_suffix(".kicad_pro").read_bytes() == original[1]
+        fp = next(fp for fp in pcb.GetFootprints() if fp.GetReference() == "J2")
+        assert pcbnew.ToMM(fp.GetPosition().y) == 12
+
+    def plan(pcbnew, pcb, *args, **kwargs):
+        check_snapshot(pcb)
+        return {"nets_failed": 0}, [], [], []
+
+    def freeroute(pcbnew, pcb, *args):
+        check_snapshot(pcb)
+        return {"unconnected": 0, "unrouted": 0, "violations": 0}, []
+
+    monkeypatch.setattr(board_edit, "_plan_route", plan)
+    monkeypatch.setattr(board_edit, "_freeroute", freeroute)
+    out = server.route_board(str(board), router=router, dry_run=True)
+
+    assert out["snapshot"] == "live_board" and out["live"] and not out["applied"]
+    assert (board.read_bytes(), project.read_bytes()) == original
 
 
 @pytest.mark.requires_kicad
