@@ -91,9 +91,9 @@ def _font(bold: bool, size: int):
 
 def kicad_config_dir(major: int) -> Path:
     """KiCad's per-user settings folder for this major version."""
-    if os.environ.get("KICAD_CONFIG_HOME"):
-        return Path(os.environ["KICAD_CONFIG_HOME"])
     version = f"{major}.0"
+    if os.environ.get("KICAD_CONFIG_HOME"):
+        return Path(os.environ["KICAD_CONFIG_HOME"]) / version
     if sys.platform == "win32":
         return Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "kicad" / version
     if sys.platform == "darwin":

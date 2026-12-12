@@ -460,7 +460,8 @@ def simulate(install, schematic: str | Path, analysis: str | None = None, probes
     deck_file.write_text(body + "\n" + "\n".join(control) + "\n", encoding="utf-8")
     try:
         run = subprocess.run([ngspice, "-b", str(deck_file)], capture_output=True, text=True, timeout=timeout,
-                             cwd=schematic.parent, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                             stdin=subprocess.DEVNULL, cwd=schematic.parent,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired as exc:
         raise ToolInputError(f"ngspice ran past {timeout} s.", remedy="Shorten the analysis or raise timeout.") from exc
     log = run.stdout + run.stderr

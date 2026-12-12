@@ -239,12 +239,13 @@ def _snapshot(folder: Path) -> dict[Path, int]:
     return {p: p.stat().st_mtime_ns for p in folder.rglob("*") if p.is_file()}
 
 
-_MM = re.compile(r"^\s*(-?[\d.]+)\s*mm²?\s*$")
+_MEASURE = re.compile(r"^\s*(-?\d+(?:[.,]\d+)?)\s*(mm²?)?\s*$")
 
 
 def clean_stats(stats: dict) -> dict:
     """kicad-cli's statistics with numbers as numbers and 'none' for an empty measure.
 
+    The decimal mark is that of KiCad's language: "30,0000 mm" in Italian.
     With no tracks KiCad reports the smallest track as 2147.48 mm (INT_MAX nm).
     """
     def conv(v):
@@ -253,14 +254,10 @@ def clean_stats(stats: dict) -> dict:
         if isinstance(v, list):
             return [conv(x) for x in v]
         if isinstance(v, str):
-            m = _MM.match(v)
+            m = _MEASURE.match(v)
             if m:
-                n = float(m.group(1))
-                return None if n > 2000 else n
-            try:
-                return float(v)
-            except ValueError:
-                return v
+                n = float(m.group(1).replace(",", "."))
+                return None if m.group(2) and n > 2000 else n
         return v
     return conv(stats)
 

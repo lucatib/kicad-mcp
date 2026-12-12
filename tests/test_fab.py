@@ -207,6 +207,11 @@ def test_clean_stats_drops_int_max():
         {"a": None, "b": 0.2, "c": 12.5, "d": "x"}
 
 
+def test_clean_stats_reads_a_decimal_comma():
+    assert fab.clean_stats({"width": "30,0000 mm", "density": "6,78", "area": "600,00 mm²", "name": "a, 1,2"}) == \
+        {"width": 30.0, "density": 6.78, "area": 600.0, "name": "a, 1,2"}
+
+
 def test_bom_groups_and_skips():
     parts = [
         {"reference": "R1", "value": "10k", "footprint": "R:0603", "description": "", "fields": {"LCSC": "C1"},
