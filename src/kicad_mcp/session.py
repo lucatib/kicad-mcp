@@ -41,9 +41,10 @@ def translate(exc: Exception) -> Exception:
 class Session:
     """Lazily-connected kipy client with reconnect on transport failure."""
 
-    def __init__(self) -> None:
+    def __init__(self, client_name: str | None = None) -> None:
         self._kicad = None
         self._lock = threading.Lock()
+        self._client_name = client_name
 
     def connect(self, force: bool = False):
         with self._lock:
@@ -63,7 +64,7 @@ class Session:
                     f"kicad-python (kipy) is not importable: {exc}"
                 ) from exc
             try:
-                self._kicad = KiCad()
+                self._kicad = KiCad() if self._client_name is None else KiCad(client_name=self._client_name)
                 self._kicad.get_version()
             except Exception as exc:
                 self._kicad = None

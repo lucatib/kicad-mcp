@@ -24,16 +24,15 @@ _CACHE: OrderedDict[tuple, object] = OrderedDict()
 _CACHE_SIZE = 2
 
 
-POISONED_REMEDY = ("Restart the KiCad MCP server (Reconnect it in /mcp, or restart the client). "
-                   "To take items off a board in run_kicad_script use board.Delete(item), not board.Remove(item).")
+POISONED_REMEDY = "Restart the KiCad MCP server (reconnect it in /mcp, or restart the client)."
 
 
 # pcbnew functions that segfault outside the PCB editor (seen on KiCad 10.0.8):
-# a segfault cannot be caught, so one call takes the whole server down. Each
+# a segfault ends the process running the call. Each
 # becomes a function that raises instead, naming what to use.
 _CRASHING = {
     "WriteDRCReport": ("pcbnew.WriteDRCReport crashes the process outside the PCB editor "
-                       "(a NULL dereference, even on an empty BOARD()), which kills this server. "
+                       "(a NULL dereference, even on an empty BOARD()). "
                        "Use the run_drc tool instead.",
                        "Use the run_drc tool: it runs DRC through kicad-cli in its own process."),
 }
