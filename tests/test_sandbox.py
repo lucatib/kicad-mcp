@@ -290,7 +290,7 @@ def test_long_worker_diagnostics_keep_the_fault_heading(monkeypatch):
     trace = heading + "Python frame\n" + "C stack frame\n" * 1000
 
     def run(args, **kwargs):
-        (Path(args[-2]) / "stderr").write_text(trace, encoding="utf-8")
+        (Path(args[-2]) / "stderr").write_bytes(trace.encode("utf-8"))
         return subprocess.CompletedProcess(args, -11)
 
     monkeypatch.setattr(sandbox.subprocess, "run", run)
