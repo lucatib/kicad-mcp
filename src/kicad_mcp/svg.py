@@ -1,15 +1,13 @@
 """KiCad's SVG plots as PNGs.
 
-rsvg-convert draws them where it is installed, else resvg, a Python package
-among this project's dependencies. wxPython is no help: the one in KiCad for
+Drawn by resvg, a Python package among this project's dependencies, so that
+every system gives the same picture. wxPython is no help: the one in KiCad for
 Windows comes without its SVG module.
 """
 
 from __future__ import annotations
 
 import re
-import shutil
-import subprocess
 from pathlib import Path
 
 from .errors import ToolInputError
@@ -41,19 +39,10 @@ def to_png(svg: Path, png: Path, *, dpi: float | None = None, width_px: int | No
         source = cropped
     else:
         source = svg
-    if rsvg := shutil.which("rsvg-convert"):
-        size = ["-w", str(width_px)] if width_px else ["-d", str(dpi), "-p", str(dpi)]
-        r = subprocess.run([rsvg, *size, "-o", str(png), str(source)], capture_output=True,
-                           stdin=subprocess.DEVNULL, timeout=300,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        if r.returncode != 0 or not png.is_file():
-            raise ToolInputError(f"rsvg-convert could not draw {svg.name}: "
-                                 f"{r.stderr.decode(errors='replace').strip()[:300]}")
-        return
     try:
         import resvg_py  # noqa: PLC0415
     except ImportError as exc:
-        raise ToolInputError("No SVG renderer: neither resvg-py nor rsvg-convert is installed.",
+        raise ToolInputError("No SVG renderer: resvg-py is not installed.",
                              remedy="Run `pip install -e .` again in the server's venv "
                                     "(resvg-py is a dependency), then reconnect the server.") from exc
     if width_px:

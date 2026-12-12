@@ -23,8 +23,7 @@ PAGE = ('<?xml version="1.0" standalone="no"?>\n'
 
 
 @pytest.fixture
-def page(tmp_path, monkeypatch):
-    monkeypatch.setattr(svg.shutil, "which", lambda name: None)
+def page(tmp_path):
     p = tmp_path / "plot è.svg"
     p.write_text(PAGE, encoding="utf-8")
     return p
