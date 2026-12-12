@@ -24,7 +24,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from . import cli as kcli
-from . import fab, pcb_file
+from . import fab, pcb_file, svg
 from .errors import ToolInputError
 
 NM = 1e-6
@@ -37,6 +37,7 @@ LEN_TOL = 0.05             # mm
 
 def _git(cwd: Path, *args: str, binary: bool = False):
     r = subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, timeout=120,
+                       stdin=subprocess.DEVNULL,  # not the server's, which carries MCP messages
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     if r.returncode != 0:
         raise ToolInputError(f"git {' '.join(args)} failed: {r.stderr.decode(errors='replace').strip()[:300]}",
@@ -236,21 +237,6 @@ def diff_schematics(old: dict, new: dict) -> dict:
 
 # --- visual ------------------------------------------------------------------
 
-def _raster(svg: Path, png: Path, dpi: float, crop_mm: tuple | None = None) -> bool:
-    """Rasterise an SVG plotted in mm; `crop_mm` (x0, y0, x1, y1) keeps only that window of the page."""
-    rsvg = shutil.which("rsvg-convert")
-    if not rsvg:
-        return False
-    args = [rsvg, "-d", str(dpi), "-p", str(dpi)]
-    if crop_mm:
-        x0, y0, x1, y1 = crop_mm
-        args += ["--left", f"{-x0}mm", "--top", f"{-y0}mm",
-                 "--page-width", f"{x1 - x0}mm", "--page-height", f"{y1 - y0}mm"]
-    r = subprocess.run([*args, "-o", str(png), str(svg)], capture_output=True, timeout=300,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    return r.returncode == 0 and png.is_file()
-
-
 def overlay(old_png: Path, new_png: Path, out_png: Path, mm_per_px: float,
             origin_mm: tuple[float, float] = (0.0, 0.0), cell_px: int = 24) -> dict:
     """Overlay two plots: red removed, green added, grey both. Returns changed areas in mm."""
@@ -319,12 +305,16 @@ def board_visual(install, old: Path, new: Path, out: Path, crop: list[float], in
         for view, layers in views.items():
             pngs = []
             for tag, board in (("old", old), ("new", new)):
-                svg = t / f"{tag}_{view}.svg"
-                r = fab.export_pcb(install, board, "svg", svg, layers=layers,
+                plot = t / f"{tag}_{view}.svg"
+                r = fab.export_pcb(install, board, "svg", plot, layers=layers,
                                    options={"mode-single": True, "exclude-drawing-sheet": True})
                 png = t / f"{tag}_{view}.png"
-                if not r["ok"] or not _raster(svg, png, dpi, crop_mm):
-                    return {"skipped": "kicad-cli or rsvg-convert could not plot the boards"}
+                if not r["ok"]:
+                    return {"skipped": "kicad-cli could not plot the boards"}
+                try:
+                    svg.to_png(plot, png, dpi=dpi, crop_mm=crop_mm)
+                except ToolInputError as exc:
+                    return {"skipped": exc.message}
                 pngs.append(png)
             results[view] = overlay(pngs[0], pngs[1], out / f"board_{view}.png", 1 / ppm,
                                     origin_mm=crop_mm[:2])
@@ -350,8 +340,11 @@ def schematic_visual(install, old: Path, new: Path, out: Path) -> dict:
                 results[page] = {"only_in": "new" if page in dirs["new"] else "old"}
                 continue
             pa, pb = t / f"o_{page}.png", t / f"n_{page}.png"
-            if not (_raster(dirs["old"][page], pa, ppm * 25.4) and _raster(dirs["new"][page], pb, ppm * 25.4)):
-                return {"skipped": "rsvg-convert could not rasterise the plots"}
+            try:
+                svg.to_png(dirs["old"][page], pa, dpi=ppm * 25.4)
+                svg.to_png(dirs["new"][page], pb, dpi=ppm * 25.4)
+            except ToolInputError as exc:
+                return {"skipped": exc.message}
             name = page
             res = overlay(pa, pb, out / f"sch_{name}.png", 1 / ppm)
             if res["added_px"] or res["removed_px"]:

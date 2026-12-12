@@ -101,7 +101,7 @@ def test_interactive_bom_is_self_contained(install, demo, tmp_path):
 
 def _git(cwd, *args):
     subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args],
-                   check=True, capture_output=True)
+                   check=True, capture_output=True, stdin=subprocess.DEVNULL)
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="needs git")

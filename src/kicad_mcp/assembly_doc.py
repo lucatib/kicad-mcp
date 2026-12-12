@@ -12,9 +12,7 @@ picture filling the rest.
   each side.
 
 The bottom views are mirrored, as one sees the board turned over. Pictures
-come from kicad-cli (SVG plot, 3D render); SVGs are rasterised with
-rsvg-convert where installed, else with wxPython's SVG renderer, which ships
-with KiCad's Python on every platform.
+come from kicad-cli (SVG plot, 3D render).
 """
 
 from __future__ import annotations
@@ -23,12 +21,11 @@ import datetime
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
 
-from . import cli as kcli
+from . import cli as kcli, svg
 from .errors import ToolInputError
 
 DPI = 400
@@ -118,33 +115,10 @@ def ensure_theme(install) -> str | None:
     return THEME
 
 
-def rasterise(svg: Path, png: Path, width_px: int = 3200):
-    """An SVG as a PIL image (RGBA): rsvg-convert where it exists, else wxPython's nanosvg."""
-    Image = _pil()[0]
-    rsvg = shutil.which("rsvg-convert")
-    if rsvg:
-        subprocess.run([rsvg, "-w", str(width_px), "-o", str(png), str(svg)], check=True,
-                       capture_output=True, stdin=subprocess.DEVNULL,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-        return Image.open(png).convert("RGBA")
-    from . import pcb_file  # noqa: PLC0415
-    pcb_file.ensure_wx_app()
-    try:
-        import wx  # noqa: PLC0415
-        import wx.svg  # noqa: PLC0415
-    except ImportError as exc:
-        raise ToolInputError("No SVG renderer: neither rsvg-convert nor wxPython is available.",
-                             remedy="Run the server with KiCad's own Python (it has wxPython), "
-                                    "or install rsvg-convert (librsvg).") from exc
-    doc = wx.svg.SVGimage.CreateFromFile(str(svg))
-    scale = width_px / max(doc.width, 1)
-    bmp = doc.ConvertToScaledBitmap(wx.Size(int(doc.width * scale), int(doc.height * scale)))
-    img = bmp.ConvertToImage()
-    size = (img.GetWidth(), img.GetHeight())
-    out = Image.frombytes("RGB", size, bytes(img.GetData())).convert("RGBA")
-    if img.HasAlpha():
-        out.putalpha(Image.frombytes("L", size, bytes(img.GetAlpha())))
-    return out
+def rasterise(plot: Path, png: Path, width_px: int = 3200):
+    """An SVG as a PIL image (RGBA)."""
+    svg.to_png(plot, png, width_px=width_px)
+    return _pil()[0].open(png).convert("RGBA")
 
 
 class _Pages:
