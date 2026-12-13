@@ -102,6 +102,21 @@ def _bezier(p0, p1, p2, p3, steps: int = 8):
         yield a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]
 
 
+def _pieces(chars: list, fontsize: float) -> list[list]:
+    """One run of text split where it jumps further than any letter is wide: some printers (Microsoft
+    Print to PDF) write a part's designator and its value as one run, "R10" and "1K4" a gap apart."""
+    out = [[chars[0]]]
+    for prev, c in zip(chars, chars[1:]):
+        a, b = prev.matrix[0], prev.matrix[1]
+        em = math.hypot(a, b) * abs(fontsize)                  # the font size, in the page's units
+        step = math.hypot(c.matrix[4] - prev.matrix[4], c.matrix[5] - prev.matrix[5])
+        if em and step > 1.2 * em:
+            out.append([c])
+        else:
+            out[-1].append(c)
+    return out
+
+
 def _join(texts: list[Text]) -> list[Text]:
     """Pieces of one string, back together: same baseline, size and angle, one starting where another ends."""
     out: list[Text] = []
@@ -197,19 +212,20 @@ def read(path: str | Path, pages: list[int] | None = None) -> list[Page]:
 
             walk(device.page)
             texts = []
-            for chars, fontsize, render, color in device.runs:
-                first, last = chars[0], chars[-1]
-                a, b, _, _, e, f = first.matrix
-                angle = round(math.degrees(math.atan2(b, a)) / 90) % 4 * 90
-                unit = math.hypot(a, b) * PT      # text space to mm; `adv` already includes the font size
-                size = unit * abs(fontsize)
-                le, lf = last.matrix[4], last.matrix[5]
-                x, y = at((e, f))
-                length = math.hypot(le - e, lf - f) * PT + abs(last.adv) * unit
-                glyphs = [c.get_text() for c in chars]
-                stops = [math.hypot(c.matrix[4] - e, c.matrix[5] - f) * PT for c in chars] + [length]
-                texts.append(Text(_decoded("".join(glyphs)), x, y, angle, size, length, _color(color), render != 3,
-                                  stops if all(len(c) == 1 for c in glyphs) else None))
+            for run, fontsize, render, color in device.runs:
+                for chars in _pieces(run, fontsize):
+                    first, last = chars[0], chars[-1]
+                    a, b, _, _, e, f = first.matrix
+                    angle = round(math.degrees(math.atan2(b, a)) / 90) % 4 * 90
+                    unit = math.hypot(a, b) * PT      # text space to mm; `adv` already includes the font size
+                    size = unit * abs(fontsize)
+                    le, lf = last.matrix[4], last.matrix[5]
+                    x, y = at((e, f))
+                    length = math.hypot(le - e, lf - f) * PT + abs(last.adv) * unit
+                    glyphs = [c.get_text() for c in chars]
+                    stops = [math.hypot(c.matrix[4] - e, c.matrix[5] - f) * PT for c in chars] + [length]
+                    texts.append(Text(_decoded("".join(glyphs)), x, y, angle, size, length, _color(color), render != 3,
+                                      stops if all(len(c) == 1 for c in glyphs) else None))
             page.texts = _join(texts)
             out.append(page)
     return out

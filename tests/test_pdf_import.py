@@ -831,3 +831,52 @@ def test_a_ground_name_lying_on_a_wire_stays_the_symbols(tmp_path):
     c = _circuit(p)
     assert sorted(b.ref for b in c.parts) == ["C1", "R1", "R2"]
     assert [n.kind for n in c.names if n.name == "GND"] == ["power"]
+
+
+def orcad_colours() -> Drawing:
+    """Colours as OrCAD Capture prints them: wires dark purple, junction dots magenta, part bodies red."""
+    WIRE_O, DOT_O, BODY_O = (0.502, 0, 0.251), (1, 0, 1), (1, 0, 0)
+    d = half_grid_resistor()
+    d.ops = []
+    for y in (4, 22):
+        d.line((2, y), (40, y), color=WIRE_O)
+    for x in (2, 14, 40):
+        d.line((x, 4), (x, 22), color=WIRE_O)
+        d.dot(x, 4, color=DOT_O)
+        d.dot(x, 22, color=DOT_O)
+    for x, ref in ((24, "R1"), (32, "R2")):
+        d.line((x, 4), (x, 10), color=WIRE_O)
+        d.dot(x, 4, color=DOT_O)
+        d.line((x, 10), (x, 11), color=BODY_O)
+        d.line((x - 0.4, 11), (x + 0.4, 11), (x + 0.4, 15), (x - 0.4, 15), close=True, color=BODY_O)
+        d.line((x, 15), (x, 16), color=BODY_O)
+        d.line((x, 16), (x, 22), color=WIRE_O)
+        d.dot(x, 22, color=DOT_O)
+        d.text(x + 1, 12.6, ref)
+        d.text(x + 1, 13.6, "10K")
+    return d
+
+
+def test_junction_dots_in_their_own_colour_do_not_hide_the_wires(tmp_path):
+    p = tmp_path / "orcad.pdf"
+    p.write_bytes(orcad_colours().pdf())
+    c = _circuit(p)
+    assert sorted(b.ref for b in c.parts) == ["R1", "R2"] and all(len(b.pins) == 2 for b in c.parts)
+    assert len(c.wires) >= 8
+
+
+def run_with_a_gap() -> Drawing:
+    """Two resistors whose designator and value come as one run of text with a jump between them, as
+    Microsoft Print to PDF writes them: "R10" then, past a gap wider than any letter, "1K4"."""
+    d = orcad_colours()
+    d.ops = [op for op in d.ops if "Tj" not in op]
+    for x, ref in ((24, "R10"), (32, "R11")):
+        d.ops.append(f"BT /F1 {0.85 * G:.2f} Tf 1 0 0 1 {d._p(x + 1, 13)} Tm [({ref}) -2500 (1K4)] TJ ET")
+    return d
+
+
+def test_a_designator_and_value_in_one_run_are_read_apart(tmp_path):
+    p = tmp_path / "run.pdf"
+    p.write_bytes(run_with_a_gap().pdf())
+    c = _circuit(p)
+    assert sorted((b.ref, b.value) for b in c.parts) == [("R10", "1K4"), ("R11", "1K4")]

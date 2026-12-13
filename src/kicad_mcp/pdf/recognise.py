@@ -316,10 +316,19 @@ class _Recogniser:
                 lines.append(s)
             else:
                 slanted.append(s)
-        # The colour of the junction dots is the wires' colour, unless bodies share it.
+        # The colour of the junction dots is the wires' colour, unless bodies share it. Some programs (OrCAD)
+        # print the dots in a colour of their own: then it is the colour of the lines the dots sit on.
         self.wire_color = None
         if dots:
             color = Counter(s.color for s in dots).most_common(1)[0][0]
+            if not any(s.color == color for s in lines):
+                under = Counter(s.color for d in dots for s in lines
+                                if seg_dist(((d.box[0] + d.box[2]) / 2, (d.box[1] + d.box[3]) / 2),
+                                            s.points[0], s.points[-1]) < 0.1)
+                if under:
+                    (color, n), = under.most_common(1)
+                    if n < 0.8 * sum(under.values()):
+                        color = None
             if not any(s.color == color for s in art if not s.filled) and any(s.color != color for s in lines):
                 self.wire_color = color
         for s in slanted:
