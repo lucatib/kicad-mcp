@@ -46,6 +46,14 @@ class Text:
     length: float         # along the baseline
     color: tuple = (0.0,)
     drawn: bool = True    # False for the invisible text some plotters add for searching
+    stops: list[float] | None = None   # where each character starts along the baseline, then where the last ends
+
+    def span(self, a: float, b: float) -> tuple[int, int] | None:
+        """The characters whose middles lie between a and b along the baseline, as a slice."""
+        stops = self.stops if self.stops and len(self.stops) == len(self.text) + 1 else \
+            [self.length * k / max(len(self.text), 1) for k in range(len(self.text) + 1)]
+        inside = [k for k in range(len(self.text)) if a <= (stops[k] + stops[k + 1]) / 2 <= b]
+        return (inside[0], inside[-1] + 1) if inside else None
 
     @property
     def end(self) -> tuple[float, float]:
@@ -105,13 +113,29 @@ def _join(texts: list[Text]) -> list[Text]:
             dx, dy = t.x - ex, t.y - ey
             along, across = dx * math.cos(a) - dy * math.sin(a), dx * math.sin(a) + dy * math.cos(a)
             if abs(across) < 0.1 * t.size and -0.25 * t.size < along < 0.15 * t.size:
+                if prev.stops is not None and t.stops is not None:
+                    prev.stops = prev.stops[:-1] + [prev.length + along + v for v in t.stops]
+                else:
+                    prev.stops = None
                 prev.text += t.text
                 prev.length += along + t.length
                 continue
-        out.append(Text(**vars(t)))
+        out.append(Text(**{**vars(t), "stops": list(t.stops) if t.stops is not None else None}))
     for t in out:
+        lead, trail = len(t.text) - len(t.text.lstrip()), len(t.text) - len(t.text.rstrip())
+        if t.stops is not None and len(t.stops) == len(t.text) + 1:
+            t.stops = t.stops[lead:len(t.stops) - trail]
+            t.x, t.y = _along(t, t.stops[0])
+            t.stops = [v - t.stops[0] for v in t.stops]
+        else:
+            t.stops = None
         t.text = t.text.strip()
     return [t for t in out if t.text]
+
+
+def _along(t: Text, d: float) -> tuple[float, float]:
+    a = math.radians(t.angle)
+    return t.x + d * math.cos(a), t.y - d * math.sin(a)
 
 
 def read(path: str | Path, pages: list[int] | None = None) -> list[Page]:
@@ -182,11 +206,37 @@ def read(path: str | Path, pages: list[int] | None = None) -> list[Page]:
                 le, lf = last.matrix[4], last.matrix[5]
                 x, y = at((e, f))
                 length = math.hypot(le - e, lf - f) * PT + abs(last.adv) * unit
-                texts.append(Text("".join(c.get_text() for c in chars), x, y, angle, size, length,
-                                  _color(color), render != 3))
+                glyphs = [c.get_text() for c in chars]
+                stops = [math.hypot(c.matrix[4] - e, c.matrix[5] - f) * PT for c in chars] + [length]
+                texts.append(Text(_decoded("".join(glyphs)), x, y, angle, size, length, _color(color), render != 3,
+                                  stops if all(len(c) == 1 for c in glyphs) else None))
             page.texts = _join(texts)
             out.append(page)
     return out
+
+
+def _decoded(text: str) -> str:
+    """Text a Chinese CAD program wrote in GB2312 that the PDF's font does not say: "¡À" for "±".
+
+    Only pairs from GB2312's rows of signs and symbols (lead byte A1-A9) are taken back, so that
+    Latin-1 text such as "µF" is left alone.
+    """
+    if not any(0xA1 <= ord(c) <= 0xA9 for c in text) or any(ord(c) > 0xFF for c in text):
+        return text
+    out, k, raw = [], 0, text.encode("latin-1")
+    while k < len(raw):
+        if 0xA1 <= raw[k] <= 0xA9 and k + 1 < len(raw) and 0xA1 <= raw[k + 1] <= 0xFE:
+            try:
+                out.append(raw[k:k + 2].decode("gb2312"))
+                k += 2
+                continue
+            except UnicodeDecodeError:
+                return text
+        if raw[k] >= 0x80:
+            return text
+        out.append(chr(raw[k]))
+        k += 1
+    return "".join(out)
 
 
 def _paths(item, at) -> list[Stroke]:

@@ -259,3 +259,106 @@ def test_a_kicad_demo_round_trips(install, tmp_path):
         return out
 
     assert partition(truth) == partition(got)
+
+
+# --- what Altium and Chinese CAD programs print (seen on Heltec's WiFi LoRa 32 V4.3) -----------
+
+
+def _letters(d: Drawing, x, y, widths, over, size=0.85):
+    """An overline drawn letter by letter over the first `over` letters, as Altium prints "H\\O\\L\\D\\(D3)"."""
+    at = x
+    for w in widths[:over]:
+        d.line((at, y - 0.9 * size), (at + w * size, y - 0.9 * size))
+        at += w * size
+
+
+def test_an_overline_drawn_letter_by_letter_over_part_of_a_name(tmp_path):
+    d = regulator()
+    d.ops = [op for op in d.ops if "(EN)" not in op]
+    d.text(30.5, 14.3, "EN(1)")                # pin 2 is now "EN(1)", with "EN" overlined
+    _letters(d, 30.5, 14.3, [0.667, 0.722], 2)
+    p = tmp_path / "over.pdf"
+    p.write_bytes(d.pdf())
+    u1 = next(b for b in _circuit(p).parts if b.ref == "U1")
+    assert {(q.number, q.name) for q in u1.pins} >= {("2", "~{EN}(1)"), ("1", "IN")}
+
+
+def test_a_supply_bar_over_a_name_is_no_overline(regulator_pdf):
+    names = {n.name for n in _circuit(regulator_pdf).names}
+    assert "VIN" in names and not any("~{" in n for n in names)
+
+
+def test_a_pin_stops_where_a_wire_branches_off(tmp_path):
+    d = Drawing()
+    d.line((4, 9), (4, 11))
+    d.text(1.2, 10.3, "VIN")
+    d.wire((4, 10), (8, 10))
+    d.line((8, 10), (10, 10))
+    d.rect(10, 9.43, 14, 10.57)
+    d.line((14, 10), (16, 10))                 # R1 pin 2
+    d.text(11, 8.9, "R1")
+    d.text(11, 12.1, "10K")
+    d.line((16, 10), (19, 10))                 # one stroke on, past the branch at 17
+    d.text(16.1, 11.2, "C2")                   # a designator under it, much like a pin number
+    d.dot(17, 10)
+    d.wire((17, 10), (17, 13))
+    d.wire((17, 13), (21, 13))
+    d.text(17.5, 12.7, "TAP")
+    d.wire((19, 10), (23, 10))
+    d.text(20, 9.7, "OUT")
+    p = tmp_path / "tap.pdf"
+    p.write_bytes(d.pdf())
+    c = _circuit(p)
+    nets = recognise.netlist([c], {id(b): b.ref for b in c.parts})
+    tap = next(pins for name, pins in nets.items() if "TAP" in name.split("/"))
+    assert ("R1", "2") in tap
+
+
+def test_a_diode_is_numbered_by_its_triangle(tmp_path):
+    d = Drawing()
+    d.wire((4, 10), (8, 10))
+    d.text(5, 9.7, "IN")
+    d.line((8, 10), (10, 10))                  # anode lead
+    d.line((10, 9), (11.6, 10), (10, 11), close=True)   # triangle pointing right
+    d.line((11.6, 9), (11.6, 11))              # bar
+    d.line((11.6, 10), (14, 10))               # cathode lead
+    d.text(10, 8.4, "D1")
+    d.text(10, 12.6, "1N4148")
+    d.wire((14, 10), (18, 10))
+    d.text(15, 9.7, "OUT")
+    p = tmp_path / "diode.pdf"
+    p.write_bytes(d.pdf())
+    c = _circuit(p)
+    nets = recognise.netlist([c], {id(b): b.ref for b in c.parts})
+    by_pin = {pin: name for name, pins in nets.items() for pin in pins}
+    assert by_pin[("D1", "1")] == "OUT" and by_pin[("D1", "2")] == "IN"     # 1 cathode, 2 anode
+    assert any(w["kind"] == "pins_numbered_by_the_diode_symbol" for w in c.warnings)
+
+
+def test_an_unconnected_nc_pin_is_a_no_connect_pin(tmp_path):
+    c = _circuit_from(regulator(), tmp_path)
+    u1 = next(b for b in c.parts if b.ref == "U1")
+    kinds = {q.name: q.kind for q in u1.pins}
+    assert kinds["NC"] == "no_connect" and kinds["IN"] == "passive"
+
+
+def _circuit_from(d: Drawing, tmp_path, name="page.pdf"):
+    p = tmp_path / name
+    p.write_bytes(d.pdf())
+    return _circuit(p)
+
+
+def test_ticks_on_the_frame_are_no_wires(tmp_path):
+    d = regulator()
+    d.rect(0.3, 0.3, 58, 41.3)                 # the frame: two borders with zone ticks between
+    d.rect(1.3, 1.3, 57, 40.3)
+    for x in (15, 30, 45):
+        d.line((x, 0.3), (x, 1.3))
+    c = _circuit_from(d, tmp_path)
+    assert not [w for w in c.wires if min(w[0][1], w[1][1]) < 1.5]
+
+
+def test_gb2312_signs_are_read_back():
+    assert reader._decoded("40MHz/\xa1\xc010ppm") == "40MHz/\u00b110ppm"
+    assert reader._decoded("10\xb5F") == "10\xb5F"                          # Latin-1 left alone
+    assert reader._decoded("plain") == "plain"

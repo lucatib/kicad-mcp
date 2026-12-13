@@ -48,6 +48,7 @@ class Pin:
     inner: P              # where it meets the body
     number: str = ""
     name: str = ""
+    kind: str = "passive"  # KiCad's electrical type: "no_connect" for a pin named NC that nothing joins
 
 
 @dataclass
@@ -444,23 +445,82 @@ class _Recogniser:
         bars = bars + [r for r in runs if len(r[2]) > 1]
         gone = set()
         for t in self.texts:
-            if len(t.text) < 2:
+            if len(t.text) < 2 or "~{" in t.text:
                 continue
-            (x0, y0), (x1, y1) = (t.x, t.y), t.end
             a = math.radians(t.angle)
+            dx, dy = math.cos(a), -math.sin(a)                 # along the text as it is read
             ux, uy = -math.sin(a), -math.cos(a)                # up, as the text is read
+            over: set[int] = set()
+            keys: list = []
             for p, q, key in bars:
-                if math.dist(p, (x0, y0)) > math.dist(q, (x0, y0)):
-                    p, q = q, p
-                up = [(v[0] - w[0]) * ux + (v[1] - w[1]) * uy for v, w in ((p, (x0, y0)), (q, (x1, y1)))]
-                side = [abs((v[0] - w[0]) * uy - (v[1] - w[1]) * ux) for v, w in ((p, (x0, y0)), (q, (x1, y1)))]
-                if all(0.6 * t.size < u < 1.2 * t.size for u in up) and max(side) < 0.15 * g:
-                    gone.update(key)
-                    t.text = "~{" + t.text + "}"
-                    break
+                if any(k in gone for k in key):
+                    continue
+                up = [(v[0] - t.x) * ux + (v[1] - t.y) * uy for v in (p, q)]
+                if not all(0.6 * t.size < u < 1.2 * t.size for u in up):
+                    continue
+                s0, s1 = sorted((v[0] - t.x) * dx + (v[1] - t.y) * dy for v in (p, q))
+                # a bar over the whole text or over some of its letters (Altium: "H\O\L\D\(D3)")
+                if s0 < -0.15 * g or s1 > t.length + 0.3 * g or s1 - s0 < 0.3 * t.size:
+                    continue
+                if self._joined(p, q, key) or self._rung(p, q, key):
+                    continue                                   # a wire above the text, or a ground symbol's bar
+                span = t.span(s0 - 0.1 * t.size, s1 + 0.1 * t.size)
+                if span and span != (0, len(t.text)) and t.stops and len(t.stops) == len(t.text) + 1 and \
+                        max(abs(s0 - t.stops[span[0]]), abs(s1 - t.stops[span[1]])) > 0.3 * t.size:
+                    continue                                   # over some letters, but not from one to another
+                if span:
+                    over.update(range(*span))
+                    keys.append(key)
+            if not over:
+                continue
+            for key in keys:
+                gone.update(key)
+            text = ""
+            for k, ch in enumerate(t.text):
+                if k in over and k - 1 not in over:
+                    text += "~{"
+                text += ch
+                if k in over and k + 1 not in over:
+                    text += "}"
+            t.text = text
         self.cond = [v for k, v in enumerate(self.cond) if ("c", k) not in gone]
         self.art = [v for k, v in enumerate(self.art) if ("a", k) not in gone]
         self.leads = [v for k, v in enumerate(self.leads) if ("l", k) not in gone]
+
+    def _joined(self, p: P, q: P, key: tuple) -> bool:
+        """Whether anything but the strokes in `key` meets the bar p-q: a stroke ending on it (the stem of
+        a supply symbol, a wire), a stroke crossing it, or a junction dot."""
+        eps = 0.05 * self.g
+        others = [(a, b) for k, (a, b, _) in enumerate(self.cond) if ("c", k) not in key]
+        others += [(a, b) for k, (a, b) in enumerate(self.leads) if ("l", k) not in key]
+        others += [(s.points[0], s.points[-1]) for k, s in enumerate(self.art) if ("a", k) not in key]
+        box = bounds([Stroke([p, q])])
+        if any(seg_dist(d, p, q) < eps for d in self.dots):
+            return True
+        for a, b in others:
+            if box_gap(bounds([Stroke([a, b])]), box) > eps:
+                continue
+            if seg_dist(a, p, q) < eps or seg_dist(b, p, q) < eps or seg_dist(p, a, b) < eps or seg_dist(q, a, b) < eps:
+                return True
+        return False
+
+    def _rung(self, p: P, q: P, key: tuple) -> bool:
+        """Whether p-q is one of a ladder of parallel bars of other lengths centred on one line: a ground symbol."""
+        g = self.g
+        flat = abs(p[1] - q[1]) < 0.02
+        mid = ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2)
+        length = math.dist(p, q)
+        others = [(a, b) for k, (a, b, _) in enumerate(self.cond) if ("c", k) not in key]
+        others += [(s.points[0], s.points[1]) for k, s in enumerate(self.art)
+                   if ("a", k) not in key and len(s.points) == 2 and straight(s)]
+        for a, b in others:
+            if (abs(a[1] - b[1]) < 0.02) != flat or abs(math.dist(a, b) - length) < 0.1 * g:
+                continue
+            m = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+            along, away = (m[0] - mid[0], m[1] - mid[1]) if flat else (m[1] - mid[1], m[0] - mid[0])
+            if abs(along) < 0.1 * g and 0.1 * g < abs(away) < 0.9 * g:
+                return True
+        return False
 
     def crosses(self) -> None:
         """Two slanted strokes crossing on a pin's end, touching nothing else: left unconnected on purpose."""
@@ -697,7 +757,9 @@ class _Recogniser:
         degree.update(p.pins[0].at for p in self.ladders)
 
         def whole(a, b):
-            return not any(seg_dist(q, a, b) < eps < min(math.dist(q, a), math.dist(q, b)) for q in degree)
+            """Nothing joins a-b between its ends: no stroke ends there and no junction dot sits there."""
+            return not any(seg_dist(q, a, b) < eps < min(math.dist(q, a), math.dist(q, b))
+                           for q in list(degree) + list(self.dots))
 
         taken = set()
 
@@ -708,7 +770,7 @@ class _Recogniser:
                     far = d if at == c else c
                     ahead = (at[0] - inner[0]) * (far[0] - at[0]) + (at[1] - inner[1]) * (far[1] - at[1])
                     if ahead > 0.9 * math.dist(at, inner) * math.dist(far, at) and math.dist(at, far) < 6.5 * g \
-                            and math.dist(at, inner) < 2.5 * g \
+                            and math.dist(at, inner) < 2.5 * g and at not in self.dots and degree[at] <= 2 and whole(at, far) \
                             and (self.wire_color is not None
                                  or self._number_by(at, far) and not self._number_by(inner, at)):
                         taken.add(k)
@@ -797,6 +859,43 @@ class _Recogniser:
                 p.art, p.pins = p.art + q.art, p.pins + q.pins
                 q.art, q.pins = [], []
         return [p for p in bodies if p.art]
+
+    def _cathode(self, p: Part) -> Pin | None:
+        """The pin a two-pin part's triangle points at: a diode's or an LED's cathode. None when the part has no
+        such triangle, or two pointing opposite ways (a bidirectional TVS)."""
+        if len(p.pins) != 2:
+            return None
+        a, b = p.pins[0].inner, p.pins[1].inner
+        n = math.dist(a, b)
+        if n < 1e-6:
+            return None
+        ux, uy = (b[0] - a[0]) / n, (b[1] - a[1]) / n
+        tris = []
+        for s in p.art:
+            corners = list(dict.fromkeys((round(q[0], 3), round(q[1], 3)) for q in s.points))
+            if s.closed and len(corners) == 3:
+                (x1, y1), (x2, y2), (x3, y3) = corners
+                area = abs((x2 - x1) * (y3 - y1) - (x3 - x1) * (y2 - y1)) / 2
+                tris.append((area, corners))
+        if not tris:
+            return None
+        tris.sort(reverse=True)
+        big = [t for t in tris if t[0] > 0.5 * tris[0][0]]
+        ways = set()
+        for _, corners in big:
+            along = sorted(((q[0] - a[0]) * ux + (q[1] - a[1]) * uy) for q in corners)
+            size = along[2] - along[0]
+            if size < 0.3 * self.g:
+                return None
+            if along[1] - along[0] < 0.15 * size:
+                ways.add(1)                                    # base towards a, tip towards b
+            elif along[2] - along[1] < 0.15 * size:
+                ways.add(0)
+            else:
+                return None
+        if len(ways) != 1:
+            return None
+        return p.pins[ways.pop()]
 
     def _kind(self, p: Part, rect) -> str:
         x0, y0, x1, y1 = p.box
@@ -943,7 +1042,8 @@ class _Recogniser:
                 if len(body.pins) == 1 and prefix not in ("AE", "ANT", "E", "H", "J", "MP", "P", "TP", "W", "X"):
                     score += 4
                 if body.kind in ("R", "C", "L"):
-                    score += 0 if prefix[0] == body.kind else 12
+                    # a fuse or a ferrite bead is drawn much like an inductor
+                    score += 0 if prefix[0] == body.kind else 1 if body.kind == "L" and prefix in ("F", "FB") else 12
                 elif prefix in ("R", "C", "L"):
                     score += 4 if len(body.pins) == 2 else 8
                 cost[r, c] = score
@@ -952,6 +1052,8 @@ class _Recogniser:
                 bodies[r].ref_at = self.texts[refs[c]]
                 bodies[r].ref = bodies[r].ref_at.text
                 self.used.add(refs[c])
+                if bodies[r].kind in ("R", "C", "L") and bodies[r].ref[0] != bodies[r].kind:
+                    bodies[r].kind = ""                        # its designator says what it is
 
     def pin_texts(self) -> None:
         g = self.g
@@ -1019,8 +1121,8 @@ class _Recogniser:
             plain = Counter(self.texts[i].color for i in self.used if self.texts[i].text in numbers)
             self.not_labels |= {c for c, _ in plain.most_common(1)}
         parts = [b for b in self.bodies if b.ref]
-        likely = {i for i, v in self.doubt.items() if v < 3}
-        free = [i for i in self._free(lambda t: len(t.text) > 1) if i not in likely]
+        likely = {i for i, v in self.doubt.items() if v < 3}       # still free: a part number such as "CN3165"
+        free = self._free(lambda t: len(t.text) > 1)
         cost = np.full((len(parts), len(free)), np.inf)
         for r, p in enumerate(parts):
             rt = p.ref_at
@@ -1032,11 +1134,12 @@ class _Recogniser:
                         cost[r, c] = d + 0.3 * dr
                     continue
                 aligned = abs(t.x - rt.x) < 0.4 * g or abs(t.y - rt.y) < 0.2 * g
-                if FOOTPRINT.fullmatch(t.text) or min(d, dr) > 3 or (not aligned and d > 2.5):
+                if FOOTPRINT.fullmatch(t.text) or min(d, dr) > 3 or (not aligned and d > 2.5 and dr > 1.5):
                     continue
-                if self.field_color != t.color and self._on_wire(t):
+                # a text right under the designator is its value even when a pin of a neighbour ends beside it
+                if self.field_color != t.color and self._on_wire(t, tips=not (aligned and dr < 1)):
                     continue
-                cost[r, c] = min(d, dr) + (0 if aligned else 2) + 0.2 * dr
+                cost[r, c] = min(d, dr) + (0 if aligned else 2) + 0.2 * min(dr, 6) + (3 if i in likely else 0)
         for r, c in assign(cost):
             if cost[r, c] < 8:
                 parts[r].value_at = self.texts[free[c]]
@@ -1091,9 +1194,19 @@ class _Recogniser:
             out.graphics += body.art
         pins = [pin.at for b in out.parts for pin in b.pins]
         out.wires = sorted({tuple(sorted(w)) for w in self.wires if math.dist(*w) > 0.1 * g})
+        if self.frames:                                        # the ticks between a frame's borders are no wires
+            inner = min(self.frames, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+            out.wires = [w for w in out.wires if inside(w[0], inner, -0.1 * g) and inside(w[1], inner, -0.1 * g)]
         ends = Counter(p for w in out.wires for p in w)
         ends.update(pins)
         ends.update(n.at for n in out.names if n.kind != "label")
+        nc = re.compile(r"(?i)N\.?/?C\.?|DNC|NIC")
+        for b in out.parts:                                    # "not connected" as the symbol says, and so drawn
+            for pin in b.pins:
+                if nc.fullmatch(pin.name) and ends[pin.at] == 1 and pin.at not in self.dots \
+                        and not any(n.at == pin.at for n in out.names) \
+                        and not any(seg_dist(pin.at, *w) < 0.02 * g for w in out.wires):
+                    pin.kind = "no_connect"
         for p in self.dots | set(ends):
             through = sum(1 for a, b in out.wires if p not in (a, b) and seg_dist(p, a, b) < 0.02 * g)
             if (p in self.dots and through + ends[p] > 1) or (through and ends[p]) or ends[p] > 2:
@@ -1101,10 +1214,17 @@ class _Recogniser:
         for b in out.parts:
             if not any(p.number for p in b.pins):
                 b.numbered = False
-                b.pins.sort(key=lambda p: (round(p.at[0] + p.at[1], 3), p.at))
+                cathode = self._cathode(b)
+                if cathode is not None:                        # KiCad's diodes and LEDs: 1 is K, 2 is A
+                    b.pins.sort(key=lambda p: p is not cathode)
+                else:
+                    b.pins.sort(key=lambda p: (round(p.at[0] + p.at[1], 3), p.at))
                 for k, pin in enumerate(b.pins, 1):
                     pin.number = str(k)
-                if b.kind not in ("R", "C", "L") and len(b.pins) > 1:
+                if cathode is not None:
+                    out.warnings.append({"kind": "pins_numbered_by_the_diode_symbol", "part": b.ref,
+                                         "numbers": "1 cathode, 2 anode"})
+                elif b.kind not in ("R", "C", "L") and len(b.pins) > 1:
                     out.warnings.append({"kind": "pins_not_numbered_on_the_page", "part": b.ref, "pins": len(b.pins)})
             doubt = sorted({p.number for p in b.pins if [q.number for q in b.pins].count(p.number) > 1 or not p.number})
             if doubt:

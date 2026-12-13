@@ -119,7 +119,7 @@ class Library:
             dx, dy_up = inner[0] - at[0], -(inner[1] - at[1])
             angle = _angle(dx, dy_up)
             length = abs(dx) if angle in (0, 180) else abs(dy_up)
-            out.append(make("pin", Sym("passive"), Sym("line"),
+            out.append(make("pin", Sym(pin.kind), Sym("line"),
                             make("at", round(at[0] - anchor[0], 4), round(-(at[1] - anchor[1]), 4), angle),
                             make("length", round(length, 4)),
                             make("name", pin.name or "~", _font()), make("number", pin.number, _font())))
