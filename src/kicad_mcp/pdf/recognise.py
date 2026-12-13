@@ -274,6 +274,7 @@ class _Recogniser:
         self.pins_by_colour()
         self.cluster()
         self.contacts()
+        self._recover_switches()
         self.buses()
         self.ports()
         self.designators()
@@ -440,12 +441,27 @@ class _Recogniser:
         rest = []
         for s in self.art:                                     # a box with wiring inside is drawn round parts, not one
             b = s.box
-            if is_rect(s) and min(b[2] - b[0], b[3] - b[1]) > 4 * g and \
+            ref_near = any(REF.fullmatch(t.text) and
+                           re.match(r"[A-Z]+", t.text).group() in PREFIXES and
+                           self._edge_distance(t, b) < 3 * g for t in self.texts)
+            pin_numbers = sum(1 for t in self.texts if NUMBER.fullmatch(t.text) and
+                              self._edge_distance(t, b) < 3 * g)
+            component = ref_near and pin_numbers >= 2
+            if is_rect(s) and not component and min(b[2] - b[0], b[3] - b[1]) > 4 * g and \
                     sum(inside(a, b, -0.1 * g) and inside(c, b, -0.1 * g) for a, c, _ in self.cond) > 3:
                 self.out.graphics.append(s)
             else:
                 rest.append(s)
         self.art = rest
+
+    @staticmethod
+    def _edge_distance(t: Text, box) -> float:
+        """Distance from a text's centre to a box edge, or to the box when outside it."""
+        x0, y0, x1, y1 = box
+        x, y = t.center
+        if x0 <= x <= x1 and y0 <= y <= y1:
+            return min(x - x0, x1 - x, y - y0, y1 - y)
+        return box_gap(t.box, box)
 
     def _dashes(self) -> None:
         """Dashed lines are drawn around things; they are no part of a symbol."""
@@ -815,7 +831,11 @@ class _Recogniser:
         for t in self.texts:
             if re.fullmatch(r"[A-Z]{0,2}\d{1,3}", t.text):
                 dx, dy = t.center[0] - a[0], t.center[1] - a[1]
-                if 0 < dx * ux + dy * uy < n and abs(dx * uy - dy * ux) < 1.4 * g:
+                along = dx * ux + dy * uy
+                across = abs(dx * uy - dy * ux)
+                if 0 < along < n and across < 1.4 * g:
+                    return True
+                if n <= along <= n + 1.8 * g and across < 1.3 * g:
                     return True
         return False
 
@@ -1009,8 +1029,122 @@ class _Recogniser:
                 return "C"
             if len(p.art) == 1 and len(p.art[0].points) > 5 and not p.art[0].closed:
                 return "R"                                     # a zigzag
+            if self._zigzag(p.art, self.g):
+                return "R"                                     # plotters often split each resistor segment
             return ""
         return "box" if rect is not None else ""
+
+    def _recover_switches(self) -> None:
+        """Rejoin a four-terminal pushbutton when its colored contacts were split from its artwork.
+
+        Some PDF plotters change stroke color partway through a symbol. `pins_by_colour` then sees the
+        switch's leads as artwork, although the four numbered wire ends still identify its terminals.
+        Use the nearby reference/value and those four geometric wire ends to recover the component.
+        """
+        g = self.g
+        refs = [t for i, t in enumerate(self.texts)
+                if i not in self.used and re.fullmatch(r"SW\d+", t.text)]
+        endpoints = list(dict.fromkeys(p for wire in self.wires for p in wire))
+        numbers = [(i, t) for i, t in enumerate(self.texts)
+                   if i not in self.used and t.text in {"1", "2", "3", "4"}]
+        for ref in refs:
+            candidates = []
+            for i, t in enumerate(self.texts):
+                if i in self.used or "PUSHBUTTON" not in t.text.upper():
+                    continue
+                if box_gap(ref.box, t.box) <= 5 * g:
+                    candidates.append((i, t))
+            if not candidates:
+                continue
+            value_i, value = min(candidates, key=lambda it: box_gap(ref.box, it[1].box))
+            nearby = [(i, t) for i, t in numbers if i not in self.used
+                      if box_dist(t.center, (min(ref.x, value.x) - 14 * g,
+                                             min(ref.y, value.y) - 14 * g,
+                                             max(ref.x, value.x) + 14 * g,
+                                             max(ref.y, value.y) + 14 * g)) == 0]
+            selected = {}
+            for i, t in nearby:
+                at = min(endpoints, key=lambda p: math.dist(t.center, p), default=None)
+                if at is None or math.dist(t.center, at) > 1.35 * g:
+                    continue
+                old = selected.get(t.text)
+                if old is None or math.dist(t.center, at) < old[0]:
+                    selected[t.text] = (math.dist(t.center, at), i, at)
+            if set(selected) != {"1", "2", "3", "4"}:
+                continue
+            ats = [selected[n][2] for n in "1234"]
+            if len(set(ats)) != 4:
+                continue
+            box = (min(p[0] for p in ats), min(p[1] for p in ats),
+                   max(p[0] for p in ats), max(p[1] for p in ats))
+            if box_gap(ref.box, box) > 4 * g or box_gap(value.box, box) > 4 * g:
+                continue
+            cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            icon = []
+            for body in self.bodies:
+                if body.pins:
+                    continue
+                if any(box_dist(((s.box[0] + s.box[2]) / 2, (s.box[1] + s.box[3]) / 2),
+                                (box[0] - 0.6 * g, box[1] - 0.6 * g,
+                                 box[2] + 0.6 * g, box[3] + 0.6 * g)) == 0
+                       and math.dist(((s.box[0] + s.box[2]) / 2, (s.box[1] + s.box[3]) / 2),
+                                     (cx, cy)) < 4 * g for s in body.art):
+                    icon.append(body)
+            art = [s for body in icon for s in body.art]
+            if sum(s.closed and s.curved for s in art) < 2 or not any(not s.curved for s in art):
+                continue
+            pins = []
+            for number in "1234":
+                at = selected[number][2]
+                dx, dy = cx - at[0], cy - at[1]
+                distance = math.hypot(dx, dy) or 1
+                inner = (at[0] + dx / distance * min(g, distance * 0.5),
+                         at[1] + dy / distance * min(g, distance * 0.5))
+                pins.append(Pin(at, inner, number))
+                self.used.add(selected[number][1])
+            self.bodies = [body for body in self.bodies if body not in icon]
+            self.bodies.append(Part(art, pins, kind="box"))
+
+    @staticmethod
+    def _zigzag(strokes: list[Stroke], g: float) -> bool:
+        """Whether separate straight strokes make one open, alternating resistor zigzag."""
+        if len(strokes) < 4 or any(s.closed or s.curved or len(s.points) != 2 for s in strokes):
+            return False
+        points = {}
+        edges = []
+        for s in strokes:
+            a, b = (tuple(round(v / (0.03 * g)) for v in p) for p in s.points)
+            points.setdefault(a, s.points[0])
+            points.setdefault(b, s.points[1])
+            edges.append((a, b))
+        near = defaultdict(list)
+        for i, (a, b) in enumerate(edges):
+            near[a].append((i, b))
+            near[b].append((i, a))
+        ends = [p for p, links in near.items() if len(links) == 1]
+        if len(ends) != 2 or any(len(links) != 2 for p, links in near.items() if p not in ends):
+            return False
+        path, used, p = [points[ends[0]]], set(), ends[0]
+        while len(used) < len(edges):
+            nxt = next(((i, q) for i, q in near[p] if i not in used), None)
+            if nxt is None:
+                return False
+            i, p = nxt
+            used.add(i)
+            path.append(points[p])
+        if p != ends[1]:
+            return False
+        if min(abs(path[0][0] - path[-1][0]), abs(path[0][1] - path[-1][1])) > 0.1 * g:
+            return False
+        if max(abs(path[0][0] - path[-1][0]), abs(path[0][1] - path[-1][1])) < 3 * g:
+            return False
+        directions = [(b[0] - a[0], b[1] - a[1]) for a, b in zip(path, path[1:])]
+        for dx, dy in directions:
+            if min(abs(dx), abs(dy)) < 0.25 * g or max(abs(dx), abs(dy)) > 2.5 * g or \
+                    not 0.45 <= abs(dx / dy) <= 2.2:
+                return False
+        return all(abs(a[0] * b[1] - a[1] * b[0]) > 0.2 * g * g
+                   for a, b in zip(directions, directions[1:]))
 
     # --- names
 
@@ -1288,9 +1422,19 @@ class _Recogniser:
                     cx, cy = t.center
                     along = (cx - pin.inner[0]) * ux + (cy - pin.inner[1]) * uy
                     across = abs((cx - pin.inner[0]) * uy - (cy - pin.inner[1]) * ux)
-                    if across < (1.6 if t.text[-1].isdigit() and t.text[0].isdigit() else 1.4) * g and -length - 0.1 * g <= along <= 0.1 * g and NUMBER.fullmatch(t.text):
-                        num[r, c] = across + 0.2 * abs(along + length / 2) + (0 if t.text.isdigit() else 1.5 * g if t.text[-1].isdigit() else 2 * g)
-                        if rect is None and t.text[0].isalpha():
+                    if NUMBER.fullmatch(t.text):
+                        if across < (1.6 if t.text[-1].isdigit() and t.text[0].isdigit() else 1.4) * g and \
+                                -length - 0.1 * g <= along <= 0.1 * g:
+                            num[r, c] = across + 0.2 * abs(along + length / 2) + \
+                                (0 if t.text.isdigit() else 1.5 * g if t.text[-1].isdigit() else 2 * g)
+                        # Many plots put pin numbers just beyond the pin tip. Match their row and side
+                        # even though their text box does not overlap the pin segment.
+                        outward = -((cx - pin.at[0]) * ux + (cy - pin.at[1]) * uy)
+                        off_tip = abs((cx - pin.at[0]) * uy - (cy - pin.at[1]) * ux)
+                        if -0.2 * g <= outward <= 1.8 * g and off_tip < 1.3 * g:
+                            num[r, c] = min(num[r, c], off_tip + 0.2 * outward + 0.1 * abs(outward - 0.5 * g))
+                        if rect is None and t.text[0].isalpha() and across < 1.4 * g and \
+                                -length - 0.1 * g <= along <= 0.1 * g:
                             nam[r, c] = across * 3 + 2 * g
                     lengthwise = (t.angle % 180 == 0) == (abs(ux) > 0.5)
                     start = along - (t.length / 2 if lengthwise else t.size * 0.35)
@@ -1343,6 +1487,8 @@ class _Recogniser:
                         cost[r, c] = d + 0.3 * dr
                     continue
                 aligned = abs(t.x - rt.x) < 0.4 * g or abs(t.y - rt.y) < 0.2 * g
+                if len(p.pins) >= 3 and t.text.isdigit() and self._edge_distance(t, p.box) < 0.35 * g:
+                    continue                                           # a number touching the body edge is a pin number
                 if FOOTPRINT.fullmatch(t.text) or min(d, dr) > 3 or (not aligned and d > 2.5 and dr > 1.5):
                     continue
                 # a text right under the designator is its value even when a pin of a neighbour ends beside it

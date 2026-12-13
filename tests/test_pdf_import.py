@@ -944,3 +944,123 @@ def test_separate_frame_edges_are_not_a_component(regulator_pdf):
     c = recognise.recognise(page)
     assert {p.ref for p in c.parts} == expected
     assert all(p.box[2] - p.box[0] < page.width * 0.8 for p in c.parts)
+
+
+def test_a_large_symbol_outline_with_internal_pins_is_not_a_sheet_graphic():
+    page = reader.Page(1, 100, 100, texts=[
+        reader.Text("U9", 12, 8, 0, 1, 2),
+        reader.Text("1", 8, 12, 0, 1, 1),
+        reader.Text("2", 8, 16, 0, 1, 1),
+    ])
+    a = recognise._Recogniser(page)
+    a.g = 1
+    a.art = [reader.Stroke([(10, 10), (30, 10), (30, 30), (10, 30), (10, 10)])]
+    a.cond = [((12, y), (14, y), False) for y in (12, 14, 16, 18)]
+    a.dots = set()
+    a.out = recognise.Circuit(page, 1)
+
+    a._outlines()
+
+    assert len(a.art) == 1 and a.art[0].closed
+    assert a.out.graphics == []
+
+
+def test_pin_numbers_outside_large_part_leads_are_assigned_by_row():
+    texts = [
+        reader.Text("1", -1.5, 8.35, 0, 1, 1.5),
+        reader.Text("2", -1.5, 12.35, 0, 1, 1.5),
+        reader.Text("3", 10.5, 8.35, 0, 1, 1.5),
+        reader.Text("4", 10.5, 12.35, 0, 1, 1.5),
+    ]
+    page = reader.Page(1, 100, 100, texts=texts)
+    a = recognise._Recogniser(page)
+    a.g, a.wires = 1, []
+    body = recognise.Part(
+        [reader.Stroke([(2, 5), (8, 5), (8, 15), (2, 15), (2, 5)])],
+        [recognise.Pin((0, 8), (2, 8)), recognise.Pin((0, 12), (2, 12)),
+         recognise.Pin((10, 8), (8, 8)), recognise.Pin((10, 12), (8, 12))],
+        ref="U9",
+    )
+    a.bodies = [body]
+
+    a.pin_texts()
+
+    assert sorted(pin.number for pin in body.pins) == ["1", "2", "3", "4"]
+
+
+def test_pin_number_beyond_an_unconnected_symbol_stub_identifies_the_pin():
+    a = recognise._Recogniser(reader.Page(1, 100, 100, texts=[
+        reader.Text("33", 10.5, 7.445, 90, 1, 2),
+    ]))
+    a.g = 1.27
+
+    assert a._number_by((10, 10), (10, 8))
+
+
+def test_numeric_pin_number_at_outline_edge_is_not_used_as_part_value():
+    ref = reader.Text("U9", 14, 15, 0, 1, 2)
+    value = reader.Text("EDC190", 14, 12, 0, 1, 6)
+    pin_number = reader.Text("33", 22, 15, 90, 1, 1.6)
+    page = reader.Page(1, 100, 100, texts=[ref, value, pin_number])
+    a = recognise._Recogniser(page)
+    a.g, a.wires, a.doubt = 1, [], {}
+    body = recognise.Part(
+        [reader.Stroke([(12, 15), (28, 15), (28, 30), (12, 30), (12, 15)])],
+        [recognise.Pin((10, 20), (12, 20)), recognise.Pin((30, 20), (28, 20)),
+         recognise.Pin((10, 25), (12, 25))],
+        ref="U9", ref_at=ref, kind="box",
+    )
+    a.bodies = [body]
+    a.used.add(0)
+
+    a.values()
+
+    assert body.value == "EDC190"
+
+
+def test_a_resistor_drawn_as_separate_zigzag_segments_is_still_a_resistor():
+    a = recognise._Recogniser(reader.Page(1, 100, 100))
+    a.g = 1
+    points = [(0, 0), (0.5, 0.5), (1.5, -0.5), (2.5, 0.5),
+              (3.5, -0.5), (4.5, 0.5), (5, 0)]
+    body = recognise.Part([reader.Stroke([x, y]) for x, y in zip(points, points[1:])],
+                          [recognise.Pin((-1, 0), (0, 0)), recognise.Pin((6, 0), (5, 0))])
+
+    assert a._kind(body, None) == "R"
+
+
+def test_a_four_terminal_pushbutton_is_kept_as_one_component():
+    texts = [reader.Text("SW1", 77.5, 81.6, 0, 1.27, 4),
+             reader.Text("SW PUSHBUTTON", 77.5, 84.7, 0, 1.27, 12),
+             reader.Text("1", 61.55, 80.3, 0, 1.27, 0.8),
+             reader.Text("4", 74.25, 80.3, 0, 1.27, 0.8),
+             reader.Text("2", 61.55, 91.52, 0, 1.27, 0.8),
+             reader.Text("3", 74.25, 91.52, 0, 1.27, 0.8)]
+    page = reader.Page(1, 200, 200, texts=texts)
+    a = recognise._Recogniser(page)
+    a.g = 1.27
+    a.wires = [((57.188, 80.048), (60.998, 80.048)),
+               ((57.188, 90.208), (60.998, 90.208)),
+               ((73.698, 80.048), (76.238, 80.048)),
+               ((73.698, 90.208), (76.238, 90.208)),
+               ((76.238, 80.048), (76.238, 90.208))]
+    circle = lambda x: reader.Stroke([(x + math.cos(i * math.pi / 4) * 0.75,
+                                       85.11 + math.sin(i * math.pi / 4) * 0.75)
+                                      for i in range(9)], curved=True)
+    a.bodies = [
+        recognise.Part([reader.Stroke([(63.54, 83.6), (71.16, 83.6)]),
+                        reader.Stroke([(63.54, 83.6), (63.54, 83.35)]),
+                        reader.Stroke([(71.16, 83.6), (71.16, 83.35)])]),
+        recognise.Part([circle(64.28), reader.Stroke([(63.54, 85.11), (60.998, 85.11)])]),
+        recognise.Part([circle(70.38), reader.Stroke([(71.16, 85.11), (73.698, 85.11)])]),
+    ]
+
+    a._recover_switches()
+
+    assert len(a.bodies) == 1
+    assert {p.number for p in a.bodies[0].pins} == {"1", "2", "3", "4"}
+    a.designators()
+    a.pin_texts()
+    a.values()
+    assert a.bodies[0].ref == "SW1"
+    assert a.bodies[0].value == "SW PUSHBUTTON"
