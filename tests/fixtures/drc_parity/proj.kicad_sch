@@ -1,0 +1,55 @@
+(kicad_sch
+	(version 20260306)
+	(generator "kicad-mcp")
+	(generator_version "10.0")
+	(uuid "eafb5b0d-1db7-41df-bea4-fd478fd5d695")
+	(paper "A4")
+	(lib_symbols)
+	(sheet
+		(at 40 30)
+		(size 25.4 15.24)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(stroke
+			(width 0)
+			(type solid)
+		)
+		(fill
+			(color 0 0 0 0)
+		)
+		(uuid "667d81a6-6f85-4a08-9f1c-218a2d64c537")
+		(property "Sheetname" "S0"
+			(at 40 29.2 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Sheetfile" "sub.kicad_sch"
+			(at 40 45.8 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left top)
+			)
+		)
+		(instances
+			(project "proj"
+				(path "/eafb5b0d-1db7-41df-bea4-fd478fd5d695"
+					(page "2")
+				)
+			)
+		)
+	)
+	(sheet_instances
+		(path "/"
+			(page "1")
+		)
+	)
+	(embedded_fonts no)
+)

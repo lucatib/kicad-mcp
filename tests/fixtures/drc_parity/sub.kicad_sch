@@ -1,0 +1,40 @@
+(kicad_sch
+  (version 20260306)
+  (generator "eeschema")
+  (generator_version "10.0")
+  (uuid "c426b1ee-0e0b-463f-b014-b3ffb22d5708")
+  (paper "A4")
+  (lib_symbols
+    (symbol "Fixture:R"
+      (property "Reference" "R" (at 2.54 0 90)
+        (effects (font (size 1.27 1.27))))
+      (property "Value" "R" (at 0 0 90)
+        (effects (font (size 1.27 1.27))))
+      (symbol "R_1_1"
+        (rectangle (start -1.016 2.54) (end 1.016 -2.54)
+          (stroke (width 0.254) (type default))
+          (fill (type none)))
+        (pin passive line (at 0 3.81 270) (length 1.27)
+          (name "~" (effects (font (size 1.27 1.27))))
+          (number "1" (effects (font (size 1.27 1.27)))))
+        (pin passive line (at 0 -3.81 90) (length 1.27)
+          (name "~" (effects (font (size 1.27 1.27))))
+          (number "2" (effects (font (size 1.27 1.27)))))
+      )
+    )
+  )
+  (symbol
+    (lib_id "Fixture:R")
+    (at 190.5 101.6 0)
+    (unit 1)
+    (uuid "dbad73b6-409f-4408-85c6-e4ed8c159977")
+    (property "Reference" "R1" (at 193.04 101.6 90)
+      (effects (font (size 1.27 1.27))))
+    (property "Value" "R" (at 190.5 101.6 90)
+      (effects (font (size 1.27 1.27))))
+    (instances
+      (project "proj"
+        (path "/eafb5b0d-1db7-41df-bea4-fd478fd5d695/667d81a6-6f85-4a08-9f1c-218a2d64c537"
+          (reference "R1") (unit 1))))
+  )
+)
