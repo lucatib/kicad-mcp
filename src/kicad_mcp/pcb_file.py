@@ -13,6 +13,7 @@ and size: an edited file is read again, an unchanged one is not.
 from __future__ import annotations
 
 import threading
+import os
 from collections import OrderedDict
 from pathlib import Path
 
@@ -54,7 +55,20 @@ def ensure_wx_app() -> None:
             import wx  # noqa: PLC0415 - ships with KiCad's Python
         except Exception:  # noqa: BLE001 - no wx, nothing to set up
             return
-        _WX_APP = wx.GetApp() or wx.App(False)
+        # wx.Config defaults to the Windows registry. In embedded/headless
+        # KiCad Python the inferred app name is often ``__main__``; opening
+        # that registry key can fail in restricted user sessions. Keep wx
+        # configuration in a per-user file instead (also consistent with
+        # wx's default on Linux and macOS).
+        app = wx.GetApp() or wx.App(False)
+        app.SetAppName("kicad-mcp")
+        if os.name == "nt":
+            root = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "kicad-mcp"
+            root.mkdir(parents=True, exist_ok=True)
+            config = wx.FileConfig("kicad-mcp", "kicad-mcp", str(root / "wx.ini"), "",
+                                   wx.CONFIG_USE_LOCAL_FILE)
+            wx.ConfigBase.Set(config)
+        _WX_APP = app
 
 
 def guard_pcbnew(pcbnew):
