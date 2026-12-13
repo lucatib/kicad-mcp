@@ -119,8 +119,10 @@ A token or OAuth decides who gets in; these decide what they can do once in.
 - `--root DIR` (repeatable, or `KICAD_MCP_ROOTS` separated by `:`, `;` on
   Windows) limits every file and folder a tool takes to those folders and what
   is below them, symlinks resolved. A path outside is refused with
-  `PathOutsideRootsError`. Tools on the board open in KiCad take no path and
-  are unaffected. Without `--root`, tools reach whatever the server account can.
+  `PathOutsideRootsError`. Live PCB calls also check the open board on each
+  call and require a saved PCB under one of those roots. Let active calls
+  finish before switching boards. KiCad 10.0.8 validates subsequent requests
+  by filename. Without `--root`, tools reach whatever the server account can.
 - `run_kicad_script` runs arbitrary Python, so it is offered only over stdio
   without `--root`. `--allow-script` (or `KICAD_MCP_ENABLE_SCRIPT=1`) offers it
   over HTTP/SSE or with roots too, and the script can then open any file;

@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -101,6 +102,68 @@ def test_a_tool_returns_the_refusal_as_data(tmp_path):
     access.configure("http", [str(tmp_path)])
     out = server.open_schematic("/etc/passwd")
     assert out["error"] == "PathOutsideRootsError"
+    assert "remedy" in out
+
+
+def _editor(monkeypatch, path):
+    from kicad_mcp import server
+    board = SimpleNamespace(name=path.name, get_project=lambda: SimpleNamespace(path=str(path.parent)))
+    client = SimpleNamespace(get_board=lambda: board, get_version=lambda: "10.0.8",
+                             get_api_version=lambda: "0.5")
+    monkeypatch.setattr(server.SESSION, "connect", lambda **kwargs: client)
+    return board
+
+
+def test_pathless_read_checks_the_active_board_each_time(tmp_path, monkeypatch):
+    from kicad_mcp import server
+    root = tmp_path / "project"
+    other = tmp_path / "project-other"
+    root.mkdir()
+    other.mkdir()
+    board = root / "board.kicad_pcb"
+    board.touch()
+    outside = other / board.name
+    outside.touch()
+    access.configure("stdio", [str(root)])
+    _editor(monkeypatch, board)
+    monkeypatch.setattr(server.pcb_live, "summary", lambda live: {"name": live.name})
+    assert server.get_board_summary() == {"name": board.name}
+
+    _editor(monkeypatch, outside)
+    assert server.get_board_summary()["error"] == "PathOutsideRootsError"
+    assert server.list_footprints()["error"] == "PathOutsideRootsError"
+    status = server.SESSION.status()
+    assert status["connected"] and not status["board_open"]
+    assert "board_name" not in status
+
+    monkeypatch.setattr(server.pcb_file, "summary", lambda path: {"saved": path})
+    assert server.get_board_summary(path=str(board)) == {"saved": str(board)}
+
+
+@pytest.mark.parametrize("kind", ["unsaved", "relative", "directory", "symlink"])
+def test_rooted_live_reads_require_a_saved_pcb(tmp_path, monkeypatch, kind):
+    from kicad_mcp import server
+    root = tmp_path / "project"
+    root.mkdir()
+    board = root / "board.kicad_pcb"
+    if kind == "relative":
+        board.touch()
+        monkeypatch.chdir(root)
+        board = board.relative_to(root)
+    elif kind == "directory":
+        board.mkdir()
+    elif kind == "symlink":
+        outside = tmp_path / board.name
+        outside.touch()
+        try:
+            board.symlink_to(outside)
+        except OSError:
+            pytest.skip("the platform cannot create a symlink")
+
+    access.configure("stdio", [str(root)])
+    _editor(monkeypatch, board)
+    out = server.get_board_summary()
+    assert out["error"] == ("PathOutsideRootsError" if kind == "symlink" else "ToolInputError")
     assert "remedy" in out
 
 

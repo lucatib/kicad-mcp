@@ -6,6 +6,7 @@ the same dicts pcb_file builds from a saved .kicad_pcb.
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from . import pcb_common, units
@@ -372,6 +373,20 @@ def file_path(board) -> str | None:
         return os.path.join(board.get_project().path, board.name)
     except Exception:  # noqa: BLE001 - older KiCad without project info
         return None
+
+
+def saved_path(board) -> Path | None:
+    """Resolve a reported absolute PCB path to an existing board file."""
+    path = Path(file_path(board) or "")
+    if not path.is_absolute():
+        return None
+    try:
+        path = path.resolve(strict=True)
+        if path.suffix.lower() == ".kicad_pcb" and path.is_file():
+            return path
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
 
 
 def apply_route(board, removed: list[str], tracks: list[tuple], vias: list[tuple],

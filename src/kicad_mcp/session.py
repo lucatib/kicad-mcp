@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import threading
 
+from . import access
 from .errors import NoEditorOpenError, NotConnectedError
 
 _NO_HANDLER_MARKERS = ("no handler available", "no handler for")
@@ -91,16 +92,18 @@ class Session:
         """
         kicad = self.connect()
         try:
-            return kicad.get_board()
+            board = kicad.get_board()
         except Exception as exc:
             translated = translate(exc)
             if isinstance(translated, NoEditorOpenError):
                 raise translated from exc
             try:
                 kicad = self.connect(force=True)
-                return kicad.get_board()
+                board = kicad.get_board()
             except Exception as exc2:
                 raise translate(exc2) from exc2
+        access.check_live_board(board)
+        return board
 
     def status(self) -> dict:
         """Environment report that never raises; used by kicad_status/doctor."""
@@ -123,6 +126,7 @@ class Session:
 
         try:
             board = kicad.get_board()
+            access.check_live_board(board)
             out["board_open"] = True
             out["board_name"] = getattr(board, "name", None)
         except Exception as exc:

@@ -7,11 +7,12 @@ Two settings, both decided once when the server starts (see transport.parse):
   SSE anyone holding a token reaches it, so it is off unless asked for with
   --allow-script (KICAD_MCP_ENABLE_SCRIPT=1). --no-script turns it off on stdio.
 - --root (KICAD_MCP_ROOTS, separated by os.pathsep) limits every path a tool
-  takes to those folders and what is below them, symlinks resolved. With roots
-  set the script tool is off by default too, since a script can open any file.
+  takes and the PCB it uses live to those folders and what is below them,
+  symlinks resolved. With roots set the script tool is off by default too,
+  since a script can open any file.
 
-Live-board tools take no path and are not affected. Git revisions passed to
-diff_revisions as `old` are read from the repository of `new`, which is checked.
+Git revisions passed to diff_revisions as `old` are read from the repository
+of `new`, which is checked.
 """
 from __future__ import annotations
 
@@ -20,7 +21,8 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .errors import KicadMcpError
+from . import pcb_live
+from .errors import KicadMcpError, ToolInputError
 
 # Parameters that name a file or folder, in any tool.
 PATH_PARAMS = frozenset({
@@ -64,6 +66,18 @@ def inside_roots(p: str | os.PathLike, base: Path | None = None) -> bool:
         q = (base or Path.cwd()) / q
     q = q.resolve()
     return any(q == r or q.is_relative_to(r) for r in POLICY.roots)
+
+
+def check_live_board(board) -> None:
+    """Apply the configured roots to the active PCB before live access."""
+    if not POLICY.roots:
+        return
+    path = pcb_live.saved_path(board)
+    if path is None:
+        raise ToolInputError("Cannot identify the open PCB as a saved board.",
+                             remedy="Open a saved .kicad_pcb inside a configured root.")
+    if not any(path.is_relative_to(root) for root in POLICY.roots):
+        raise PathOutsideRootsError("The open PCB is outside the folders this server may use.")
 
 
 def _values(v) -> list:
