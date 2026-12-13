@@ -1419,20 +1419,27 @@ def netlist(circuits: list[Circuit], refs: dict[int, str], shared: set[str] | No
                 if seg_dist(p, a, b) < 0.02 * c.grid and (p in (a, b) or p in c.junctions
                                                           or any(n.at == p for n in c.names)):
                     join(node(p), node(a))
+        # KiCad joins local labels to an identically named supply/port on this sheet.
+        global_here = {n.name for n in c.names if shared is None or n.name in shared or n.kind != "label"}
         for n in c.names:
             across = shared is None or n.name in shared or n.kind != "label"
             key = ("name", n.name) if across else ("name", n.name, k)
+            if not across and n.name in global_here:
+                join(key, ("name", n.name))
             join(node(n.at), key)
             names.add(key)
         pins += [(node(pin.at), (refs[id(b)], pin.number)) for b in c.parts for pin in b.pins]
     label = defaultdict(set)
     for key in names:
         label[find(key)].add(key[1])
-    out = defaultdict(set)
+    groups = defaultdict(set)
     for n, pin in pins:
-        root = find(n)
-        out["/".join(sorted(label[root])) or f"net@{root}"].add(pin)
-    return dict(out)
+        groups[find(n)].add(pin)
+    titles = {root: "/".join(sorted(label[root])) or f"net@{root}" for root in groups}
+    # Equal local names on separate sheets must not collapse into one dictionary entry.
+    counts = Counter(titles.values())
+    return {title if counts[title] == 1 else f"{title}@{root}": groups[root]
+            for root, title in titles.items()}
 
 
 def _through_crossings(wires, dots, keep, g) -> list:

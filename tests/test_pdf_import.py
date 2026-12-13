@@ -21,6 +21,23 @@ G = 7.2          # the drawing's grid: 0.1 in, in points
 H = 300          # page height in points
 
 
+def test_local_label_matches_power_name_on_same_sheet_only():
+    def circuit(number, kind):
+        c = recognise.Circuit(reader.Page(number, 100, 100), 1)
+        c.parts = [recognise.Part([], [recognise.Pin((0, 0), (1, 0), "1")], ref=f"R{number}")]
+        c.names = [recognise.NetName("VCC", (0, 0), kind)]
+        return c
+
+    first = circuit(1, "power")
+    first.parts.append(recognise.Part([], [recognise.Pin((10, 0), (11, 0), "1")], ref="R3"))
+    first.names.append(recognise.NetName("VCC", (10, 0), "label"))
+    second = circuit(2, "label")
+    refs = {id(p): p.ref for c in (first, second) for p in c.parts}
+    nets = recognise.netlist([first, second], refs, set())
+    assert {frozenset(pins) for pins in nets.values()} == {
+        frozenset({("R1", "1"), ("R3", "1")}), frozenset({("R2", "1")})}
+
+
 class Drawing:
     """A minimal vector PDF: strokes, filled dots and Helvetica text, in grid units (y down)."""
 
