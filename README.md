@@ -119,15 +119,24 @@ A token or OAuth decides who gets in; these decide what they can do once in.
 - `--root DIR` (repeatable, or `KICAD_MCP_ROOTS` separated by `:`, `;` on
   Windows) limits every file and folder a tool takes to those folders and what
   is below them, symlinks resolved. A path outside is refused with
-  `PathOutsideRootsError`. Tools on the board open in KiCad take no path and
-  are unaffected. Without `--root`, tools reach whatever the server account can.
+  `PathOutsideRootsError`. Live PCB calls also check the open board on each
+  call and require a saved PCB under one of those roots. Let active calls
+  finish before switching boards. KiCad 10.0.8 matches subsequent requests
+  by filename, so a switch to a same-named PCB during a call can go
+  undetected. Without `--root`, tools reach whatever the server account can.
+- `--require-live-placement` makes `place_footprints` require the requested
+  PCB to be open in KiCad. Placement then changes the editor in one undo step
+  and the operator saves it in KiCad. If the editor cannot be reached or has
+  a different PCB open, the tool returns an error. For a placement-only
+  session, combine this flag and `--root` with a client allow-list of
+  `get_board_summary`, `list_footprints`, `list_nets`, and `place_footprints`.
 - `run_kicad_script` runs arbitrary Python, so it is offered only over stdio
   without `--root`. `--allow-script` (or `KICAD_MCP_ENABLE_SCRIPT=1`) offers it
   over HTTP/SSE or with roots too, and the script can then open any file;
   `--no-script` (or `KICAD_MCP_ENABLE_SCRIPT=0`) withdraws it over stdio.
 
-On start the server prints both settings, and `kicad_status` reports them under
-`access`. For a shared server:
+Over HTTP/SSE, the server prints the settings on startup. `kicad_status`
+reports them under `access`. For a shared server:
 
 ```
 .venv/bin/python -m kicad_mcp --http --host 0.0.0.0 --token "$TOKEN" --root /srv/eda/projects

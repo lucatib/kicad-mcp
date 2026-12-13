@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import tempfile
+import threading
 import traceback
 from pathlib import Path
 from typing import Any
@@ -40,7 +41,7 @@ from .footprints import FootprintIndex, footprint_warning
 from .generator import generate_pinout_schematic
 from .library import create_symbol
 from .schematic import EDIT_LOCK as SCHEMATIC_EDIT_LOCK, Schematic, find_project_schematics
-from .session import SESSION, translate
+from .session import SESSION, Session, translate
 from .symbols import SymbolIndex
 from . import pcb_view, sexpr, tidy, tidy_view, wiring
 from . import moves as moves_mod
@@ -2117,22 +2118,32 @@ def _refuse_if_open(board: str | Path) -> None:
     )
 
 
-def _live_for(board: str):
-    """The board open in KiCad when it is the file `board`; None to edit the file.
+def _live_for(board: str, *, required: bool = False, session: Session | None = None):
+    """The board open in KiCad when it is the file `board`.
 
-    None too when KiCad holds the board open but cannot be reached now (busy,
-    API server off, another board in the editor): the file is written and
-    `alerts_board_edit` tells the user to reload it.
+    With `required`, raise if the live board cannot be used. Otherwise
+    return None so the caller can edit the requested file and tell the user
+    to reload it when it is open in KiCad.
     """
+    session = session or SESSION
     try:
-        live = SESSION.board()
+        if required or access.POLICY.roots:
+            live, where = session.board_with_path()
+        else:
+            live = session.board()
+            reported = pcb_live.file_path(live)
+            where = Path(reported).resolve() if reported and Path(reported).is_absolute() else None
     except Exception:  # noqa: BLE001 - no KiCad, no editor: work on the file
+        if required:
+            raise
         return None
-    where = pcb_live.file_path(live)
     try:
-        same = where is not None and Path(where).resolve() == Path(board).resolve()
-    except OSError:
+        same = where is not None and where == Path(board).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
         same = False
+    if required and not same:
+        raise ToolInputError("Live placement requires the requested PCB to be open in KiCad.",
+                             remedy="Open the requested saved PCB in the PCB editor and retry.")
     return live if same else None
 
 
@@ -2193,6 +2204,12 @@ def update_board_from_schematic(schematic: str, board: str | None = None) -> dic
     return board_edit.update_from_schematic(install(), schematic, board)
 
 
+_PLACEMENT_LOCK = threading.Lock()
+# A second Req0 request can cancel an outstanding reply on the same socket.
+# Live-required placements use their own client so reads cannot do that.
+_PLACEMENT_SESSION = Session()
+
+
 @mcp.tool(annotations=EDIT)
 @tool_result
 @alerts_board_edit
@@ -2201,7 +2218,8 @@ def place_footprints(board: str, placements: list[dict], drag_tracks: bool = Fal
 
     When `board` is the file open in KiCad's PCB editor the change is made
     there, live, as one undo step (save it from KiCad); otherwise the file is
-    edited, and if KiCad has it open the user is alerted to reload it.
+    edited, and if KiCad has it open the user is alerted to reload it. If the
+    server started with --require-live-placement, the live editor is required.
 
     Each placement is {"reference", "x", "y", "angle", "side"}: `x`/`y` in mm
     put the footprint's origin there (both or neither), `angle` in degrees
@@ -2211,27 +2229,34 @@ def place_footprints(board: str, placements: list[dict], drag_tracks: bool = Fal
     run_drc); otherwise tracks stay put. On a file it returns each footprint's
     box (pads and graphics, without texts), which is what to check for overlaps.
     """
-    live = _live_for(board)
-    if live is not None:
-        for i, spec in enumerate(placements):
-            if "reference" not in spec:
-                raise ToolInputError(f"Placement {i + 1} has no reference.",
-                                     remedy='Each needs "reference" and any of "x"/"y", "angle", "side".')
-            if ("x" in spec) != ("y" in spec):
-                raise ToolInputError(f"{spec['reference']}: x and y go together.",
-                                     remedy="Pass both, or neither to keep the position.")
-            if spec.get("side") not in (None, "front", "back"):
-                raise ToolInputError(f"{spec['reference']}: side is {spec['side']!r}.",
-                                     remedy='Use "front" or "back".')
-        try:
-            rows, dragged = pcb_live.place(live, placements, drag_tracks)
-        except ValueError as exc:
-            raise ToolInputError(str(exc), remedy="Call list_footprints for the references it has.") from exc
-        out = {"board": board, "live": True, "placed": rows}
-        if drag_tracks:
-            out["tracks_dragged"] = dragged
-        return out
+    # Serialize placement lookups and commits against other placements.
+    with _PLACEMENT_LOCK:
+        required = access.POLICY.require_live_placement
+        live = _live_for(board, required=required, session=_PLACEMENT_SESSION if required else None)
+        if live is not None:
+            return _place_live(live, board, placements, drag_tracks)
     return board_edit.place_footprints(board, placements, drag_tracks)
+
+
+def _place_live(live, board: str, placements: list[dict], drag_tracks: bool) -> dict:
+    for i, spec in enumerate(placements):
+        if "reference" not in spec:
+            raise ToolInputError(f"Placement {i + 1} has no reference.",
+                                 remedy='Each needs "reference" and any of "x"/"y", "angle", "side".')
+        if ("x" in spec) != ("y" in spec):
+            raise ToolInputError(f"{spec['reference']}: x and y go together.",
+                                 remedy="Pass both, or neither to keep the position.")
+        if spec.get("side") not in (None, "front", "back"):
+            raise ToolInputError(f"{spec['reference']}: side is {spec['side']!r}.",
+                                 remedy='Use "front" or "back".')
+    try:
+        rows, dragged = pcb_live.place(live, placements, drag_tracks)
+    except ValueError as exc:
+        raise ToolInputError(str(exc), remedy="Call list_footprints for the references it has.") from exc
+    out = {"board": board, "live": True, "placed": rows}
+    if drag_tracks:
+        out["tracks_dragged"] = dragged
+    return out
 
 
 @mcp.tool(annotations=ADD)
@@ -2780,9 +2805,10 @@ def cost_bom_prompt(schematic: str, boards: int = 10) -> str:
     )
 
 
-def apply_access(transport: str, roots: list[str] | None = None, allow_script: bool | None = None) -> None:
-    """Fix what clients may reach before serving: path roots, and whether run_kicad_script is offered."""
-    policy = access.configure(transport, roots, allow_script)
+def apply_access(transport: str, roots: list[str] | None = None, allow_script: bool | None = None,
+                 *, require_live_placement: bool = False) -> None:
+    """Apply the access settings before serving requests."""
+    policy = access.configure(transport, roots, allow_script, require_live_placement=require_live_placement)
     if not policy.script:
         mcp.remove_tool("run_kicad_script")
 
@@ -2794,7 +2820,8 @@ def main() -> None:
     faulthandler.enable(all_threads=True)
     from . import transport  # noqa: PLC0415
     opts = transport.parse(sys.argv[1:])
-    apply_access(opts.transport, opts.roots, opts.allow_script)
+    apply_access(opts.transport, opts.roots, opts.allow_script,
+                 require_live_placement=opts.require_live_placement)
     transport.serve(mcp, opts)
     # After a pcbnew plot the interpreter never finishes exiting (KiCad 10.0.8,
     # native threads left behind), which leaves orphan server processes.

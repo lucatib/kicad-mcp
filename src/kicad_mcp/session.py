@@ -13,9 +13,14 @@ from __future__ import annotations
 
 import threading
 
+from . import access, pcb_live
 from .errors import NoEditorOpenError, NotConnectedError
 
-_NO_HANDLER_MARKERS = ("no handler available", "no handler for")
+_NO_HANDLER_MARKERS = (
+    "no handler available",
+    "no handler for",
+    "expected to be able to retrieve at least one board",
+)
 _UNREACHABLE_MARKERS = (
     "timed out",
     "timeout",
@@ -82,8 +87,8 @@ class Session:
         except Exception:
             return False
 
-    def board(self):
-        """The open board.
+    def _fetch_board(self):
+        """Get the open PCB from KiCad.
 
         Retries once on failure: a stale socket after KiCad restarts is common
         in a long-lived server, and a single transparent reconnect turns an
@@ -91,16 +96,31 @@ class Session:
         """
         kicad = self.connect()
         try:
-            return kicad.get_board()
+            board = kicad.get_board()
         except Exception as exc:
             translated = translate(exc)
             if isinstance(translated, NoEditorOpenError):
                 raise translated from exc
             try:
                 kicad = self.connect(force=True)
-                return kicad.get_board()
+                board = kicad.get_board()
             except Exception as exc2:
                 raise translate(exc2) from exc2
+        return board
+
+    def board(self):
+        """Get the open PCB, subject to the configured roots."""
+        if access.POLICY.roots:
+            board, _ = self.board_with_path()
+            return board
+        return self._fetch_board()
+
+    def board_with_path(self):
+        """Get the open PCB and the resolved filename used for its scope check."""
+        board = self._fetch_board()
+        path = pcb_live.saved_path(board)
+        access.check_live_board(path)
+        return board, path
 
     def status(self) -> dict:
         """Environment report that never raises; used by kicad_status/doctor."""
@@ -123,6 +143,8 @@ class Session:
 
         try:
             board = kicad.get_board()
+            if access.POLICY.roots:
+                access.check_live_board(pcb_live.saved_path(board))
             out["board_open"] = True
             out["board_name"] = getattr(board, "name", None)
         except Exception as exc:
