@@ -51,7 +51,7 @@ def page_of(r: Raster) -> Page:
 
 
 def strokes(ink: np.ndarray, mm: float) -> list[Stroke]:
-    cv2 = need("cv2", "opencv-python-headless")
+    cv2 = need("cv2", "opencv-python")
     ink = ink.astype(bool)
     if not ink.any() or ink.mean() > MAX_INK:
         return []

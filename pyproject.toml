@@ -22,7 +22,7 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "pytest-xdist>=3.6"]
 # import_image and import_pdf_image; rapidocr-onnxruntime has no wheels for Python 3.13 and later
-image = ["opencv-python-headless>=4.8", "rapidocr-onnxruntime>=1.4", "pypdfium2>=4.20"]
+image = ["opencv-python==5.1.0.95", "rapidocr-onnxruntime==1.4.4", "pypdfium2==5.15.2"]
 
 [project.scripts]
 kicad-mcp = "kicad_mcp.__main__:main"

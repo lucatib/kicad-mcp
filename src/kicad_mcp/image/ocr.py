@@ -39,7 +39,7 @@ def _engine():
 
 def line_mask(r: Raster) -> np.ndarray:
     """Ink that belongs to long level or upright runs: wires, pins, outlines."""
-    cv2 = need("cv2", "opencv-python-headless")
+    cv2 = need("cv2", "opencv-python")
     k = max(3, int(round(LINE_MM / r.mm_per_px)))
     ink = r.ink.astype(np.uint8)
     runs = cv2.morphologyEx(ink, cv2.MORPH_OPEN, np.ones((1, k), np.uint8)) | \
@@ -52,7 +52,7 @@ def read_text(r: Raster, unsure: list | None = None) -> tuple[list[Text], np.nda
 
     Words read with a confidence under SURE are added to `unsure`, when given, as
     {"text", "score", "at_mm"}."""
-    cv2 = need("cv2", "opencv-python-headless")
+    cv2 = need("cv2", "opencv-python")
     lines = line_mask(r)
     glyphs = r.ink & ~lines
     h, w = r.gray.shape

@@ -32,4 +32,5 @@ jobs:
           pip install -e ".[dev,image]"
 
       - name: Run unit tests
-        run: pytest -q -m "not requires_kicad and not requires_running_kicad and not slow"
+        # Native OpenCV/PDFium runtimes can collide when Windows workers load in parallel.
+        run: pytest -q -n0 -m "not requires_kicad and not requires_running_kicad and not slow"

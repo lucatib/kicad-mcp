@@ -57,17 +57,17 @@ def ensure_wx_app() -> None:
             return
         # wx.Config defaults to the Windows registry. In embedded/headless
         # KiCad Python the inferred app name is often ``__main__``; opening
-        # that registry key can fail in restricted user sessions. Keep wx
-        # configuration in a per-user file instead (also consistent with
-        # wx's default on Linux and macOS).
-        app = wx.GetApp() or wx.App(False)
-        app.SetAppName("kicad-mcp")
-        if os.name == "nt":
-            root = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "kicad-mcp"
-            root.mkdir(parents=True, exist_ok=True)
-            config = wx.FileConfig("kicad-mcp", "kicad-mcp", str(root / "wx.ini"), "",
-                                   wx.CONFIG_USE_LOCAL_FILE)
-            wx.ConfigBase.Set(config)
+        # that registry key can fail in restricted user sessions. For an app
+        # we create, install a per-user file config before PCB code uses wx.
+        app = wx.GetApp()
+        if app is None:
+            app = wx.App(False)
+            if os.name == "nt":
+                root = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "kicad-mcp"
+                root.mkdir(parents=True, exist_ok=True)
+                config = wx.FileConfig("kicad-mcp", "kicad-mcp", str(root / "wx.ini"), "",
+                                       wx.CONFIG_USE_LOCAL_FILE)
+                wx.ConfigBase.Set(config)
         _WX_APP = app
 
 

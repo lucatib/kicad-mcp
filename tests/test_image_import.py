@@ -266,7 +266,8 @@ def test_image_packages_are_an_extra():
     core = " ".join(meta["project"]["dependencies"])
     assert "rapidocr" not in core and "opencv" not in core and "pypdfium2" not in core
     extra = " ".join(meta["project"]["optional-dependencies"]["image"])
-    assert "rapidocr" in extra and "opencv-python-headless" in extra and "pypdfium2" in extra
+    assert "rapidocr" in extra and "opencv-python==" in extra and "opencv-python-headless" not in extra \
+        and "pypdfium2==" in extra
 
 
 def test_a_missing_package_names_the_extra():

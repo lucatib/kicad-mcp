@@ -933,3 +933,14 @@ def test_a_designator_and_value_in_one_run_are_read_apart(tmp_path):
     p.write_bytes(run_with_a_gap().pdf())
     c = _circuit(p)
     assert sorted((b.ref, b.value) for b in c.parts) == [("R10", "1K4"), ("R11", "1K4")]
+
+
+def test_separate_frame_edges_are_not_a_component(regulator_pdf):
+    page = reader.read(regulator_pdf)[0]
+    expected = {p.ref for p in recognise.recognise(page).parts}
+    corners = [(0, 0), (page.width, 0), (page.width, page.height), (0, page.height)]
+    page.strokes += [reader.Stroke([a, b]) for a, b in zip(corners, corners[1:] + corners[:1])]
+    page.texts.append(reader.Text("A4", page.width - 10, page.height - 2, 0, 2, 3))
+    c = recognise.recognise(page)
+    assert {p.ref for p in c.parts} == expected
+    assert all(p.box[2] - p.box[0] < page.width * 0.8 for p in c.parts)

@@ -93,7 +93,7 @@ def render_pdf(path: Path, pages: list[int] | None, dpi: float) -> list[Raster]:
 
 def prepare(gray: np.ndarray, number: int, mm_per_px: float) -> Raster:
     """Dark on light, straightened, thresholded."""
-    cv2 = need("cv2", "opencv-python-headless")
+    cv2 = need("cv2", "opencv-python")
     if gray.mean() < 128:
         gray = 255 - gray
     skew = _skew(gray, cv2)

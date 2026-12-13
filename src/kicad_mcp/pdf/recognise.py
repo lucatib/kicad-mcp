@@ -296,8 +296,27 @@ class _Recogniser:
         area = page.width * page.height
         dots, lines, art, slanted = [], [], [], []
         self.frames: list = []
+        # Some plotters emit the page border as four independent paths.
+        horizontal = [s for s in page.strokes if len(s.points) == 2 and
+                      s.box[3] - s.box[1] < 0.02 and s.box[2] - s.box[0] > 0.8 * page.width]
+        vertical = [s for s in page.strokes if len(s.points) == 2 and
+                    s.box[2] - s.box[0] < 0.02 and s.box[3] - s.box[1] > 0.8 * page.height]
+        border = set()
+        for top in horizontal:
+            for bottom in horizontal:
+                x0, y0, x1, _ = top.box
+                y1 = bottom.box[1]
+                if y1 - y0 < 0.8 * page.height or max(abs(bottom.box[0] - x0), abs(bottom.box[2] - x1)) > 0.02:
+                    continue
+                sides = [next((s for s in vertical if max(abs(s.box[0] - x), abs(s.box[1] - y0),
+                                                          abs(s.box[3] - y1)) < 0.02), None) for x in (x0, x1)]
+                if all(s is not None for s in sides):
+                    self.frames.append((x0, y0, x1, y1))
+                    border.update(id(s) for s in [top, bottom, *sides])
         seen = set()
         for s in page.strokes:
+            if id(s) in border:
+                continue
             x0, y0, x1, y1 = s.box
             if math.hypot(x1 - x0, y1 - y0) < 0.01:
                 continue
@@ -1200,7 +1219,8 @@ class _Recogniser:
 
     def designators(self) -> None:
         g = self.g
-        refs = self._free(lambda t: REF.fullmatch(t.text) is not None)
+        refs = self._free(lambda t: REF.fullmatch(t.text) is not None and
+                          re.match(r"[A-Z]+", t.text).group() in PREFIXES)
         count = Counter(self.texts[i].text for i in refs)
         bodies = [b for b in self.bodies if b.pins]
         outlines = [s.box for b in bodies for s in b.art if is_rect(s) and s.box[2] - s.box[0] > 4 * g]
@@ -1230,6 +1250,11 @@ class _Recogniser:
                     score += 0 if prefix[0] == body.kind else 1 if body.kind == "L" and prefix in ("F", "FB") else 12
                 elif prefix in ("R", "C", "L"):
                     score += 4 if len(body.pins) == 2 else 8
+                # A reference such as U2 must win over the IC part number printed beside it.
+                if prefix in PREFIXES and prefix not in ("MP", "M") and len(t.text) <= 4:
+                    score -= 3
+                elif len(t.text) > 4 and len(body.pins) >= 3:
+                    score += 6
                 cost[r, c] = score
         for r, c in assign(cost, skip=12):
             if cost[r, c] < 14:
