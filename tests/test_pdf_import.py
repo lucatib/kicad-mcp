@@ -31,28 +31,34 @@ class Drawing:
     def _p(x, y):
         return f"{x * G:.3f} {H - y * G:.3f}"
 
-    def line(self, *pts, close=False):
+    def line(self, *pts, close=False, width=None, color=None):
         path = f"{self._p(*pts[0])} m " + " ".join(f"{self._p(*p)} l" for p in pts[1:])
-        self.ops.append(path + (" h" if close else "") + " S")
+        op = path + (" h" if close else "") + " S"
+        if width is not None:
+            op = f"{width * G:.3f} w {op}"
+        if color is not None:
+            op = f"{color[0]} {color[1]} {color[2]} RG {op}"
+        self.ops.append(op if width is None and color is None else f"q {op} Q")
 
-    def wire(self, a, b):
+    def wire(self, a, b, color=None):
         """A wire as the short segments some programs print it in: many ends on the grid."""
         n = max(1, round(max(abs(b[0] - a[0]), abs(b[1] - a[1]))))
         for i in range(n):
             self.line((a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n),
-                      (a[0] + (b[0] - a[0]) * (i + 1) / n, a[1] + (b[1] - a[1]) * (i + 1) / n))
+                      (a[0] + (b[0] - a[0]) * (i + 1) / n, a[1] + (b[1] - a[1]) * (i + 1) / n), color=color)
 
     def rect(self, x0, y0, x1, y1):
         self.line((x0, y0), (x1, y0), (x1, y1), (x0, y1), close=True)
 
-    def dot(self, x, y, r=0.3):
+    def dot(self, x, y, r=0.3, color=None):
         k = 0.5523 * r
         pts = [(x + r, y), (x + r, y + k, x + k, y + r, x, y + r), (x - k, y + r, x - r, y + k, x - r, y),
                (x - r, y - k, x - k, y - r, x, y - r), (x + k, y - r, x + r, y - k, x + r, y)]
         path = f"{self._p(*pts[0])} m "
         for c in pts[1:]:
             path += f"{self._p(c[0], c[1])} {self._p(c[2], c[3])} {self._p(c[4], c[5])} c "
-        self.ops.append(path + "h f")
+        fill = path + "h f"
+        self.ops.append(fill if color is None else f"q {color[0]} {color[1]} {color[2]} rg {fill} Q")
 
     def text(self, x, y, s, size=0.85, angle=0):
         a = math.radians(angle)
@@ -362,3 +368,466 @@ def test_gb2312_signs_are_read_back():
     assert reader._decoded("40MHz/\xa1\xc010ppm") == "40MHz/\u00b110ppm"
     assert reader._decoded("10\xb5F") == "10\xb5F"                          # Latin-1 left alone
     assert reader._decoded("plain") == "plain"
+
+
+def _hres(d: Drawing, x, y, ref):
+    d.line((x, y), (x + 2, y)); d.rect(x + 2, y - 0.57, x + 6, y + 0.57); d.line((x + 6, y), (x + 8, y))
+    d.text(x + 3, y - 1.1, ref)
+
+
+def _vres(d: Drawing, x, y, ref):
+    d.line((x, y), (x, y + 2)); d.rect(x - 0.57, y + 2, x + 0.57, y + 6); d.line((x, y + 6), (x, y + 8))
+    d.text(x + 1.2, y + 4.3, ref)
+
+
+def crossings() -> Drawing:
+    """Two wires crossing without a dot (two nets), two crossing on a dot (one net); wires printed in pieces."""
+    d = Drawing()
+    _hres(d, 2, 16, "R1"); _hres(d, 18, 16, "R2"); _vres(d, 14, 2, "R3"); _vres(d, 14, 22, "R4")
+    d.wire((10, 16), (18, 16)); d.wire((14, 10), (14, 22))
+    _hres(d, 30, 16, "R5"); _hres(d, 46, 16, "R6"); _vres(d, 42, 2, "R7"); _vres(d, 42, 22, "R8")
+    d.wire((38, 16), (46, 16)); d.wire((42, 10), (42, 22)); d.dot(42, 16)
+    return d
+
+
+CROSSING_NETS = {frozenset({("R1", "2"), ("R2", "1")}), frozenset({("R3", "2"), ("R4", "1")}),
+                 frozenset({("R5", "2"), ("R6", "1"), ("R7", "2"), ("R8", "1")})}
+
+
+def joined(c) -> set:
+    refs = {id(p): p.ref for p in c.parts}
+    return {frozenset(pins) for pins in recognise.netlist([c], refs).values() if len(pins) > 1}
+
+
+def _pin_at(c, ref, number):
+    return next(q.at for b in c.parts if b.ref == ref for q in b.pins if q.number == number)
+
+
+def test_wires_crossing_without_a_dot_stay_apart(tmp_path):
+    p = tmp_path / "cross.pdf"
+    p.write_bytes(crossings().pdf())
+    c = _circuit(p)
+    assert joined(c) == CROSSING_NETS
+    # KiCad joins wires whose ends meet: no wire may end where the two cross without a dot
+    x, y = _pin_at(c, "R3", "2")[0], _pin_at(c, "R1", "2")[1]
+    assert not any(math.dist(q, (x, y)) < 0.1 for w in c.wires for q in w)
+    assert not any(math.dist(q, (x, y)) < 0.1 for q in c.junctions)
+
+
+@pytest.mark.slow  # kicad-cli runs: run with -m slow
+def test_a_written_crossing_stays_apart_in_kicad(install, tmp_path):
+    from kicad_mcp.altium.verify import schematic_pin_nets
+    from kicad_mcp.pdf import importer
+    p = tmp_path / "cross.pdf"
+    p.write_bytes(crossings().pdf())
+    rep = importer.convert(install, p, tmp_path / "out", mode="new")
+    kicad = {frozenset(pins) for pins in schematic_pin_nets(install, Path(rep["schematic"])).values()
+             if len(pins) > 1}
+    assert kicad == CROSSING_NETS
+
+
+WIRE, BODY = (0, 0.588, 0), (0.518, 0, 0)     # KiCad's colours: wires green, symbols dark red
+
+
+def grounded_caps(colour=True) -> Drawing:
+    """Capacitors standing on ground symbols, as KiCad prints them: wires in a colour of their own, plates
+    as thick bars whose leads stop at the bar's edge, and the ground symbol right on the lower pin's end."""
+    d = Drawing()
+    WIRE_, BODY_ = (WIRE, BODY) if colour else (None, None)
+    for x, ref in ((10, "C1"), (20, "C2")):
+        d.line((x, 10), (x, 12.1), color=BODY_)
+        d.line((x - 1.6, 12.3), (x + 1.6, 12.3), width=0.4, color=BODY_)
+        d.line((x - 1.6, 13.5), (x + 1.6, 13.5), width=0.4, color=BODY_)
+        d.line((x, 13.7), (x, 16), color=BODY_)
+        d.line((x, 16), (x, 17), (x + 1, 17), (x, 18), (x - 1, 17), (x, 17), color=BODY_)
+        d.text(x + 2, 12.6, ref)
+        d.text(x + 2, 14.2, "100n")
+    d.wire((4, 10), (26, 10), color=WIRE_)
+    for x in (4, 15, 26):
+        d.wire((x, 10), (x, 4), color=WIRE_)
+        d.dot(x, 10, color=WIRE_) if x == 15 else None
+    d.wire((4, 4), (26, 4), color=WIRE_)
+    d.text(15.5, 3.7, "VCC")
+    return d
+
+
+@pytest.mark.parametrize("colour", [True, False])
+def test_a_capacitor_standing_on_a_ground_symbol_is_a_part(tmp_path, colour):
+    p = tmp_path / "caps.pdf"
+    p.write_bytes(grounded_caps(colour).pdf())
+    c = _circuit(p)
+    assert sorted(b.ref for b in c.parts) == ["C1", "C2"]
+    assert all(len(b.pins) == 2 for b in c.parts)
+
+
+def half_grid_resistor() -> Drawing:
+    """Wiring on the grid, and two resistors placed half a step off it, each with its supply arrow on its pin."""
+    d = Drawing()
+    for y in (4, 22):
+        d.line((2, y), (40, y), color=WIRE)
+    for x in (2, 14, 40):
+        d.line((x, 4), (x, 22), color=WIRE)
+        d.dot(x, 4, color=WIRE)
+        d.dot(x, 22, color=WIRE)
+    for x, ref in ((24, "R1"), (32, "R2")):
+        d.line((x, 9.5), (x, 10.5), color=BODY)                     # pin 1, ending half a step off the grid
+        d.line((x - 0.4, 10.5), (x + 0.4, 10.5), (x + 0.4, 14.5), (x - 0.4, 14.5), close=True, color=BODY)
+        d.line((x, 14.5), (x, 15.5), color=BODY)                    # pin 2
+        d.line((x, 9.5), (x, 8.5), color=BODY)                      # the supply symbol: a stem and an arrow
+        d.line((x - 0.3, 9), (x, 8.5), color=BODY)
+        d.line((x, 8.5), (x + 0.3, 9), color=BODY)
+        d.text(x - 0.6, 8.2, "+3V3")
+        d.line((x, 15.5), (x, 22), color=WIRE)
+        d.dot(x, 22, color=WIRE)
+        d.text(x + 1, 12.6, ref)
+        d.text(x + 1, 13.6, "10K")
+    return d
+
+
+def test_a_part_half_a_step_off_the_grid_is_read(tmp_path):
+    p = tmp_path / "half.pdf"
+    p.write_bytes(half_grid_resistor().pdf())
+    c = _circuit(p)
+    assert sorted(b.ref for b in c.parts) == ["R1", "R2"] and all(len(b.pins) == 2 for b in c.parts)
+    assert abs(c.grid - 1.27) < 0.01
+
+
+def labels_like_designators() -> Drawing:
+    """Two resistors joined only by global labels whose name looks like a designator (TXD0), the name
+    printed inside the label's outline as KiCad does."""
+    d = Drawing()
+    for y in (4, 24):
+        d.line((2, y), (40, y), color=WIRE)
+    for x in (2, 40):
+        d.line((x, 4), (x, 24), color=WIRE)
+        d.dot(x, 4, color=WIRE)
+        d.dot(x, 24, color=WIRE)
+    for x, ref in ((14, "R1"), (30, "R2")):
+        d.line((x, 8), (x, 10), color=BODY)
+        d.line((x - 0.4, 10), (x + 0.4, 10), (x + 0.4, 14), (x - 0.4, 14), close=True, color=BODY)
+        d.line((x, 14), (x, 16), color=BODY)
+        d.line((x, 16), (x, 24), color=WIRE)
+        d.dot(x, 24, color=WIRE)
+        d.text(x + 1, 11.6, ref)
+        d.text(x + 1, 12.6, "1K")
+        d.line((x, 8), (x - 3, 8), color=WIRE)
+        lx = x - 3                                                 # the label, pointing both ways, name inside
+        d.line((lx, 8), (lx - 0.4, 7.5), (lx - 2.8, 7.5), (lx - 3.2, 8), (lx - 2.8, 8.5), (lx - 0.4, 8.5), close=True,
+               color=BODY)
+        d.text(lx - 2.6, 8.3, "TXD0", size=0.6)
+    return d
+
+
+def test_a_label_named_like_a_designator_names_its_net(tmp_path):
+    p = tmp_path / "labels.pdf"
+    p.write_bytes(labels_like_designators().pdf())
+    c = _circuit(p)
+    assert sorted(b.ref for b in c.parts) == ["R1", "R2"]
+    assert [n.name for n in c.names].count("TXD0") == 2
+    assert frozenset({("R1", "1"), ("R2", "1")}) in joined(c)
+
+
+def stacked_supplies(kinds=("GND", "GND", "+3V3")) -> Drawing:
+    """Three supply symbols turned on their side and stacked one step apart, each on its own wire to a
+    resistor."""
+    d = Drawing()
+    for y in (2, 28):
+        d.line((2, y), (44, y), color=WIRE)
+    for x in (2, 44):
+        d.line((x, 2), (x, 28), color=WIRE)
+        d.dot(x, 2, color=WIRE)
+        d.dot(x, 28, color=WIRE)
+    x = 20
+    # grounds one step apart touch tip to tip, as KiCad draws them
+    for k, (y, kind, to) in enumerate(zip((12, 13, 14), kinds, (7, 13, 19))):
+        if kind == "GND":
+            d.line((x, y), (x - 0.5, y), (x - 0.5, y + 0.5), (x - 1, y), (x - 0.5, y - 0.5), (x - 0.5, y), color=BODY)
+        else:
+            d.line((x, y), (x - 1, y), color=BODY)
+            d.line((x - 0.5, y + 0.3), (x - 1, y), color=BODY)
+            d.line((x - 1, y), (x - 0.5, y - 0.3), color=BODY)
+        d.text(x - 1.3, y + 0.8, kind, size=0.6, angle=90)
+        d.line((x, y), (x + 2, y), color=WIRE)
+        if to != y:
+            d.line((x + 2, y), (x + 2, to), color=WIRE)
+        d.line((x + 2, to), (x + 6, to), color=WIRE)
+        d.line((x + 6, to), (x + 7, to), color=BODY)
+        d.line((x + 7, to - 0.4), (x + 11, to - 0.4), (x + 11, to + 0.4), (x + 7, to + 0.4), close=True, color=BODY)
+        d.line((x + 11, to), (x + 12, to), color=BODY)
+        d.line((x + 12, to), (44, to), color=WIRE)
+        d.dot(44, to, color=WIRE)
+        d.text(x + 8, to - 0.7, f"R{k + 1}", size=0.6)
+    return d
+
+
+@pytest.mark.parametrize("kinds", [("GND", "GND", "+3V3"), ("GND", "GND", "GND")])
+def test_supply_symbols_side_by_side_stay_apart(tmp_path, kinds):
+    p = tmp_path / "supplies.pdf"
+    p.write_bytes(stacked_supplies(kinds).pdf())
+    c = _circuit(p)
+    assert sorted(b.ref for b in c.parts) == ["R1", "R2", "R3"]
+    assert sorted(n.name for n in c.names) == sorted(kinds)
+    assert len({n.at for n in c.names}) == 3
+
+
+def stacked_labels() -> Drawing:
+    """Global labels stacked one step apart on a part's pins, their outlines touching edge to edge, each
+    name inside its own outline, and the same labels again on a second part's pins."""
+    d = Drawing()
+    for y in (2, 28):
+        d.line((2, y), (44, y), color=WIRE)
+    for x in (2, 44):
+        d.line((x, 2), (x, 28), color=WIRE)
+        d.dot(x, 2, color=WIRE)
+        d.dot(x, 28, color=WIRE)
+    for x0, ref, side in ((6, "U1", 1), (40, "U2", -1)):
+        d.rect(x0 - 2, 10, x0 + 2, 18)
+        d.text(x0 - 1, 9.6, ref)
+        for k, (y, name) in enumerate(((12, "TXD0"), (13, "RXD0"), (14, "DISP_I2C_SDA"))):
+            pin = x0 + 2 * side
+            d.line((pin, y), (pin + side, y), color=BODY)
+            d.text(pin + 0.2 * side - (0.6 if side < 0 else 0), y - 0.2, str(k + 1), size=0.5)
+            d.line((pin + side, y), (pin + 3 * side, y), color=WIRE)
+            lx = pin + 3 * side
+            w = 0.6 * len(name) + 0.6
+            d.line((lx, y), (lx, y - 0.5), (lx + w * side, y - 0.5), (lx + w * side, y + 0.5), (lx, y + 0.5), close=True,
+                   color=BODY)
+            d.text(lx + 0.2 if side > 0 else lx - w + 0.2, y + 0.3, name, size=0.6)
+    return d
+
+
+def test_labels_stacked_edge_to_edge_name_their_nets(tmp_path):
+    p = tmp_path / "labels.pdf"
+    p.write_bytes(stacked_labels().pdf())
+    c = _circuit(p)
+    assert sorted(b.ref for b in c.parts) == ["U1", "U2"]
+    assert sorted(n.name for n in c.names) == ["DISP_I2C_SDA", "DISP_I2C_SDA", "RXD0", "RXD0", "TXD0", "TXD0"]
+
+
+def supplies_named_apart() -> Drawing:
+    """A ground symbol with a part number printed right under it and its own GND name a little further,
+    and a supply arrow turned on its side with its name well beyond the tip, as KiCad places them."""
+    d = Drawing()
+    for y in (2, 28):
+        d.line((2, y), (44, y), color=WIRE)
+    for x in (2, 16, 36, 44):
+        d.line((x, 2), (x, 28), color=WIRE)
+        d.dot(x, 2, color=WIRE)
+        d.dot(x, 28, color=WIRE)
+    # R1, upright, its lower pin straight onto a ground symbol
+    d.line((10, 8), (10, 9), color=BODY)
+    d.line((9.6, 9), (10.4, 9), (10.4, 13), (9.6, 13), close=True, color=BODY)
+    d.line((10, 13), (10, 14), color=BODY)
+    d.line((10, 14), (10, 15), color=WIRE)
+    d.line((10, 15), (10, 15.5), (10.5, 15.5), (10, 16), (9.5, 15.5), (10, 15.5), color=BODY)
+    d.text(7.5, 16.4, "TLV62569DBV", size=0.6)                      # someone else's text, right under the tip
+    d.text(9.2, 17.4, "GND", size=0.6)
+    d.text(11, 10.6, "R1", size=0.6)
+    d.line((10, 8), (10, 2), color=WIRE)
+    # R2, level, its right pin wired to a supply arrow pointing right, the name two steps past the tip
+    d.line((20, 20), (21, 20), color=BODY)
+    d.line((21, 19.6), (25, 19.6), (25, 20.4), (21, 20.4), close=True, color=BODY)
+    d.line((25, 20), (26, 20), color=BODY)
+    d.line((26, 20), (28, 20), color=WIRE)
+    d.line((28, 20), (29, 20), color=BODY)
+    d.line((28.5, 19.7), (29, 20), color=BODY)
+    d.line((29, 20), (28.5, 20.3), color=BODY)
+    d.text(33.3, 21.7, "+3V3_SW", size=0.6, angle=90)
+    d.text(22, 19.2, "R2", size=0.6)
+    d.line((20, 20), (16, 20), color=WIRE)
+    d.dot(16, 20, color=WIRE)
+    return d
+
+
+def test_supply_names_are_their_own(tmp_path):
+    p = tmp_path / "supplies.pdf"
+    p.write_bytes(supplies_named_apart().pdf())
+    c = _circuit(p)
+    assert sorted(b.ref for b in c.parts) == ["R1", "R2"]
+    assert sorted(n.name for n in c.names) == ["+3V3_SW", "GND"]
+
+
+def colourless_with_round_marks() -> Drawing:
+    """A black-and-white page: wiring with junction dots on the grid, and as many small filled rounds that
+    are not junctions (pin markers, the dots of symbols) a third of a step off it."""
+    d = Drawing()
+    for y in range(4, 29, 4):
+        d.wire((2, y), (44, y))
+    for x in range(2, 45, 6):
+        d.wire((x, 4), (x, 28))
+        for y in range(4, 29, 4):
+            d.dot(x, y)
+    for k in range(40):
+        d.dot(4.33 + (k % 10) * 4, 5.33 + (k // 10) * 6, r=0.25)
+    d.line((30, 13), (30, 14))
+    d.rect(29.6, 14, 30.4, 18)
+    d.line((30, 18), (30, 19))
+    d.text(31, 16, "R1")
+    d.wire((30, 12), (30, 13))
+    d.wire((30, 19), (30, 20))
+    return d
+
+
+def test_round_marks_off_the_grid_do_not_set_it(tmp_path):
+    p = tmp_path / "bw.pdf"
+    p.write_bytes(colourless_with_round_marks().pdf())
+    c = _circuit(p)
+    assert abs(c.grid - 2.54) < 0.01
+
+
+def numbered_pins_no_colour() -> Drawing:
+    """A black-and-white page: two transistor-like parts whose pin 1 lead runs into a wire, the number "1"
+    printed on the lead. Nothing joins the two pin-1 nets."""
+    d = Drawing()
+    for y in (2, 28):
+        d.wire((2, y), (44, y))
+    for x in (2, 44):
+        d.wire((x, 2), (x, 28))
+        d.dot(x, 2)
+        d.dot(x, 28)
+    for x0, ref, rr in ((12, "Q1", "R1"), (30, "Q2", "R2")):
+        d.line((x0, 10), (x0, 16))                                  # the base bar
+        d.line((x0, 11), (x0 + 2, 9))                               # collector
+        d.line((x0, 15), (x0 + 2, 17))                              # emitter
+        d.line((x0 + 2, 9), (x0 + 2, 6))
+        d.line((x0 + 2, 17), (x0 + 2, 20))
+        d.line((x0 - 3, 13), (x0, 13))                              # pin 1, the base lead
+        d.text(x0 - 2, 12.8, "1", size=0.6)
+        d.text(x0 + 2.4, 8.5, "3", size=0.6)
+        d.text(x0 + 2.4, 18.5, "2", size=0.6)
+        d.text(x0 + 3, 13.2, ref)
+        d.wire((x0 + 2, 6), (x0 + 2, 2))
+        d.dot(x0 + 2, 2)
+        d.wire((x0 + 2, 20), (x0 + 2, 28))
+        d.dot(x0 + 2, 28)
+        d.wire((x0 - 7, 13), (x0 - 3, 13))                          # to a resistor
+        d.line((x0 - 8, 13), (x0 - 7, 13))
+        d.rect(x0 - 8.4, 9, x0 - 7.6, 13)
+        d.line((x0 - 8, 9), (x0 - 8, 8))
+        d.wire((x0 - 8, 8), (x0 - 8, 2))
+        d.dot(x0 - 8, 2)
+        d.text(x0 - 7.2, 11, rr)
+    return d
+
+
+def test_a_pin_number_is_no_net_name(tmp_path):
+    p = tmp_path / "bw.pdf"
+    p.write_bytes(numbered_pins_no_colour().pdf())
+    c = _circuit(p)
+    assert not [n.name for n in c.names if n.name.isdigit()]
+
+
+def level_cap_on_ground() -> Drawing:
+    """A black-and-white page: a capacitor lying level, a ground symbol right on its left pin, its right pin
+    wired to a supply's net. Its leads stop at the thick plates' edges."""
+    d = Drawing()
+    for y in (2, 28):
+        d.wire((2, y), (44, y))
+    for x in (2, 44):
+        d.wire((x, 2), (x, 28))
+        d.dot(x, 2)
+        d.dot(x, 28)
+    y = 14
+    d.line((20, y), (20, y - 0.5), (19.5, y - 0.5), (20, y - 1), (20.5, y - 0.5), (20, y - 0.5))   # ground, turned
+    d.line((20, y), (22.1, y))
+    d.line((22.3, y - 1.6), (22.3, y + 1.6), width=0.4)
+    d.line((23.5, y - 1.6), (23.5, y + 1.6), width=0.4)
+    d.line((23.7, y), (26, y))
+    d.text(22, y - 2.2, "C1")
+    d.text(17.3, y - 1.6, "GND", size=0.6)
+    d.wire((26, y), (44, y))
+    d.dot(44, y)
+    d.text(30, y - 0.3, "VCC")
+    return d
+
+
+def test_a_level_capacitor_on_ground_does_not_short_it(tmp_path):
+    p = tmp_path / "bw.pdf"
+    p.write_bytes(level_cap_on_ground().pdf())
+    c = _circuit(p)
+    assert [b.ref for b in c.parts] == ["C1"] and len(c.parts[0].pins) == 2
+    assert [(n.name, n.at) for n in c.names if n.name == "GND"] == [("GND", (50.8, 35.56))]
+
+
+def ground_beside_a_label() -> Drawing:
+    """A black-and-white page: a connector's pins, one to a ground symbol turned on its side whose name
+    stands past its tip, the pin above it to a label whose name is closer to the ground symbol than its own."""
+    d = Drawing()
+    for y in (2, 28):
+        d.wire((2, y), (44, y))
+    for x in (2, 44):
+        d.wire((x, 2), (x, 28))
+        d.dot(x, 2)
+        d.dot(x, 28)
+    d.rect(10, 10, 12, 20)
+    d.text(10, 9.6, "J1")
+    for k, y in enumerate((12, 14, 16, 18)):
+        d.line((12, y), (13, y))
+        d.text(12.2, y - 0.2, str(k + 1), size=0.5)
+        d.wire((13, y), (16, y))
+    for y, name in ((12, "TXD0"), (14, "RXD0"), (16, "ESP_EN")):
+        w = 0.6 * len(name) + 0.6
+        d.line((16, y), (16, y - 0.5), (16 + w, y - 0.5), (16 + w, y + 0.5), (16, y + 0.5), close=True)
+        d.text(16.2, y + 0.3, name, size=0.6)
+    d.line((16, 18), (16.5, 18), (16.5, 17.5), (17, 18), (16.5, 18.5), (16.5, 18))   # ground, pointing right
+    d.text(20.35, 19.3, "GND", size=0.6, angle=90)
+    d.rect(30, 10, 32, 20)
+    d.text(30, 9.6, "J2")
+    for k, (y, name) in enumerate(((12, "TXD0"), (14, "RXD0"), (16, "ESP_EN"))):
+        d.line((29, y), (30, y))
+        d.text(29.2, y - 0.2, str(k + 1), size=0.5)
+        w = 0.6 * len(name) + 0.6
+        d.wire((26, y), (29, y))
+        d.line((26, y), (26, y - 0.5), (26 - w, y - 0.5), (26 - w, y + 0.5), (26, y + 0.5), close=True)
+        d.text(26 - w + 0.2, y + 0.3, name, size=0.6)
+    return d
+
+
+def test_a_ground_symbol_takes_the_name_past_its_tip(tmp_path):
+    p = tmp_path / "bw.pdf"
+    p.write_bytes(ground_beside_a_label().pdf())
+    c = _circuit(p)
+    names = {n.name: n.at for n in c.names if n.kind == "power"}
+    assert "ESP_EN" not in names and "GND" in names
+
+
+def ground_name_on_a_wire() -> Drawing:
+    """A black-and-white page: a capacitor down to a wide ground symbol whose GND name, printed past its tip,
+    happens to lie on a wire that runs under it to another part's pin."""
+    d = Drawing()
+    for y in (2, 28):
+        d.wire((2, y), (44, y))
+    for x in (2, 44):
+        d.wire((x, 2), (x, 28))
+        d.dot(x, 2)
+        d.dot(x, 28)
+    x = 20
+    d.wire((x, 2), (x, 8))
+    d.line((x, 8), (x, 10.1))
+    d.line((x - 1.6, 10.3), (x + 1.6, 10.3), width=0.4)
+    d.line((x - 1.6, 11.5), (x + 1.6, 11.5), width=0.4)
+    d.line((x, 11.7), (x, 14))
+    d.line((x, 14), (x, 14.5), (x + 1, 14.5), (x, 15.5), (x - 1, 14.5), (x, 14.5))    # ground, a step wide
+    d.text(x - 0.9, 17.2, "GND", size=0.6)
+    d.text(x + 2, 10.8, "C1")
+    d.wire((8, 17), (36, 17))                                       # the wire the name lies on
+    d.line((36, 17), (37, 17))
+    d.rect(37, 16.6, 41, 17.4)
+    d.line((41, 17), (42, 17))
+    d.wire((42, 17), (44, 17))
+    d.dot(44, 17)
+    d.text(38, 16.2, "R1")
+    d.line((7, 17), (8, 17))
+    d.rect(3, 16.6, 7, 17.4)
+    d.line((2, 17), (3, 17))
+    d.dot(2, 17)
+    d.text(4, 16.2, "R2")
+    return d
+
+
+def test_a_ground_name_lying_on_a_wire_stays_the_symbols(tmp_path):
+    p = tmp_path / "bw.pdf"
+    p.write_bytes(ground_name_on_a_wire().pdf())
+    c = _circuit(p)
+    assert sorted(b.ref for b in c.parts) == ["C1", "R1", "R2"]
+    assert [n.kind for n in c.names if n.name == "GND"] == ["power"]

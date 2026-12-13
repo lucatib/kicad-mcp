@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "kicad-mcp"
 version = "0.3.3"
-description = "MCP server for KiCad 10: schematic and PCB editing, autorouting, design checks, real parts and prices, manufacturing files, Altium and OrCAD import"
+description = "MCP server for KiCad 10: schematic and PCB editing, autorouting, design checks, real parts and prices, manufacturing files, Altium and OrCAD import, schematic PDFs and images"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -21,6 +21,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "pytest-xdist>=3.6"]
+# import_image and import_pdf_image; rapidocr-onnxruntime has no wheels for Python 3.13 and later
+image = ["opencv-python-headless>=4.8", "rapidocr-onnxruntime>=1.4", "pypdfium2>=4.20"]
 
 [project.scripts]
 kicad-mcp = "kicad_mcp.__main__:main"

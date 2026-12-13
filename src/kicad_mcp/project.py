@@ -183,9 +183,14 @@ def _font() -> list:
 
 def add_sheet(install, parent: str | Path, name: str, file: str | None = None, x: float = 50.8,
               y: float = 50.8, width: float = 30.48, height: float | None = None,
-              pins: list[dict] | None = None, connect: bool = True) -> dict:
+              pins: list[dict] | None = None, connect: bool = True, sheet_uuid: str | None = None,
+              expect: str | None = None) -> dict:
     """A sheet symbol on `parent` pointing at `file` (made when missing, with a
-    hierarchical label per pin so sheet pin and label already connect)."""
+    hierarchical label per pin so sheet pin and label already connect).
+
+    `sheet_uuid` fixes the sheet's uuid (a sheet file written beforehand already
+    carries its instance paths); `expect` is the text_digest of `parent` the
+    caller read: nothing is written if the file changed since."""
     parent = Path(parent).resolve()
     if not parent.is_file():
         raise ToolInputError(f"No schematic {parent}.")
@@ -198,7 +203,7 @@ def add_sheet(install, parent: str | Path, name: str, file: str | None = None, x
             raise ToolInputError(f"Pin {p.get('name')!r}: direction {p.get('direction')!r}.",
                                  remedy="Use " + ", ".join(DIRECTIONS) + ".")
     parent_text = parent.read_text(encoding="utf-8")
-    loaded = text_digest(parent_text)
+    loaded = expect or text_digest(parent_text)
     tree = sexpr.parse(parent_text)
     names = {str(sexpr.value(s, "uuid", "")): _sheet_prop(s, "Sheetname") for s in sexpr.children(tree, "sheet")}
     if name in names.values():
@@ -208,7 +213,7 @@ def add_sheet(install, parent: str | Path, name: str, file: str | None = None, x
     parent_paths = place.paths or [f"/{sexpr.value(tree, 'uuid', '')}"]
     step = 2.54
     height = height or max(15.24, step * (len(pins) + 2))
-    sheet_uuid = str(uuidlib.uuid4())
+    sheet_uuid = sheet_uuid or str(uuidlib.uuid4())
     used_pages = _pages(place.root or parent)
     page = str(max(used_pages, default=1) + 1)
     node = [

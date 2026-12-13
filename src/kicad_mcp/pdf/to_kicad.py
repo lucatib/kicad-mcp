@@ -82,8 +82,9 @@ def _angle(dx: float, dy_up: float) -> int:
 class Library:
     """One symbol for each distinct drawing; multi-unit parts (U1A, U1B) share one with a unit each."""
 
-    def __init__(self, name: str):
+    def __init__(self, name: str, reserved=()):
         self.lib = name
+        self.reserved = set(reserved)                  # names the library file already holds
         self.nodes: dict[str, sexpr.SExpr] = {}
         self.by_shape: dict[tuple, str] = {}
         self.units: dict[str, int] = {}
@@ -95,7 +96,7 @@ class Library:
     def _name(self, base: str) -> str:
         base = re.sub(r"[^A-Za-z0-9_+\-.]", "_", base).strip("_") or "PART"
         name, k = base, 1
-        while name in self.nodes:
+        while name in self.nodes or name in self.reserved:
             k += 1
             name = f"{base}_{k}"
         return name
@@ -315,24 +316,40 @@ class SheetWriter:
         return node
 
 
-def designators(circuits: list[Circuit]) -> tuple[dict[int, str], dict[str, list[Part]], list[dict]]:
-    """Final designators (a part the page left unnamed gets one), units grouped, and what was changed."""
+def designators(circuits: list[Circuit], taken=()) -> tuple[dict[int, str], dict[str, list[Part]], list[dict]]:
+    """Final designators (a part the page left unnamed gets one), units grouped, and what was changed.
+
+    `taken` are designators already used in the project the pages join: a part drawn with one of them
+    moves to a new one, its units (U1A, U1B) together.
+    """
     refs: dict[int, str] = {}
     groups: dict[str, list[Part]] = defaultdict(list)
-    taken = {kicad_ref(p.ref)[0] for c in circuits for p in c.parts if p.ref}
+    existing = {kicad_ref(r)[0] for r in taken if r and not r.startswith("#")}
+    taken = {kicad_ref(p.ref)[0] for c in circuits for p in c.parts if p.ref} | existing
     changes = []
     counter = defaultdict(int)
+    moved: dict[str, str] = {}
+
+    def fresh(prefix: str) -> str:
+        while True:
+            counter[prefix] += 1
+            new = f"{prefix}{900 + counter[prefix]}"
+            if new not in taken:
+                taken.add(new)
+                return new
+
     for c in circuits:
         for p in c.parts:
             ref = p.ref
+            base = kicad_ref(ref)[0] if ref else ""
+            if ref and base in existing:
+                if base not in moved:
+                    moved[base] = fresh(re.match(r"[A-Z]*", ref).group() or "U")
+                    changes.append({"was": base, "now": moved[base], "why": "already in the project"})
+                ref = moved[base] + ref[len(base):]
             if not ref or (kicad_ref(ref)[0] in groups and kicad_ref(ref)[1] == 1):
                 prefix = re.match(r"[A-Z]*", ref).group() if ref else ("U" if p.kind in ("box", "") else p.kind)
-                while True:
-                    counter[prefix] += 1
-                    new = f"{prefix}{900 + counter[prefix]}"
-                    if new not in taken:
-                        break
-                taken.add(new)
+                new = fresh(prefix)
                 changes.append({"was": ref or "(none)", "now": new, "why": "repeated" if ref else "no designator on the page"})
                 ref = new
             refs[id(p)] = ref

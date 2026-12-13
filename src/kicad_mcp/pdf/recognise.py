@@ -153,7 +153,20 @@ def find_grid(points: list[P]) -> tuple[float, float, float]:
     def offset(v):
         return float(np.angle(np.exp(2j * np.pi * v / pitch).mean()) / (2 * np.pi) * pitch)
 
-    return pitch, offset(xs), offset(ys)
+    x0, y0 = offset(xs), offset(ys)
+    # Parts placed on the half grid: a few points exactly halfway, too few to sway the measure above.
+    half = pitch / 2
+    if half >= pitches[0]:
+        def off(v, step, at):
+            r = (v - at) % step
+            return np.minimum(r, step - r)
+        tol = 0.04 * half
+        on_half = (off(xs, half, x0) < tol) & (off(ys, half, y0) < tol)
+        on_full = (off(xs, pitch, x0) < tol) & (off(ys, pitch, y0) < tol)
+        if (on_half & ~on_full).sum() >= max(2, 0.02 * len(xs)):
+            pitch = half
+            x0, y0 = offset(xs), offset(ys)
+    return pitch, x0, y0
 
 
 class _Sets:
@@ -313,13 +326,22 @@ class _Recogniser:
             (lines if s.color == self.wire_color else art).append(s)
         centres = [((s.box[0] + s.box[2]) / 2, (s.box[1] + s.box[3]) / 2) for s in dots]
         ends = [p for s in lines if self.wire_color in (None, s.color) for p in (s.points[0], s.points[-1])]
-        if self.wire_color is None and len(centres) >= 30:
-            ends = centres                                     # cleaner than strokes that may be body marks
-        if len(ends) < 2:
+        if len(ends) < 2 and len(centres) < 2:
             raise NotASchematic
         meet = Counter((round(p[0], 2), round(p[1], 2)) for p in ends)
         joints = [p for p in ends if meet[(round(p[0], 2), round(p[1], 2))] > 1]   # wiring meets there, art rarely
-        self.g, self.x0, self.y0 = find_grid(ends + joints * 2 + centres * 4)
+        if self.wire_color is None and len(joints) >= 50:
+            # no colour tells wires: where line ends meet is wiring; free ends are often body marks at a
+            # fixed offset, and round marks need not be junctions
+            grid_points = joints
+        elif self.wire_color is None and len(centres) >= 30:
+            ends, joints = centres, []                         # cleaner than strokes that may be body marks
+            grid_points = centres * 5
+        else:
+            grid_points = ends + joints * 2 + centres * 4
+        if len(grid_points) < 2:
+            raise NotASchematic
+        self.g, self.x0, self.y0 = find_grid(grid_points)
         g = self.g
         self.out = Circuit(page, g, origin=(self.x0, self.y0))
         self.dots = {self.snap(p) for p in centres if self.on_grid(p)}
@@ -599,13 +621,17 @@ class _Recogniser:
         wires = [(a, b) for a, b, sure in self.cond if sure]
         met = set(self.out.no_connects) | self.dots | {p.pins[0].at for p in self.ladders}
 
+        def on(p, s):
+            """p rests on the stroke s: a lead may stop at a thick bar's edge, not its middle line."""
+            return stroke_dist(p, s) < eps + s.width / 2
+
         def free(p, k):
             return not any(j != k and seg_dist(p, *o) < eps for j, o in enumerate(own)) \
-                and not any(stroke_dist(p, s) < eps for s in self.art)
+                and not any(on(p, s) for s in self.art)
 
         def alone(mark, k):
-            return not any(j != k and min(stroke_dist(v, mark), stroke_dist(w, mark)) < eps for j, (v, w) in enumerate(own)) \
-                and not any(s is not mark and any(stroke_dist(p, mark) < eps for p in s.points) for s in self.art)
+            return not any(j != k and (on(v, mark) or on(w, mark)) for j, (v, w) in enumerate(own)) \
+                and not any(s is not mark and any(on(p, mark) for p in s.points) for s in self.art)
 
         marks = []
         for k, (a, b) in enumerate(own):
@@ -619,7 +645,7 @@ class _Recogniser:
                     chosen = (self.snap(outer), inner)
                 elif not free(inner, k):
                     # its outer end sits on another pin, or on a ground symbol's arrowhead
-                    there = [s for s in self.art if stroke_dist(outer, s) < eps]
+                    there = [s for s in self.art if on(outer, s)]
                     mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
                     beyond = [w if math.dist(v, outer) < eps else v for j, (v, w) in enumerate(own)
                               if j != k and min(math.dist(v, outer), math.dist(w, outer)) < eps]
@@ -651,7 +677,8 @@ class _Recogniser:
         art, pending, leads = list(self.art), self.leads, []
         loose = []
         for a, b in pending:             # a lead is a pin only when its other end rests on a body
-            (leads if any(stroke_dist(b, s) < eps for s in art) else loose).append((a, b))
+            # (on a thick bar it stops at the bar's edge, half the bar's width from its middle line)
+            (leads if any(stroke_dist(b, s) < eps + s.width / 2 for s in art) else loose).append((a, b))
         art += [Stroke([a, b]) for a, b in loose]
         self.leads = leads
         sets = _Sets(len(art))
@@ -788,8 +815,9 @@ class _Recogniser:
                     p.pins.append(Pin(outer, outer))
         for p, rect in zip(bodies, rects):
             box = p.box
+            thick = max(s.width for s in p.art) / 2             # a lead stops at a thick bar's edge
             for a, b in self.leads:
-                if box_dist(b, box) < eps and min(stroke_dist(b, s) for s in p.art) < eps:
+                if box_dist(b, box) < eps + thick and min(stroke_dist(b, s) - s.width / 2 for s in p.art) < eps:
                     at = extend(b, self.snap(a))
                     p.pins.append(Pin(at, b))
             found = []
@@ -920,6 +948,10 @@ class _Recogniser:
         """Open lines that several wires run straight into, with no pin between."""
         rest = []
         for b in self.bodies:
+            pieces = self._apart_symbols(b)
+            if len(pieces) > 1:                                # supply symbols side by side, not a bus
+                rest += pieces
+                continue
             plain = [q for q in b.pins if math.dist(q.at, q.inner) < 0.2 * self.g]
             if len(plain) > 2 and len(plain) > 0.7 * len(b.pins) and not any(s.closed or s.curved for s in b.art):
                 self.out.graphics += b.art
@@ -960,15 +992,62 @@ class _Recogniser:
             self.out.warnings.append({"kind": "ground_symbol_without_a_name", "taken_as": "GND",
                                       "at_mm": [round(v, 1) for v in b.box[:2]]})
 
+    def _apart_symbols(self, body: Part) -> list[Part]:
+        """Supply symbols drawn side by side, close enough to be gathered as one body: separate pieces,
+        each touching one contact and each with a net name of its own, are separate symbols."""
+        g, eps = self.g, 0.1 * self.g
+        ats = {pin.at for pin in body.pins}
+        if len(ats) < 2 or len(ats) != len(body.pins) or len(body.pins) > 6:
+            return [body]
+        # each stroke belongs to the contact it touches; strokes touching none follow the strokes they touch
+        owner: list[int | None] = []
+        for st in body.art:
+            mine = {k for k, pin in enumerate(body.pins)
+                    if stroke_dist(pin.inner, st) < eps or stroke_dist(pin.at, st) < eps}
+            if len(mine) > 1:
+                return [body]
+            owner.append(mine.pop() if mine else None)
+        changed = True
+        while changed and None in owner:
+            changed = False
+            for i, st in enumerate(body.art):
+                if owner[i] is not None:
+                    continue
+                by = {owner[j] for j, o in enumerate(body.art) if owner[j] is not None and
+                      (any(stroke_dist(q, o) < eps for q in st.points) or any(stroke_dist(q, st) < eps for q in o.points))}
+                if len(by) > 1:
+                    return [body]
+                if by:
+                    owner[i], changed = by.pop(), True
+        if None in owner:
+            return [body]
+        pieces = []
+        for k, pin in enumerate(body.pins):
+            art = [st for st, o in zip(body.art, owner) if o == k]
+            box = bounds(art) if art else None
+            label = len(art) == 1 and art[0].closed               # a label's outline is as long as its name
+            if not art or max(box[2] - box[0], box[3] - box[1]) > 4 * g and not label:
+                return [body]
+            pieces.append(Part(art, [pin]))
+        if len(pieces) != len(body.pins):
+            return [body]
+        names = [self._net_text(q) for q in pieces]
+        if None in names or len(set(names)) != len(names):
+            return [body]
+        return pieces
+
     def _points_away(self, p: Part) -> bool:
         """A triangle whose base faces the contact and whose tip is the farthest point from it."""
         pts = {(round(q[0], 2), round(q[1], 2)) for s in p.art for q in s.points}
         x0, y0, x1, y1 = p.box
         if any(s.curved for s in p.art) or not 3 <= len(pts) <= 6 or max(x1 - x0, y1 - y0) > 4 * self.g:
             return False
-        at = p.pins[0].at
         if not any(s.closed or len(s.points) > 3 for s in p.art):
             return False
+        # from the contact, or from where its lead meets the symbol
+        return any(self._away_from(pts, at) for at in dict.fromkeys((p.pins[0].at, p.pins[0].inner)))
+
+    def _away_from(self, pts, at) -> bool:
         for tip in pts:
             dx, dy = tip[0] - at[0], tip[1] - at[1]
             n = math.hypot(dx, dy)
@@ -980,28 +1059,10 @@ class _Recogniser:
         return False
 
     def _name_net(self, part: Part, ground: bool = False) -> bool:
-        g = self.g
-        x0, y0, x1, y1 = part.box
-        if max(x1 - x0, y1 - y0) > 40 * g:
+        i = self._net_text(part, ground)
+        if i is None:
             return False
-        near = []
-        arrow = self._points_away(part)
-        for i in self._free(lambda t: len(t.text) > 1 and not t.text[0].isdigit() and " " not in t.text
-                            and not FOOTPRINT.fullmatch(t.text)):
-            t = self.texts[i]
-            d = box_gap(t.box, part.box)
-            if arrow and d > 0.8 * g and not GROUND.search(t.text):
-                continue                                       # its name is hidden and this is someone else's
-            if d <= 2.3 * g and not (d > 0.5 * g and self._on_wire(t, tips=False)):
-                c = t.center
-                d -= 5 * g if ground and GROUND.search(t.text) else 0
-                near.append((d + 0.5 * min(abs(c[0] - (x0 + x1) / 2), abs(c[1] - (y0 + y1) / 2)), i))
-        if not near:
-            return False
-        i = min(near)[1]
         t = self.texts[i]
-        if REF.fullmatch(t.text):
-            return False
         pin = part.pins[0]
         at = pin.at
         if pin.at != pin.inner and self.on_grid(pin.inner):
@@ -1013,6 +1074,75 @@ class _Recogniser:
             return True
         self.out.names.append(NetName(t.text, at, "port" if boxed else "power", 0, part.art, t))
         return True
+
+    def _net_text(self, part: Part, ground: bool = False) -> int | None:
+        """The text that names the net of a one-contact symbol, or None."""
+        g = self.g
+        x0, y0, x1, y1 = part.box
+        if max(x1 - x0, y1 - y0) > 40 * g:
+            return None
+        near = []
+        arrow = self._points_away(part)
+        if arrow:
+            # KiCad prints a ground or supply symbol's name on its axis past the tip: that text is its own,
+            # wherever other names stand
+            i = self._beyond_tip(part, shaped=True)
+            if i is not None:
+                return i
+        for i in self._free(lambda t: len(t.text) > 1 and not t.text[0].isdigit() and " " not in t.text
+                            and not FOOTPRINT.fullmatch(t.text)):
+            t = self.texts[i]
+            d = box_gap(t.box, part.box)
+            if arrow and d > 0.8 * g and not GROUND.search(t.text):
+                continue                                       # its name is hidden and this is someone else's
+            if d <= 2.3 * g and not (d > 0.5 * g and self._on_wire(t, tips=False)):
+                c = t.center
+                # a ground symbol is named GND or the like, not by a part number printed under it
+                d -= 5 * g if (ground or arrow) and GROUND.search(t.text) else 0
+                near.append((d + 0.5 * min(abs(c[0] - (x0 + x1) / 2), abs(c[1] - (y0 + y1) / 2)), i))
+        if not near:
+            return self._beyond_tip(part)
+        i = min(near)[1]
+        t = self.texts[i]
+        # a name printed inside a one-contact outline is the label's, even when it reads like a designator
+        boxed = len(part.art) == 1 and part.art[0].closed and box_in(t.box, part.box, 0.1 * g)
+        if REF.fullmatch(t.text) and not boxed:
+            return None
+        return i
+
+    def _beyond_tip(self, part: Part, shaped: bool = False) -> int | None:
+        """A supply or ground symbol's name, printed on its axis past the tip, further than a name usually
+        stands: KiCad keeps it there when the symbol is turned. Only for a stem with an arrowhead, or
+        (shaped) a symbol already known to point away from its contact."""
+        g = self.g
+        if len(part.pins) != 1 or any(s.curved for s in part.art):
+            return None
+        if not shaped and (not 2 <= len(part.art) <= 4 or any(s.closed for s in part.art)):
+            return None
+        at = part.pins[0].at
+        pts = [q for s in part.art for q in s.points]
+        tip = max(pts, key=lambda q: math.dist(q, at))
+        n = math.dist(tip, at)
+        if not 0.5 * g < n < 3 * g or min(abs(tip[0] - at[0]), abs(tip[1] - at[1])) > 0.05:
+            return None
+        ux, uy = (tip[0] - at[0]) / n, (tip[1] - at[1]) / n
+        across = [(q[0] - at[0]) * uy - (q[1] - at[1]) * ux for q in pts]
+        heads = [s for s in part.art if any(math.dist(q, tip) < 0.05 for q in s.points)]
+        if max(abs(a) for a in across) > (1.2 if shaped else 0.6) * g or abs(max(across) + min(across)) > 0.1 * g \
+                or len(heads) < 2 and not shaped:
+            return None                                        # not a symmetric arrowhead on the axis
+        best = None
+        for i in self._free(lambda t: len(t.text) > 1 and not t.text[0].isdigit() and " " not in t.text
+                            and not FOOTPRINT.fullmatch(t.text) and not REF.fullmatch(t.text)):
+            c = self.texts[i].center
+            along = (c[0] - tip[0]) * ux + (c[1] - tip[1]) * uy
+            off = abs((c[0] - at[0]) * uy - (c[1] - at[1]) * ux)
+            if 0 < along <= 6 * g and off <= g:
+                # the name most squarely on the axis: symbols stacked a step apart see each other's too
+                key = (not GROUND.search(self.texts[i].text) if shaped else 0, off + 0.2 * along)
+                if best is None or key < best[0]:
+                    best = (key, i)
+        return best and best[1]
 
     def designators(self) -> None:
         g = self.g
@@ -1172,8 +1302,10 @@ class _Recogniser:
         return best
 
     def labels(self) -> None:
+        # a bare number on a line is a pin's number, not a net's name: taken as a name, every pin 1 on the
+        # page would be joined
         for i in self._free(lambda t: " " not in t.text and t.color not in self.not_labels
-                            and not FOOTPRINT.fullmatch(t.text)):
+                            and not FOOTPRINT.fullmatch(t.text) and not t.text.isdigit()):
             t = self.texts[i]
             hit = self._on_wire(t)
             if hit:
@@ -1197,6 +1329,7 @@ class _Recogniser:
         if self.frames:                                        # the ticks between a frame's borders are no wires
             inner = min(self.frames, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
             out.wires = [w for w in out.wires if inside(w[0], inner, -0.1 * g) and inside(w[1], inner, -0.1 * g)]
+        out.wires = _through_crossings(out.wires, self.dots, set(pins) | {n.at for n in out.names}, g)
         ends = Counter(p for w in out.wires for p in w)
         ends.update(pins)
         ends.update(n.at for n in out.names if n.kind != "label")
@@ -1291,3 +1424,43 @@ def netlist(circuits: list[Circuit], refs: dict[int, str], shared: set[str] | No
         root = find(n)
         out["/".join(sorted(label[root])) or f"net@{root}"].add(pin)
     return dict(out)
+
+
+def _through_crossings(wires, dots, keep, g) -> list:
+    """Two straight wires crossing with no dot are two nets. Printed in pieces, their pieces end at the
+    crossing, four ends at one point, which reads as a junction and which KiCad would join: each wire's
+    two pieces there are made one, through the crossing. A dot, a pin or a name at the point keeps it."""
+    tol = 0.02 * g
+    live = dict(enumerate(tuple(w) for w in wires))
+    at = defaultdict(set)
+    for k, (a, b) in live.items():
+        at[a].add(k)
+        at[b].add(k)
+    nxt = len(live)
+    for p in list(at):
+        ks = at[p]
+        if len(ks) != 4 or p in dots or p in keep:
+            continue
+        side = {}
+        for k in ks:
+            a, b = live[k]
+            q = b if a == p else a
+            dx, dy = q[0] - p[0], q[1] - p[1]
+            d = ("r" if dx > 0 else "l") if abs(dy) <= tol and abs(dx) > tol else \
+                ("d" if dy > 0 else "u") if abs(dx) <= tol and abs(dy) > tol else None
+            if d is None or d in side:
+                break
+            side[d] = (k, q)
+        else:
+            if set(side) != {"l", "r", "u", "d"}:
+                continue
+            for one, two in (("l", "r"), ("u", "d")):
+                (k1, q1), (k2, q2) = side[one], side[two]
+                for k in (k1, k2):
+                    for e in live.pop(k):
+                        at[e].discard(k)
+                live[nxt] = (q1, q2)
+                at[q1].add(nxt)
+                at[q2].add(nxt)
+                nxt += 1
+    return sorted({tuple(sorted(w)) for w in live.values()})

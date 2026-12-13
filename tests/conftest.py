@@ -108,6 +108,15 @@ def _no_alerts_on_screen(monkeypatch):
     monkeypatch.setenv("KICAD_MCP_NOTIFY", "0")
 
 
+@pytest.fixture(autouse=True)
+def _no_open_kicad_project(monkeypatch):
+    """Imports in mode 'auto' must not find, and add sheets to, the project open in the developer's KiCad."""
+    from kicad_mcp.pdf import target
+
+    monkeypatch.setattr(target, "_live_board", lambda: None)
+    monkeypatch.setattr(target, "_running_titles", lambda: [])
+
+
 # pytest-xdist starts its workers as subprocesses, and on Windows that fails
 # with "WinError 6: invalid handle" when this process has no usable stdin, as
 # under some CI runners and agent shells. Give it the null device instead;

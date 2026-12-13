@@ -49,6 +49,9 @@ SDK, and all three APIs run in one process.
 .venv\Scripts\python.exe -m kicad_mcp doctor
 ```
 
+For `import_image` and `import_pdf_image` add the image extra (OpenCV,
+RapidOCR, pdfium; Python 3.12 or older): `pip install -e ".[image]"`.
+
 On Linux and macOS use `.venv/bin/python`. `doctor` checks every dependency,
 the IPC server and the KiCad install it found, with a remedy for each failure.
 For KiCad somewhere else (portable copy, other drive, several versions), set
@@ -167,7 +170,7 @@ before a tool changes or removes what a design already has.
 | Schematic, edit | `add_symbol_to_schematic`, `label_pins`, `set_symbol_fields`, `mark_pins_unused`, `rewire_power_symbol`, `move_symbol_fields`, `add_decoupling_capacitors`, `remove_symbols`, `disconnect_pins`, `rename_labels`, `edit_notes`, `route_nets`, `redraw_nets` (draw a drawn net again, shorter), `move_symbols` (move parts and keep every connection) |
 | Generation | `create_pinout_schematic` (MCU sheet from a firmware pin map) |
 | Libraries | `list_symbol_libraries`, `search_symbols`, `get_symbol_pins`, `create_library_symbol`, `search_footprints`, `get_library_footprint`, `create_library_footprint` |
-| Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included), `import_orcad` (Capture `.DSN` and Layout `.MAX` to a KiCad project, checked net by net), `import_pdf` (a schematic PDF from any CAD program to a KiCad project) |
+| Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included), `import_orcad` (Capture `.DSN` and Layout `.MAX` to a KiCad project, checked net by net), `import_pdf` (a schematic PDF from any CAD program to a KiCad project), `import_image` and `import_pdf_image` (a schematic picture or scanned PDF to a KiCad project) |
 | Escape hatch | `run_kicad_script` (stdio only, unless `--allow-script`) |
 
 Resources: `kicad://status`, `kicad://templates`, `kicad://fab-capabilities`,
@@ -248,7 +251,7 @@ Queries carry only the part number or value searched.
 
 `import_pdf` rebuilds a KiCad project when a schematic exists only as a PDF,
 whichever program printed it: it reads the drawing, not a file format. It
-needs a vector PDF (as CAD programs print them); scans are refused. The page's
+needs a vector PDF (as CAD programs print them); scans go to `import_pdf_image`. The page's
 grid is measured, so the drawing's own pitch need not be KiCad's: straight
 strokes on that grid are wires and pins, anything else is symbol drawing, and
 where the PDF is coloured the wires' colour settles it. Designators, values,
@@ -261,6 +264,30 @@ writing, not the reading), and `to_review` lists what was uncertain: guessed
 pin numbers, parts without a designator, unnamed ground symbols. Hidden pins
 and footprints are not in a PDF. Text extraction uses
 [pdfminer.six](https://github.com/pdfminer/pdfminer.six) (MIT).
+
+### Schematic images
+
+`import_image` (PNG, JPEG, BMP, TIFF, WebP) and `import_pdf_image` (scanned
+PDFs) rebuild a project from a picture of a schematic. The picture is
+straightened, its text read by OCR (RapidOCR) and its lines traced into the
+strokes a vector PDF would hold, then read and written as `import_pdf` does.
+A page the tracer cannot follow (a photo, a hand drawing, a poor scan) comes
+back as an image with `needs_reading`; the AI client reads it and calls again
+with `circuit` (each part's designator, value and pins with their nets), and
+those pages are drawn as boxes joined by net labels. The report's `reading`
+says which way each page was read. OCR'd values and names deserve a check.
+
+### Importing into an existing project
+
+`import_pdf`, `import_image` and `import_pdf_image` take `mode`: `new` makes a
+new project, `add` adds each page as a new sheet under the root of an existing
+project (`project`, or the one open in KiCad), and `auto` (default) adds a
+single page to the project open in KiCad and makes a new project otherwise.
+The open project is the PCB editor's, or one a running KiCad window names.
+Added sheets keep their symbols in the project library `<project>_imported`;
+designators the project already uses move to 9xx, supply symbols join the
+project's supplies and net labels become global labels. Save in KiCad before
+importing, then reload the schematic there (File > Revert).
 
 ### OrCAD Capture and Layout
 

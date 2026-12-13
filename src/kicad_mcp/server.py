@@ -34,6 +34,7 @@ from . import cli as kcli
 from .altium import importer as _altium_importer
 from .orcad import importer as _orcad_importer
 from .pdf import importer as _pdf_importer
+from .image import importer as _image_importer
 from . import analysis, board_edit, circuit, copper, fab, finishing, freerouting, ibom, lcsc_import, revdiff, parts, project, hierarchy, notify, pcb_common, pcb_file, pcb_live, selection, units
 from .discovery import find_install, find_installs
 from .editor import SchematicEditor, add_decoupling_capacitors as _add_decoupling_capacitors
@@ -73,7 +74,7 @@ mcp = MCPServer(
         "export_pcb calls. Check with run_drc (schematic_parity) and check_dfm first. "
         "For real parts, stock and prices use search_parts, assign_lcsc_parts and "
         "price_bom; a part missing from KiCad's libraries comes in whole (symbol, "
-        "footprint, 3D) with import_lcsc_part. Altium and OrCAD Capture designs convert with import_altium and import_orcad; a schematic that exists only as a PDF (from any CAD program) with import_pdf. "
+        "footprint, 3D) with import_lcsc_part. Altium and OrCAD Capture designs convert with import_altium and import_orcad; a schematic that exists only as a PDF (from any CAD program) with import_pdf, and one that exists only as a picture or scanned PDF with import_image or import_pdf_image. "
         "To tidy a drawn schematic sheet: schematic_audit, then redraw_nets or move_symbols. "
         "To finish a routed board: add_teardrops, tune_length. To see what changed between "
         "two revisions (files or git revisions) use diff_revisions. "
@@ -1456,7 +1457,8 @@ def import_orcad(source: str, output_dir: str | None = None, project_name: str |
 @mcp.tool(annotations=EDIT)
 @tool_result
 def import_pdf(source: str, output_dir: str | None = None, project_name: str | None = None,
-               overwrite: bool = False, pages: list[int] | None = None, net_scope: str = "global") -> dict:
+               overwrite: bool = False, pages: list[int] | None = None, net_scope: str = "global",
+               mode: str = "auto", project: str | None = None) -> dict:
     """Rebuild a KiCad project from a schematic PDF printed by any CAD program (Altium, KiCad, OrCAD, Eagle, ...). Works with KiCad closed.
 
     For when the PDF is all there is. It needs a vector PDF, as CAD programs
@@ -1481,9 +1483,123 @@ def import_pdf(source: str, output_dir: str | None = None, project_name: str | N
     with no name). Hidden pins and footprints are not in a PDF. The project
     goes to `output_dir` (default `<name>_kicad` beside the PDF), which must
     be empty unless `overwrite`; the full report is `import_report.json` there.
+
+    Where the pages go, `mode`: 'new' makes a new project; 'add' adds each
+    page as a new sheet under the root of an existing project, `project` (its
+    .kicad_pro, a schematic in it, or its folder) or else the one open in
+    KiCad; 'auto' (default) adds a single page to the project open in KiCad
+    and makes a new project otherwise (several pages, nothing open, or
+    output_dir/project_name given). Added sheets get their symbols in the
+    project library <project>_imported; designators the project already uses
+    move to 9xx; supply symbols join the project's supplies and net labels
+    become global labels. KiCad must reload the schematic (File > Revert):
+    save there before importing. The report's `mode_used` and
+    `target_reason` say where the pages went and why.
     """
     return _pdf_importer.convert(install(), source, output_dir=output_dir, project_name=project_name,
-                                 overwrite=overwrite, pages=pages, net_scope=net_scope)
+                                 overwrite=overwrite, pages=pages, net_scope=net_scope, mode=mode, project=project)
+
+
+@mcp.tool(annotations=EDIT)
+@tool_result
+def import_image(source: str, output_dir: str | None = None, project_name: str | None = None,
+                 overwrite: bool = False, net_scope: str = "global",
+                 circuit: dict | None = None, mode: str = "auto",
+                 project: str | None = None, dpi: float | None = None) -> dict | list[dict | Image]:
+    """Rebuild a KiCad project from a schematic picture: a PNG, JPEG, BMP, TIFF or WebP screenshot, scan or photo. Works with KiCad closed.
+
+    The scale comes from `dpi`, else the image's own DPI, else 300 dpi. It
+    matters: dots, wires and text are told apart by their size in mm, and a
+    screenshot tagged 72 or 96 dpi reads badly; pass `dpi` (the page's real
+    pixels per inch) when the tag is wrong.
+
+    The picture is straightened, its text read by OCR and its lines traced
+    into the strokes a vector PDF would hold; the drawing is then read as
+    import_pdf reads one (grid measured, parts, pins, wires, junction dots,
+    no-connects, labels and supply symbols) and written the same way.
+
+    A page the tracer cannot follow (a photo, a hand drawing, a poor scan, or
+    one where fewer than 80% of the designators it read became parts: see
+    `trace_check`) is returned instead, as an image, with `needs_reading` and the JSON shape of
+    a reading: nothing is written. Read the image and call this tool again
+    with the same arguments and `circuit` = that JSON filled in (every part's
+    designator, value, and each pin's number, name and net; pins wired
+    together share a net name). Those pages are drawn as boxes joined by net
+    labels. The report's `reading` says 'trace', 'ai' or 'mixed'; for pages
+    the AI read, `aligned` checks the project against the reading given, not
+    against the picture. OCR'd values and names deserve a look: see
+    `to_review`. Footprints and hidden pins are not in a picture.
+
+    `net_scope` as for import_pdf. The project goes to `output_dir` (default
+    `<name>_kicad` beside the source), which must be empty unless
+    `overwrite`; the full report is `import_report.json` there.
+
+    Where the pages go, `mode`: 'new' makes a new project; 'add' adds each
+    page as a new sheet under the root of an existing project, `project` (its
+    .kicad_pro, a schematic in it, or its folder) or else the one open in
+    KiCad; 'auto' (default) adds a single page to the project open in KiCad
+    and makes a new project otherwise (several pages, nothing open, or
+    output_dir/project_name given). Added sheets get their symbols in the
+    project library <project>_imported; designators the project already uses
+    move to 9xx; supply symbols join the project's supplies and net labels
+    become global labels. KiCad must reload the schematic (File > Revert):
+    save there before importing. The report's `mode_used` and
+    `target_reason` say where the pages went and why.
+    """
+    return _image_importer.convert_image(install(), source, output_dir=output_dir, project_name=project_name,
+                                         overwrite=overwrite, net_scope=net_scope, circuit=circuit, mode=mode,
+                                         project=project, dpi=dpi)
+
+
+@mcp.tool(annotations=EDIT)
+@tool_result
+def import_pdf_image(source: str, output_dir: str | None = None, project_name: str | None = None,
+                     overwrite: bool = False, pages: list[int] | None = None, net_scope: str = "global",
+                     dpi: float = 300, circuit: dict | None = None, mode: str = "auto",
+                     project: str | None = None) -> dict | list[dict | Image]:
+    """Rebuild a KiCad project from a scanned schematic PDF: pages that hold a picture of the drawing, not its lines. Works with KiCad closed.
+
+    Each page is rendered at `dpi` (default 300) and read as import_image
+    reads a picture; several pages become sheets under a root, as with
+    import_pdf. `pages` picks pages (from 1). Pages drawn in vector form are
+    skipped with 'vector: use import_pdf'.
+
+    The picture is straightened, its text read by OCR and its lines traced
+    into the strokes a vector PDF would hold; the drawing is then read as
+    import_pdf reads one (grid measured, parts, pins, wires, junction dots,
+    no-connects, labels and supply symbols) and written the same way.
+
+    A page the tracer cannot follow (a photo, a hand drawing, a poor scan, or
+    one where fewer than 80% of the designators it read became parts: see
+    `trace_check`) is returned instead, as an image, with `needs_reading` and the JSON shape of
+    a reading: nothing is written. Read the image and call this tool again
+    with the same arguments and `circuit` = that JSON filled in (every part's
+    designator, value, and each pin's number, name and net; pins wired
+    together share a net name). Those pages are drawn as boxes joined by net
+    labels. The report's `reading` says 'trace', 'ai' or 'mixed'; for pages
+    the AI read, `aligned` checks the project against the reading given, not
+    against the picture. OCR'd values and names deserve a look: see
+    `to_review`. Footprints and hidden pins are not in a picture.
+
+    `net_scope` as for import_pdf. The project goes to `output_dir` (default
+    `<name>_kicad` beside the source), which must be empty unless
+    `overwrite`; the full report is `import_report.json` there.
+
+    Where the pages go, `mode`: 'new' makes a new project; 'add' adds each
+    page as a new sheet under the root of an existing project, `project` (its
+    .kicad_pro, a schematic in it, or its folder) or else the one open in
+    KiCad; 'auto' (default) adds a single page to the project open in KiCad
+    and makes a new project otherwise (several pages, nothing open, or
+    output_dir/project_name given). Added sheets get their symbols in the
+    project library <project>_imported; designators the project already uses
+    move to 9xx; supply symbols join the project's supplies and net labels
+    become global labels. KiCad must reload the schematic (File > Revert):
+    save there before importing. The report's `mode_used` and
+    `target_reason` say where the pages went and why.
+    """
+    return _image_importer.convert_pdf_image(install(), source, output_dir=output_dir, project_name=project_name,
+                                             overwrite=overwrite, pages=pages, net_scope=net_scope, dpi=dpi,
+                                             circuit=circuit, mode=mode, project=project)
 
 
 # --- symbol libraries ----------------------------------------------------
