@@ -41,7 +41,7 @@ from .footprints import FootprintIndex, footprint_warning
 from .generator import generate_pinout_schematic
 from .library import create_symbol
 from .schematic import EDIT_LOCK as SCHEMATIC_EDIT_LOCK, Schematic, find_project_schematics
-from .session import SESSION, translate
+from .session import SESSION, Session, translate
 from .symbols import SymbolIndex
 from . import pcb_view, sexpr, tidy, tidy_view, wiring
 from . import moves as moves_mod
@@ -2118,23 +2118,28 @@ def _refuse_if_open(board: str | Path) -> None:
     )
 
 
-def _live_for(board: str, *, required: bool = False):
+def _live_for(board: str, *, required: bool = False, session: Session | None = None):
     """The board open in KiCad when it is the file `board`.
 
-    With `required`, report why the live board cannot be used. Otherwise
+    With `required`, raise if the live board cannot be used. Otherwise
     return None so the caller can edit the requested file and tell the user
     to reload it when it is open in KiCad.
     """
+    session = session or SESSION
     try:
-        live = SESSION.board()
+        if required or access.POLICY.roots:
+            live, where = session.board_with_path()
+        else:
+            live = session.board()
+            reported = pcb_live.file_path(live)
+            where = Path(reported).resolve() if reported and Path(reported).is_absolute() else None
     except Exception:  # noqa: BLE001 - no KiCad, no editor: work on the file
         if required:
             raise
         return None
-    where = pcb_live.saved_path(live) if required else pcb_live.file_path(live)
     try:
-        same = where is not None and Path(where).resolve() == Path(board).resolve()
-    except OSError:
+        same = where is not None and where == Path(board).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError):
         same = False
     if required and not same:
         raise ToolInputError("Live placement requires the requested PCB to be open in KiCad.",
@@ -2200,6 +2205,9 @@ def update_board_from_schematic(schematic: str, board: str | None = None) -> dic
 
 
 _PLACEMENT_LOCK = threading.Lock()
+# A second Req0 request can cancel an outstanding reply on the same socket.
+# Live-required placements use their own client so reads cannot do that.
+_PLACEMENT_SESSION = Session()
 
 
 @mcp.tool(annotations=EDIT)
@@ -2221,9 +2229,10 @@ def place_footprints(board: str, placements: list[dict], drag_tracks: bool = Fal
     run_drc); otherwise tracks stay put. On a file it returns each footprint's
     box (pads and graphics, without texts), which is what to check for overlaps.
     """
-    # Keep each placement lookup and undo commit together on the shared IPC client.
+    # Serialize placement lookups and commits against other placements.
     with _PLACEMENT_LOCK:
-        live = _live_for(board, required=access.POLICY.require_live_placement)
+        required = access.POLICY.require_live_placement
+        live = _live_for(board, required=required, session=_PLACEMENT_SESSION if required else None)
         if live is not None:
             return _place_live(live, board, placements, drag_tracks)
     return board_edit.place_footprints(board, placements, drag_tracks)

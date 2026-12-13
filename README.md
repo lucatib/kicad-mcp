@@ -121,8 +121,9 @@ A token or OAuth decides who gets in; these decide what they can do once in.
   is below them, symlinks resolved. A path outside is refused with
   `PathOutsideRootsError`. Live PCB calls also check the open board on each
   call and require a saved PCB under one of those roots. Let active calls
-  finish before switching boards. KiCad 10.0.8 validates subsequent requests
-  by filename. Without `--root`, tools reach whatever the server account can.
+  finish before switching boards. KiCad 10.0.8 matches subsequent requests
+  by filename, so a switch to a same-named PCB during a call can go
+  undetected. Without `--root`, tools reach whatever the server account can.
 - `--require-live-placement` makes `place_footprints` require the requested
   PCB to be open in KiCad. Placement then changes the editor in one undo step
   and the operator saves it in KiCad. If the editor cannot be reached or has
@@ -134,7 +135,8 @@ A token or OAuth decides who gets in; these decide what they can do once in.
   over HTTP/SSE or with roots too, and the script can then open any file;
   `--no-script` (or `KICAD_MCP_ENABLE_SCRIPT=0`) withdraws it over stdio.
 
-`kicad_status` reports the settings under `access`. For a shared server:
+Over HTTP/SSE, the server prints the settings on startup. `kicad_status`
+reports them under `access`. For a shared server:
 
 ```
 .venv/bin/python -m kicad_mcp --http --host 0.0.0.0 --token "$TOKEN" --root /srv/eda/projects

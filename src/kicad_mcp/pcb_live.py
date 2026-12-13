@@ -376,8 +376,10 @@ def file_path(board) -> str | None:
 
 
 def saved_path(board) -> Path | None:
-    """Resolve a reported absolute PCB path to an existing board file."""
-    path = Path(file_path(board) or "")
+    """Resolve the editor's own PCB filename to an existing board file."""
+    # The document descriptor has a basename and the project directory.
+    # Save As can leave that directory different from the board's directory.
+    path = Path(board.expand_text_variables("${FILEPATH}") or "")
     if not path.is_absolute():
         return None
     try:

@@ -106,12 +106,19 @@ def test_a_tool_returns_the_refusal_as_data(tmp_path):
     assert "remedy" in out
 
 
-def _editor(monkeypatch, path):
+def _editor(monkeypatch, path, *, project_dir=None, session=None):
     from kicad_mcp import server
-    board = SimpleNamespace(name=path.name, get_project=lambda: SimpleNamespace(path=str(path.parent)))
+    project_dir = path.parent if project_dir is None else project_dir
+
+    def expand(variable):
+        assert variable == "${FILEPATH}"
+        return str(path)
+
+    board = SimpleNamespace(name=path.name, get_project=lambda: SimpleNamespace(path=str(project_dir)),
+                            expand_text_variables=expand)
     client = SimpleNamespace(get_board=lambda: board, get_version=lambda: "10.0.8",
                              get_api_version=lambda: "0.5")
-    monkeypatch.setattr(server.SESSION, "connect", lambda **kwargs: client)
+    monkeypatch.setattr(session or server.SESSION, "connect", lambda **kwargs: client)
     return board
 
 
@@ -126,11 +133,11 @@ def test_pathless_read_checks_the_active_board_each_time(tmp_path, monkeypatch):
     outside = other / board.name
     outside.touch()
     access.configure("stdio", [str(root)])
-    _editor(monkeypatch, board)
+    _editor(monkeypatch, board, project_dir=other)
     monkeypatch.setattr(server.pcb_live, "summary", lambda live: {"name": live.name})
     assert server.get_board_summary() == {"name": board.name}
 
-    _editor(monkeypatch, outside)
+    _editor(monkeypatch, outside, project_dir=root)
     assert server.get_board_summary()["error"] == "PathOutsideRootsError"
     assert server.list_footprints()["error"] == "PathOutsideRootsError"
     status = server.SESSION.status()
@@ -168,11 +175,20 @@ def test_rooted_live_reads_require_a_saved_pcb(tmp_path, monkeypatch, kind):
     assert "remedy" in out
 
 
+def test_unrooted_live_reads_work_without_a_saved_file(tmp_path, monkeypatch):
+    from kicad_mcp import server
+    access.configure("stdio")
+    board = _editor(monkeypatch, tmp_path / "untitled.kicad_pcb")
+    monkeypatch.setattr(server.pcb_live, "summary", lambda live: {"name": live.name})
+    assert server.get_board_summary() == {"name": board.name}
+
+
 @pytest.mark.parametrize("problem, error", [
     ("different_board", "ToolInputError"),
     ("unsaved_board", "ToolInputError"),
     ("out_of_scope", "PathOutsideRootsError"),
     ("offline", "NotConnectedError"),
+    ("no_editor", "NoEditorOpenError"),
 ])
 def test_require_live_placement_refuses_file_fallback(tmp_path, monkeypatch, problem, error):
     from kicad_mcp import server
@@ -185,15 +201,21 @@ def test_require_live_placement_refuses_file_fallback(tmp_path, monkeypatch, pro
                      require_live_placement=True)
 
     if problem == "offline":
-        def offline():
+        def offline(**kwargs):
             raise NotConnectedError("KiCad disconnected")
 
-        monkeypatch.setattr(server.SESSION, "connect", offline)
+        monkeypatch.setattr(server._PLACEMENT_SESSION, "connect", offline)
+    elif problem == "no_editor":
+        def no_editor():
+            raise RuntimeError("Expected to be able to retrieve at least one board")
+
+        client = SimpleNamespace(get_board=no_editor)
+        monkeypatch.setattr(server._PLACEMENT_SESSION, "connect", lambda **kwargs: client)
     else:
         active = board if problem == "unsaved_board" else tmp_path / board.name
         if problem != "unsaved_board":
             active.touch()
-        _editor(monkeypatch, active)
+        _editor(monkeypatch, active, project_dir=root, session=server._PLACEMENT_SESSION)
 
     def unexpected(*args, **kwargs):
         pytest.fail("the placement must be refused before any edit")
@@ -209,11 +231,23 @@ def test_required_live_placement_uses_the_existing_undo_and_drag_path(tmp_path, 
     from kicad_mcp import server
     board = tmp_path / "board.kicad_pcb"
     board.touch()
-    live = _editor(monkeypatch, board)
+    live = _editor(monkeypatch, board, session=server._PLACEMENT_SESSION)
     access.configure("stdio", [str(tmp_path)], require_live_placement=True)
     placements = [{"reference": "J1", "x": 12, "y": 14}]
+    connect = server._PLACEMENT_SESSION.connect
+
+    def connect_for_placement(**kwargs):
+        assert server._PLACEMENT_LOCK.locked()
+        return connect(**kwargs)
+
+    def unexpected_read_client(**kwargs):
+        pytest.fail("required placement must use its own IPC client")
+
+    monkeypatch.setattr(server._PLACEMENT_SESSION, "connect", connect_for_placement)
+    monkeypatch.setattr(server.SESSION, "connect", unexpected_read_client)
 
     def place(editor, specs, drag_tracks):
+        assert server._PLACEMENT_LOCK.locked()
         assert editor is live and specs == placements and drag_tracks
         return placements, 2
 
@@ -225,12 +259,14 @@ def test_required_live_placement_uses_the_existing_undo_and_drag_path(tmp_path, 
 
 def test_placement_uses_file_fallback_by_default(tmp_path, monkeypatch):
     from kicad_mcp import server
-    board = tmp_path / "board.kicad_pcb"
+    root = tmp_path / "project"
+    root.mkdir()
+    board = root / "board.kicad_pcb"
     board.touch()
     other = tmp_path / "other.kicad_pcb"
     other.touch()
     _editor(monkeypatch, other)
-    access.configure("stdio", [str(tmp_path)])
+    access.configure("stdio", [str(root)])
     monkeypatch.setattr(server.board_edit, "place_footprints",
                         lambda path, placements, drag_tracks: {"board": path, "placed": placements})
     placements = [{"reference": "J1", "x": 12, "y": 14}]

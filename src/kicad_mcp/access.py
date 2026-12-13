@@ -23,7 +23,6 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import pcb_live
 from .errors import KicadMcpError, ToolInputError
 
 # Parameters that name a file or folder, in any tool.
@@ -69,20 +68,23 @@ def inside_roots(p: str | os.PathLike, base: Path | None = None) -> bool:
     q = Path(p).expanduser()
     if not q.is_absolute():
         q = (base or Path.cwd()) / q
-    q = q.resolve()
-    return any(q == r or q.is_relative_to(r) for r in POLICY.roots)
+    return _inside_resolved_roots(q.resolve())
 
 
-def check_live_board(board) -> None:
+def _inside_resolved_roots(path: Path) -> bool:
+    return any(path.is_relative_to(root) for root in POLICY.roots)
+
+
+def check_live_board(path: Path | None) -> None:
     """Apply the configured roots to the active PCB before live access."""
     if not POLICY.roots:
         return
-    path = pcb_live.saved_path(board)
     if path is None:
         raise ToolInputError("Cannot identify the open PCB as a saved board.",
                              remedy="Open a saved .kicad_pcb inside a configured root.")
-    if not any(path.is_relative_to(root) for root in POLICY.roots):
-        raise PathOutsideRootsError("The open PCB is outside the folders this server may use.")
+    if not _inside_resolved_roots(path):
+        raise PathOutsideRootsError("The open PCB is outside the folders this server may use.",
+                                    remedy="Open a saved PCB inside a configured root.")
 
 
 def _values(v) -> list:

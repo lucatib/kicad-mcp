@@ -203,7 +203,8 @@ def serve(server, opts: Options) -> None:
     print(f"kicad-mcp: {opts.transport} on {where}{guard}", file=sys.stderr, flush=True)
     from . import access  # noqa: PLC0415
     reach = access.describe()
-    print(f"kicad-mcp: run_kicad_script {reach['run_kicad_script']}; "
+    placement = "live editor required" if reach["require_live_placement"] else "file fallback allowed"
+    print(f"kicad-mcp: run_kicad_script {reach['run_kicad_script']}; place_footprints {placement}; "
           + (f"paths limited to {', '.join(reach['roots'])}" if reach["roots"]
              else "any path the server account can reach (use --root to limit)"),
           file=sys.stderr, flush=True)
