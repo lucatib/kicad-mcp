@@ -72,10 +72,7 @@ def ensure_wx_app() -> None:
 
 
 def guard_pcbnew(pcbnew):
-    """Swap pcbnew's crashing functions for ones that raise, and make sure a
-    wx.App exists. The module is shared by the whole process, so this covers
-    scripts that `import pcbnew` themselves."""
-    ensure_wx_app()
+    """Guard unsafe calls and initialize wx only when a script starts plotting."""
     for name, (message, remedy) in _CRASHING.items():
         original = getattr(pcbnew, name, None)
         if original is None or getattr(original, "_kicad_mcp_guard", False):
@@ -87,6 +84,15 @@ def guard_pcbnew(pcbnew):
         refuse._kicad_mcp_guard = True
         refuse.__name__ = name
         setattr(pcbnew, name, refuse)
+    plot = getattr(pcbnew, "PLOT_CONTROLLER", None)
+    init = getattr(plot, "__init__", None) if plot is not None else None
+    if init is not None and not getattr(init, "_kicad_mcp_wx", False):
+        def plot_init(self, *args, **kwargs):
+            ensure_wx_app()
+            return init(self, *args, **kwargs)
+
+        plot_init._kicad_mcp_wx = True
+        plot.__init__ = plot_init
     return pcbnew
 
 

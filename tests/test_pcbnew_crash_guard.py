@@ -32,6 +32,14 @@ def test_the_guarded_call_raises_and_names_run_drc():
     assert "run_drc" in err.value.remedy
 
 
+def test_guarding_pcbnew_does_not_start_wx(monkeypatch):
+    def unexpected():
+        pytest.fail("guarding pcbnew must not create a wx.App")
+
+    monkeypatch.setattr(pcb_file, "ensure_wx_app", unexpected)
+    pcb_file.guard_pcbnew(_fake_pcbnew())
+
+
 def test_guarding_twice_keeps_one_guard():
     fake = pcb_file.guard_pcbnew(_fake_pcbnew())
     first = fake.WriteDRCReport
