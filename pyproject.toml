@@ -16,6 +16,7 @@ dependencies = [
     "numpy>=1.24",
     "pillow>=10",
     "resvg-py>=0.5",
+    "pdfminer.six>=20231228",
 ]
 
 [project.optional-dependencies]

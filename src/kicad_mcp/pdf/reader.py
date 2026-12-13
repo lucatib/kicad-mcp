@@ -1,0 +1,224 @@
+"""The marks on a PDF page: straight strokes, curves, filled shapes and text, in mm with y down.
+
+Nothing here knows which program wrote the file. Text arrives from most of
+them in pieces ("oRa_M" + "OSI"), so pieces that continue each other on one
+baseline are joined again.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from ..errors import ToolInputError
+
+PT = 25.4 / 72
+
+
+@dataclass
+class Stroke:
+    """An open or closed path: `points` in order, curves already flattened."""
+    points: list[tuple[float, float]]
+    width: float = 0.0
+    color: tuple = (0.0,)
+    stroked: bool = True
+    filled: bool = False
+    curved: bool = False
+
+    @property
+    def closed(self) -> bool:
+        return len(self.points) > 2 and math.dist(self.points[0], self.points[-1]) < 1e-3
+
+    @property
+    def box(self) -> tuple[float, float, float, float]:
+        xs, ys = [p[0] for p in self.points], [p[1] for p in self.points]
+        return min(xs), min(ys), max(xs), max(ys)
+
+
+@dataclass
+class Text:
+    text: str
+    x: float              # start of the baseline
+    y: float
+    angle: int            # 0, 90, 180 or 270, counter-clockwise as read on the page
+    size: float
+    length: float         # along the baseline
+    color: tuple = (0.0,)
+    drawn: bool = True    # False for the invisible text some plotters add for searching
+
+    @property
+    def end(self) -> tuple[float, float]:
+        a = math.radians(self.angle)
+        return self.x + self.length * math.cos(a), self.y - self.length * math.sin(a)
+
+    @property
+    def box(self) -> tuple[float, float, float, float]:
+        a = math.radians(self.angle)
+        ux, uy = math.sin(a) * -self.size * 0.7, -math.cos(a) * self.size * 0.7
+        ex, ey = self.end
+        xs, ys = (self.x, ex, self.x + ux, ex + ux), (self.y, ey, self.y + uy, ey + uy)
+        return min(xs), min(ys), max(xs), max(ys)
+
+    @property
+    def center(self) -> tuple[float, float]:
+        b = self.box
+        return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
+
+
+@dataclass
+class Page:
+    number: int
+    width: float
+    height: float
+    strokes: list[Stroke] = field(default_factory=list)
+    texts: list[Text] = field(default_factory=list)
+    images: int = 0
+
+
+def _color(value) -> tuple:
+    if value is None:
+        return (0.0,)
+    if isinstance(value, (int, float)):
+        return (round(float(value), 3),)
+    try:
+        return tuple(round(float(v), 3) for v in value)
+    except (TypeError, ValueError):
+        return (0.0,)
+
+
+def _bezier(p0, p1, p2, p3, steps: int = 8):
+    for k in range(1, steps + 1):
+        t = k / steps
+        a, b, c, d = (1 - t) ** 3, 3 * (1 - t) ** 2 * t, 3 * (1 - t) * t * t, t ** 3
+        yield a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]
+
+
+def _join(texts: list[Text]) -> list[Text]:
+    """Pieces of one string, back together: same baseline, size and angle, one starting where another ends."""
+    out: list[Text] = []
+    for t in texts:
+        prev = out[-1] if out else None
+        if prev and prev.angle == t.angle and prev.drawn == t.drawn and abs(prev.size - t.size) < 0.05:
+            ex, ey = prev.end
+            a = math.radians(t.angle)
+            dx, dy = t.x - ex, t.y - ey
+            along, across = dx * math.cos(a) - dy * math.sin(a), dx * math.sin(a) + dy * math.cos(a)
+            if abs(across) < 0.1 * t.size and -0.25 * t.size < along < 0.15 * t.size:
+                prev.text += t.text
+                prev.length += along + t.length
+                continue
+        out.append(Text(**vars(t)))
+    for t in out:
+        t.text = t.text.strip()
+    return [t for t in out if t.text]
+
+
+def read(path: str | Path, pages: list[int] | None = None) -> list[Page]:
+    """Every page of the PDF (or those numbered in `pages`, from 1)."""
+    from pdfminer.converter import PDFLayoutAnalyzer
+    from pdfminer.layout import LTCurve, LTFigure, LTImage
+    from pdfminer.pdfdocument import PDFPasswordIncorrect, PDFTextExtractionNotAllowed
+    from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
+    from pdfminer.pdfpage import PDFPage
+    from pdfminer.pdfparser import PDFSyntaxError
+
+    class Device(PDFLayoutAnalyzer):
+        def __init__(self, manager):
+            super().__init__(manager, laparams=None)
+            self.runs: list[tuple] = []
+            self.page = None
+
+        def render_string(self, textstate, seq, ncs, graphicstate):
+            before = len(self.cur_item._objs)
+            super().render_string(textstate, seq, ncs, graphicstate)
+            chars = [c for c in self.cur_item._objs[before:] if hasattr(c, "matrix")]
+            if chars:
+                self.runs.append((chars, textstate.fontsize, textstate.render, graphicstate.ncolor))
+
+        def receive_layout(self, ltpage):
+            self.page = ltpage
+
+    path = Path(path).expanduser()
+    out: list[Page] = []
+    with open(path, "rb") as handle:
+        try:
+            listed = list(PDFPage.get_pages(handle))
+        except (PDFSyntaxError, PDFPasswordIncorrect, PDFTextExtractionNotAllowed) as exc:
+            raise ToolInputError(f"{path.name} cannot be read as a PDF: {exc or type(exc).__name__}",
+                                 remedy="Pass an unencrypted PDF file.") from exc
+        wrong = [n for n in pages or [] if not 1 <= n <= len(listed)]
+        if wrong:
+            raise ToolInputError(f"{path.name} has {len(listed)} page(s); there is no page {wrong[0]}.")
+        for number, pdf_page in enumerate(listed, 1):
+            if pages and number not in pages:
+                continue
+            manager = PDFResourceManager()
+            device = Device(manager)
+            PDFPageInterpreter(manager, device).process_page(pdf_page)
+            x0, y0, x1, y1 = device.page.bbox
+            page = Page(number, (x1 - x0) * PT, (y1 - y0) * PT)
+
+            def at(p, x0=x0, y1=y1):
+                return round((p[0] - x0) * PT, 4), round((y1 - p[1]) * PT, 4)
+
+            def walk(items):
+                for item in items:
+                    if isinstance(item, LTFigure):
+                        walk(item)
+                    elif isinstance(item, LTImage):
+                        page.images += 1
+                    elif isinstance(item, LTCurve):
+                        page.strokes.extend(_paths(item, at))
+
+            walk(device.page)
+            texts = []
+            for chars, fontsize, render, color in device.runs:
+                first, last = chars[0], chars[-1]
+                a, b, _, _, e, f = first.matrix
+                angle = round(math.degrees(math.atan2(b, a)) / 90) % 4 * 90
+                unit = math.hypot(a, b) * PT      # text space to mm; `adv` already includes the font size
+                size = unit * abs(fontsize)
+                le, lf = last.matrix[4], last.matrix[5]
+                x, y = at((e, f))
+                length = math.hypot(le - e, lf - f) * PT + abs(last.adv) * unit
+                texts.append(Text("".join(c.get_text() for c in chars), x, y, angle, size, length,
+                                  _color(color), render != 3))
+            page.texts = _join(texts)
+            out.append(page)
+    return out
+
+
+def _paths(item, at) -> list[Stroke]:
+    """One Stroke per subpath of a painted path."""
+    out: list[Stroke] = []
+    points: list[tuple[float, float]] = []
+    curved = False
+    color = _color(item.stroking_color if item.stroke else item.non_stroking_color)
+
+    def flush():
+        nonlocal points, curved
+        if len(points) > 1:
+            out.append(Stroke(points, item.linewidth * PT, color, bool(item.stroke), bool(item.fill), curved))
+        points, curved = [], False
+
+    for op in item.original_path or []:
+        kind, args = op[0], op[1:]
+        if kind == "m":
+            flush()
+            points = [at(args[0])]
+        elif kind == "l":
+            points.append(at(args[0]))
+        elif kind in "cvy" and points:
+            start = points[-1]
+            ctrl = [at(a) for a in args]
+            if kind == "v":
+                ctrl = [start, *ctrl]
+            elif kind == "y":
+                ctrl = [ctrl[0], ctrl[1], ctrl[1]]
+            points.extend(_bezier(start, *ctrl))
+            curved = True
+        elif kind == "h" and points and points[-1] != points[0]:
+            points.append(points[0])
+    flush()
+    return out

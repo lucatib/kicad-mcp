@@ -33,6 +33,7 @@ from . import access
 from . import cli as kcli
 from .altium import importer as _altium_importer
 from .orcad import importer as _orcad_importer
+from .pdf import importer as _pdf_importer
 from . import analysis, board_edit, circuit, copper, fab, finishing, freerouting, ibom, lcsc_import, revdiff, parts, project, hierarchy, notify, pcb_common, pcb_file, pcb_live, selection, units
 from .discovery import find_install, find_installs
 from .editor import SchematicEditor, add_decoupling_capacitors as _add_decoupling_capacitors
@@ -72,7 +73,7 @@ mcp = MCPServer(
         "export_pcb calls. Check with run_drc (schematic_parity) and check_dfm first. "
         "For real parts, stock and prices use search_parts, assign_lcsc_parts and "
         "price_bom; a part missing from KiCad's libraries comes in whole (symbol, "
-        "footprint, 3D) with import_lcsc_part. Altium and OrCAD Capture designs convert with import_altium and import_orcad. "
+        "footprint, 3D) with import_lcsc_part. Altium and OrCAD Capture designs convert with import_altium and import_orcad; a schematic that exists only as a PDF (from any CAD program) with import_pdf. "
         "To tidy a drawn schematic sheet: schematic_audit, then redraw_nets or move_symbols. "
         "To finish a routed board: add_teardrops, tune_length. To see what changed between "
         "two revisions (files or git revisions) use diff_revisions. "
@@ -1450,6 +1451,39 @@ def import_orcad(source: str, output_dir: str | None = None, project_name: str |
     """
     return _orcad_importer.convert(install(), source, output_dir=output_dir, project_name=project_name,
                                    overwrite=overwrite, board=board)
+
+
+@mcp.tool(annotations=EDIT)
+@tool_result
+def import_pdf(source: str, output_dir: str | None = None, project_name: str | None = None,
+               overwrite: bool = False, pages: list[int] | None = None, net_scope: str = "global") -> dict:
+    """Rebuild a KiCad project from a schematic PDF printed by any CAD program (Altium, KiCad, OrCAD, Eagle, ...). Works with KiCad closed.
+
+    For when the PDF is all there is. It needs a vector PDF, as CAD programs
+    print them; a scanned page is refused. The page's own grid is measured,
+    straight strokes on it are wires and pins, everything else is symbol
+    drawing; colour, where the PDF has it, tells wires apart for certain.
+    Parts get their designators, values, pin numbers and names from the text
+    beside them; ground and supply symbols, ports and net labels name nets;
+    junction dots and no-connect crosses are kept. Each part becomes a
+    symbol in the project library <name>.kicad_sym drawn as the PDF drew it,
+    placed where it stood, with the wiring on KiCad's 1.27 mm grid. One page
+    becomes the root sheet; several become sheets under a root.
+
+    `pages` picks pages (from 1); default all. `net_scope`: 'global' (default)
+    joins a net name used on several pages into one net, as flat designs
+    mean it; 'page' keeps plain labels to their page, for hierarchical ones.
+
+    `aligned` says KiCad's netlist of the written project equals the netlist
+    read from the page, pin by pin: that proves the writing, not the reading.
+    `to_review` lists what the reading was unsure of (parts without a
+    designator, unprinted pin numbers that had to be guessed, ground symbols
+    with no name). Hidden pins and footprints are not in a PDF. The project
+    goes to `output_dir` (default `<name>_kicad` beside the PDF), which must
+    be empty unless `overwrite`; the full report is `import_report.json` there.
+    """
+    return _pdf_importer.convert(install(), source, output_dir=output_dir, project_name=project_name,
+                                 overwrite=overwrite, pages=pages, net_scope=net_scope)
 
 
 # --- symbol libraries ----------------------------------------------------

@@ -167,7 +167,7 @@ before a tool changes or removes what a design already has.
 | Schematic, edit | `add_symbol_to_schematic`, `label_pins`, `set_symbol_fields`, `mark_pins_unused`, `rewire_power_symbol`, `move_symbol_fields`, `add_decoupling_capacitors`, `remove_symbols`, `disconnect_pins`, `rename_labels`, `edit_notes`, `route_nets`, `redraw_nets` (draw a drawn net again, shorter), `move_symbols` (move parts and keep every connection) |
 | Generation | `create_pinout_schematic` (MCU sheet from a firmware pin map) |
 | Libraries | `list_symbol_libraries`, `search_symbols`, `get_symbol_pins`, `create_library_symbol`, `search_footprints`, `get_library_footprint`, `create_library_footprint` |
-| Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included), `import_orcad` (Capture `.DSN` and Layout `.MAX` to a KiCad project, checked net by net) |
+| Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included), `import_orcad` (Capture `.DSN` and Layout `.MAX` to a KiCad project, checked net by net), `import_pdf` (a schematic PDF from any CAD program to a KiCad project) |
 | Escape hatch | `run_kicad_script` (stdio only, unless `--allow-script`) |
 
 Resources: `kicad://status`, `kicad://templates`, `kicad://fab-capabilities`,
@@ -243,6 +243,24 @@ Queries carry only the part number or value searched.
   names: ngspice would run any command in a `.control` block, so the tool
   writes the only one, and a block in the schematic's text is not run.
 - KiKit drives the panel; set `KICAD_MCP_KIKIT` if it is not on `PATH`.
+
+### Schematic PDFs
+
+`import_pdf` rebuilds a KiCad project when a schematic exists only as a PDF,
+whichever program printed it: it reads the drawing, not a file format. It
+needs a vector PDF (as CAD programs print them); scans are refused. The page's
+grid is measured, so the drawing's own pitch need not be KiCad's: straight
+strokes on that grid are wires and pins, anything else is symbol drawing, and
+where the PDF is coloured the wires' colour settles it. Designators, values,
+pin numbers and names come from the text beside each part; ground and supply
+symbols, ports and labels name nets; junction dots and no-connect crosses are
+kept. Each part becomes a project-library symbol drawn as the PDF drew it, at
+its place, with the wiring moved onto KiCad's 1.27 mm grid. KiCad's netlist of
+the result is compared with the netlist read from the page (which proves the
+writing, not the reading), and `to_review` lists what was uncertain: guessed
+pin numbers, parts without a designator, unnamed ground symbols. Hidden pins
+and footprints are not in a PDF. Text extraction uses
+[pdfminer.six](https://github.com/pdfminer/pdfminer.six) (MIT).
 
 ### OrCAD Capture and Layout
 
