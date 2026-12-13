@@ -1,6 +1,6 @@
 """What a client may reach: the script tool, and which folders the tools may touch.
 
-Two settings, both decided once when the server starts (see transport.parse):
+Settings decided once when the server starts (see transport.parse):
 
 - run_kicad_script runs arbitrary Python with the server's privileges. Over
   stdio the client is the person at the keyboard, so it stays on; over HTTP or
@@ -10,6 +10,8 @@ Two settings, both decided once when the server starts (see transport.parse):
   takes and the PCB it uses live to those folders and what is below them,
   symlinks resolved. With roots set the script tool is off by default too,
   since a script can open any file.
+- --require-live-placement makes place_footprints require the requested PCB to
+  be open in KiCad.
 
 Git revisions passed to diff_revisions as `old` are read from the repository
 of `new`, which is checked.
@@ -40,12 +42,14 @@ class PathOutsideRootsError(KicadMcpError):
 class Policy:
     script: bool = True
     roots: list[Path] = field(default_factory=list)
+    require_live_placement: bool = False
 
 
 POLICY = Policy()
 
 
-def configure(transport: str, roots: list[str] | None = None, allow_script: bool | None = None) -> Policy:
+def configure(transport: str, roots: list[str] | None = None, allow_script: bool | None = None,
+              *, require_live_placement: bool = False) -> Policy:
     """Set the process-wide policy; `allow_script` None means the default for the transport."""
     resolved = []
     for r in roots or []:
@@ -55,6 +59,7 @@ def configure(transport: str, roots: list[str] | None = None, allow_script: bool
         resolved.append(p)
     script = (transport == "stdio" and not resolved) if allow_script is None else allow_script
     POLICY.script, POLICY.roots = script, resolved
+    POLICY.require_live_placement = require_live_placement
     return POLICY
 
 
@@ -116,4 +121,5 @@ def check_call(fn, args: tuple, kwargs: dict) -> None:
 def describe() -> dict:
     """For kicad_status: what this server lets clients do."""
     return {"run_kicad_script": "enabled" if POLICY.script else "disabled",
-            "roots": [str(r) for r in POLICY.roots] or None}
+            "roots": [str(r) for r in POLICY.roots] or None,
+            "require_live_placement": POLICY.require_live_placement}

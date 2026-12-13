@@ -27,6 +27,8 @@ The resource URL must be https unless it is on loopback.
 What clients may reach (see access.py):
   --root DIR          limit every path a tool takes to DIR (repeatable;
                       KICAD_MCP_ROOTS, separated by os.pathsep)
+  --require-live-placement
+                      require place_footprints to edit the open PCB in KiCad
   --allow-script      offer run_kicad_script over HTTP/SSE or with --root
   --no-script         withdraw it over stdio too (KICAD_MCP_ENABLE_SCRIPT=0/1)
 """
@@ -56,6 +58,7 @@ class Options:
     oauth: OAuthConfig | None = None
     roots: list[str] = field(default_factory=list)
     allow_script: bool | None = None  # None: on for stdio without roots, else off
+    require_live_placement: bool = False
 
 
 def is_loopback(host: str) -> bool:
@@ -95,6 +98,8 @@ def parse(argv: list[str], env: dict[str, str] | None = None) -> Options:
     g = p.add_argument_group("What clients may reach")
     g.add_argument("--root", action="append", default=None, metavar="DIR",
                    help="only files and folders under DIR (repeatable)")
+    g.add_argument("--require-live-placement", action="store_true",
+                   help="require place_footprints to edit the open PCB in KiCad")
     s = g.add_mutually_exclusive_group()
     s.add_argument("--allow-script", dest="allow_script", action="store_const", const=True, default=None,
                    help="offer run_kicad_script (arbitrary Python) even over HTTP/SSE or with --root")
@@ -109,6 +114,7 @@ def parse(argv: list[str], env: dict[str, str] | None = None) -> Options:
     opts = Options(transport, a.host, a.port, "/" + a.path.strip("/"), a.token)
     roots = a.root if a.root is not None else [r for r in env.get("KICAD_MCP_ROOTS", "").split(os.pathsep) if r]
     opts.roots = roots
+    opts.require_live_placement = a.require_live_placement
     opts.allow_script = a.allow_script
     if opts.allow_script is None and env.get("KICAD_MCP_ENABLE_SCRIPT") in ("0", "1"):
         opts.allow_script = env["KICAD_MCP_ENABLE_SCRIPT"] == "1"
