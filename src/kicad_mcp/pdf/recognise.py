@@ -615,8 +615,9 @@ class _Recogniser:
     def _apart(self, p: P, q: P) -> bool:
         """Whether the marks at p and at q belong to different symbols."""
         eps = 0.1 * self.g
-        at_p = [s for s in self.art if stroke_dist(p, s) < eps]
-        at_q = [s for s in self.art if stroke_dist(q, s) < eps]
+        marks = self.art + [Stroke([a, b]) for a, b in self.leads]
+        at_p = [s for s in marks if stroke_dist(p, s) < eps]
+        at_q = [s for s in marks if stroke_dist(q, s) < eps]
         return bool(at_p and at_q) and box_gap(bounds(at_p), bounds(at_q)) > 1.5 * self.g
 
     def pins_by_colour(self) -> None:
@@ -628,7 +629,42 @@ class _Recogniser:
         eps = 0.1 * self.g
         own = [(a, b) for a, b, sure in self.cond if not sure] + self.leads
         wires = [(a, b) for a, b, sure in self.cond if sure]
+        # Plotters can split a pin into several collinear strokes before its body.
+        changed = True
+        while changed:
+            changed = False
+            for i, (a, b) in enumerate(own):
+                for j in range(i + 1, len(own)):
+                    c, d = own[j]
+                    match = next(((p, q, v) for p, q in ((a, b), (b, a))
+                                  for u, v in ((c, d), (d, c)) if math.dist(p, u) < eps), None)
+                    if match is None:
+                        continue
+                    p, q, v = match
+                    if self._apart(q, v):
+                        continue
+                    if seg_dist(p, q, v) > eps or any(stroke_dist(p, s) < eps for s in self.art):
+                        continue
+                    if any(seg_dist(p, x, y) < eps for k, (x, y) in enumerate(own) if k not in (i, j)):
+                        continue
+                    if any(seg_dist(p, *w) < eps for w in wires):
+                        continue
+                    own[i] = (q, v)
+                    own.pop(j)
+                    changed = True
+                    break
+                if changed:
+                    break
         met = set(self.out.no_connects) | self.dots | {p.pins[0].at for p in self.ladders}
+        for k, (a, b) in enumerate(own):
+            for inner, outer in ((a, b), (b, a)):
+                if not any(stroke_dist(inner, s) < eps for s in self.art):
+                    continue
+                contacts = [p for w in wires for p in w if seg_dist(p, inner, outer) < eps
+                            and eps < math.dist(p, inner) < math.dist(inner, outer) - eps]
+                if contacts:
+                    own[k] = (inner, min(contacts, key=lambda p: math.dist(p, inner)))
+                    break
 
         def on(p, s):
             """p rests on the stroke s: a lead may stop at a thick bar's edge, not its middle line."""
@@ -660,6 +696,15 @@ class _Recogniser:
                               if j != k and min(math.dist(v, outer), math.dist(w, outer)) < eps]
                     stubs = [s for s in there if len(s.points) == 2 and straight(s) and
                              abs((s.points[1][0] - s.points[0][0]) * (b[1] - a[1]) - (s.points[1][1] - s.points[0][1]) * (b[0] - a[0])) < 1e-3]
+                    tips = [max(s.points, key=lambda p: math.dist(p, outer)) for s in there]
+                    chevron = len(there) == 2 and all(len(s.points) == 2 for s in there) and \
+                        all(eps < math.dist(p, outer) < 2 * self.g and
+                            (p[0] - outer[0]) * (inner[0] - outer[0]) +
+                            (p[1] - outer[1]) * (inner[1] - outer[1]) < 0 for p in tips) and \
+                        abs(math.dist(tips[0], outer) - math.dist(tips[1], outer)) < eps
+                    if chevron:
+                        chosen = (self.snap(outer), inner)
+                        break
                     if stubs and len(stubs) == len(there) == 1:
                         tip = max(stubs[0].points, key=lambda v: math.dist(v, outer))
                         beyond, there = [tip], []

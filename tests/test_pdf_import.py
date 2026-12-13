@@ -21,6 +21,42 @@ G = 7.2          # the drawing's grid: 0.1 in, in points
 H = 300          # page height in points
 
 
+def test_short_glyph_followed_by_field_gap_splits_text():
+    from types import SimpleNamespace
+    chars = [SimpleNamespace(matrix=(0.02, 0, 0, 0.02, x, 0), adv=180)
+             for x in (0, 3.6, 10.8, 14.4)]
+    assert reader._pieces(chars, 327) == [chars[:2], chars[2:]]
+
+
+@pytest.mark.parametrize("arrow", [False, True])
+def test_coloured_pin_with_split_stem_or_touching_arrow(arrow):
+    a = recognise._Recogniser(reader.Page(1, 100, 100))
+    a.g, a.x0, a.y0, a.wire_color = 1, 0, 0, (0, 1, 0)
+    a.out = recognise.Circuit(a.page, 1)
+    a.dots, a.ladders, a.leads = set(), [], []
+    a.art = [reader.Stroke([(4, -1), (4, 1)])]
+    if arrow:
+        a.art += [reader.Stroke([(0, 0), (-1, y)]) for y in (-1, 1)]
+        a.cond = [((0, 0), (4, 0), False)]
+    else:
+        a.cond = [((-2, 0), (0, 0), True), ((0, 0), (2, 0), False),
+                  ((2, 0), (4, 0), False)]
+    a.pins_by_colour()
+    assert a.pins == [((0, 0), (4, 0))]
+
+
+def test_overlapping_pins_stop_at_the_wire_junction():
+    a = recognise._Recogniser(reader.Page(1, 100, 100))
+    a.g, a.x0, a.y0, a.wire_color = 1, 0, 0, (0, 1, 0)
+    a.out = recognise.Circuit(a.page, 1)
+    a.dots, a.ladders, a.leads = {(2, 0)}, [], []
+    a.art = [reader.Stroke([(x, -1), (x, 1)]) for x in (0, 4)]
+    a.cond = [((0, 0), (3, 0), False), ((4, 0), (2, 0), False),
+              ((2, 0), (2, 3), True)]
+    a.pins_by_colour()
+    assert set(a.pins) == {((2, 0), (0, 0)), ((2, 0), (4, 0))}
+
+
 def test_local_label_matches_power_name_on_same_sheet_only():
     def circuit(number, kind):
         c = recognise.Circuit(reader.Page(number, 100, 100), 1)

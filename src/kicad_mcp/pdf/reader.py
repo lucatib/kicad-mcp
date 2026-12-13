@@ -110,7 +110,7 @@ def _pieces(chars: list, fontsize: float) -> list[list]:
         a, b = prev.matrix[0], prev.matrix[1]
         em = math.hypot(a, b) * abs(fontsize)                  # the font size, in the page's units
         step = math.hypot(c.matrix[4] - prev.matrix[4], c.matrix[5] - prev.matrix[5])
-        if em and step > 1.2 * em:
+        if em and (step > 1.2 * em or step - abs(prev.adv) * math.hypot(a, b) > 0.5 * em):
             out.append([c])
         else:
             out[-1].append(c)
