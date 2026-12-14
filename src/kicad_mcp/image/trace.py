@@ -570,22 +570,27 @@ def _frame(out: list[Stroke]) -> list[Stroke]:
 
 def _thin(mask: np.ndarray) -> np.ndarray:
     """Guo-Hall thinning: one-pixel-wide centre lines. (Zhang-Suen erases thick slanted lines whole.)"""
+    # Only inked pixels can be removed, and a page is mostly paper: each step looks at the neighbours
+    # of the pixels still inked (gathered before any is removed, so the step stays parallel), not at
+    # the whole page.
     img = np.pad(mask.astype(bool), 1)
+    ys, xs = np.nonzero(img)
     while True:
         changed = False
         for step in (0, 1):
-            p2, p3, p4 = img[:-2, 1:-1], img[:-2, 2:], img[1:-1, 2:]
-            p5, p6, p7 = img[2:, 2:], img[2:, 1:-1], img[2:, :-2]
-            p8, p9 = img[1:-1, :-2], img[:-2, :-2]
+            up, down, left, right = ys - 1, ys + 1, xs - 1, xs + 1
+            p2, p3, p4 = img[up, xs], img[up, right], img[ys, right]
+            p5, p6, p7 = img[down, right], img[down, xs], img[down, left]
+            p8, p9 = img[ys, left], img[up, left]
             c = ((~p2 & (p3 | p4)).astype(np.uint8) + (~p4 & (p5 | p6)) + (~p6 & (p7 | p8)) + (~p8 & (p9 | p2)))
             n1 = (p9 | p2).astype(np.uint8) + (p3 | p4) + (p5 | p6) + (p7 | p8)
             n2 = (p2 | p3).astype(np.uint8) + (p4 | p5) + (p6 | p7) + (p8 | p9)
             n = np.minimum(n1, n2)
             m = ((p6 | p7 | ~p9) & p8) if step == 0 else ((p2 | p3 | ~p5) & p4)
-            centre = img[1:-1, 1:-1]
-            gone = centre & (c == 1) & (n >= 2) & (n <= 3) & ~m
+            gone = (c == 1) & (n >= 2) & (n <= 3) & ~m
             if gone.any():
-                centre[gone] = False
+                img[ys[gone], xs[gone]] = False
+                ys, xs = ys[~gone], xs[~gone]
                 changed = True
         if not changed:
             return img[1:-1, 1:-1].copy()

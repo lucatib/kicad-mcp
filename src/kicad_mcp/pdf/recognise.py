@@ -104,6 +104,25 @@ def seg_dist(p: P, a: P, b: P) -> float:
     return math.hypot(p[0] - a[0] - t * dx, p[1] - a[1] - t * dy)
 
 
+class SegIndex:
+    """Segments, for asking which may lie within a distance of a point without measuring every one.
+
+    near() is a bounding-box test, never stricter than the distance itself: a segment it leaves out
+    is farther than `tol` from the point, so seg_dist need only be taken on the ones it returns."""
+
+    def __init__(self, segments):
+        self.segments = list(segments)
+        a = np.array([s[0] for s in self.segments], float).reshape(-1, 2)
+        b = np.array([s[1] for s in self.segments], float).reshape(-1, 2)
+        self.lo, self.hi = np.minimum(a, b), np.maximum(a, b)
+
+    def near(self, p: P, tol: float) -> list:
+        t = tol * 1.001 + 1e-9
+        hit = (self.lo[:, 0] - t <= p[0]) & (p[0] <= self.hi[:, 0] + t) \
+            & (self.lo[:, 1] - t <= p[1]) & (p[1] <= self.hi[:, 1] + t)
+        return [self.segments[k] for k in np.flatnonzero(hit)]
+
+
 def stroke_dist(p: P, s: Stroke) -> float:
     return min(seg_dist(p, a, b) for a, b in zip(s.points, s.points[1:]))
 
@@ -142,8 +161,15 @@ def find_grid(points: list[P]) -> tuple[float, float, float]:
     xs, ys = np.array([p[0] for p in points]), np.array([p[1] for p in points])
     pitches = np.arange(0.4, 4.0, 0.0005)
     # How sharply each axis repeats at a pitch: 1 when every coordinate agrees modulo the pitch.
+    # Drawings repeat coordinates (every wire end, every pin on a row): each distinct value is
+    # weighed by how often it occurs, so thousands of points cost what a few hundred do.
     turns = 2j * np.pi / pitches[:, None]
-    strength = np.minimum(abs(np.exp(turns * xs).mean(axis=1)), abs(np.exp(turns * ys).mean(axis=1)))
+
+    def agreement(v):
+        values, counts = np.unique(v, return_counts=True)
+        return abs(np.exp(turns * values) @ counts) / len(v)
+
+    strength = np.minimum(agreement(xs), agreement(ys))
     # A grid's halves and thirds repeat as sharply as the grid itself, so the largest pitch wins.
     good = np.flatnonzero(strength >= max(0.6, strength.max() - 0.12))
     if not len(good):
@@ -417,6 +443,14 @@ class _Recogniser:
             changed = False
             tips = [p for s in self.art if not s.closed for p in (s.points[0], s.points[-1])]
             ends = [p for p in tips if not self.on_grid(p)]
+            end_xy = np.array(ends, float).reshape(-1, 2)
+
+            def ends_by(a, b):
+                """The ends that may lie within eps of segment a-b: its box grown by eps (never stricter)."""
+                t = eps * 1.001 + 1e-9
+                hit = (min(a[0], b[0]) - t <= end_xy[:, 0]) & (end_xy[:, 0] <= max(a[0], b[0]) + t) \
+                    & (min(a[1], b[1]) - t <= end_xy[:, 1]) & (end_xy[:, 1] <= max(a[1], b[1]) + t)
+                return [ends[k] for k in np.flatnonzero(hit)]
 
             def closes(p, k):
                 """p is a symbol stroke's end, and no other grid line or junction is there."""
@@ -448,7 +482,7 @@ class _Recogniser:
                 if sure:
                     continue
                 if closes(a, k) and closes(b, k) and joined(a, b) or \
-                        any(seg_dist(p, a, b) < eps and min(math.dist(p, a), math.dist(p, b)) > eps for p in ends):
+                        any(seg_dist(p, a, b) < eps and min(math.dist(p, a), math.dist(p, b)) > eps for p in ends_by(a, b)):
                     self.art.append(Stroke([a, b]))
                     self.cond.pop(k)
                     changed = True
@@ -1720,8 +1754,10 @@ class _Recogniser:
                         and not any(n.at == pin.at for n in out.names) \
                         and not any(seg_dist(pin.at, *w) < 0.02 * g for w in out.wires):
                     pin.kind = "no_connect"
+        wire_index = SegIndex(out.wires)
         for p in self.dots | set(ends):
-            through = sum(1 for a, b in out.wires if p not in (a, b) and seg_dist(p, a, b) < 0.02 * g)
+            through = sum(1 for a, b in wire_index.near(p, 0.02 * g)
+                          if p not in (a, b) and seg_dist(p, a, b) < 0.02 * g)
             if (p in self.dots and through + ends[p] > 1) or (through and ends[p]) or ends[p] > 2:
                 out.junctions.append(p)
         for b in out.parts:

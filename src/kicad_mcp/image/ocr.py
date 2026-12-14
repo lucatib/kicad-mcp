@@ -37,6 +37,30 @@ def _engine():
     return rapidocr.RapidOCR()
 
 
+def _recognise(crops: list[np.ndarray]) -> list[tuple[str, float]]:
+    """Read each crop as one line of text, as engine(crop, use_det=False, use_cls=False) would, in batches.
+
+    The recogniser pads every image of a batch to the widest of the batch, or to its own standard
+    width if none is wider. Crops no wider than that standard go through it together, so each sees
+    exactly the input it would alone; a wider crop is read by itself, as before."""
+    if not crops:
+        return []
+    engine = _engine()
+    rec = engine.text_rec
+    _, img_h, img_w = rec.rec_image_shape[:3]
+    standard = img_w / img_h
+    images = [engine.preprocess(engine.load_img(c))[0] for c in crops]
+    out: list[tuple[str, float]] = [("", 0.0)] * len(images)
+    narrow = [k for k, im in enumerate(images) if im.shape[1] / im.shape[0] <= standard]
+    if narrow:
+        for k, res in zip(narrow, rec([images[k] for k in narrow])[0]):
+            out[k] = (res[0], float(res[1]))
+    for k in sorted(set(range(len(images))) - set(narrow)):
+        res = rec([images[k]])[0][0]
+        out[k] = (res[0], float(res[1]))
+    return out
+
+
 def line_mask(r: Raster) -> np.ndarray:
     """Ink that belongs to long level or upright runs: wires, pins, outlines."""
     cv2 = need("cv2", "opencv-python")
@@ -199,13 +223,9 @@ def _lone_glyphs(r: Raster, glyphs, lines, words, cv2, scores=None):
             groups.append(list(b))
     out = []
     pad = max(2, int(0.4 * cap))
-    h, w = r.gray.shape
-    for x0, y0, x1, y1 in groups:
-        crop = r.gray[max(0, y0 - pad):y1 + pad, max(0, x0 - pad):x1 + pad]
-        result, _ = _engine()(crop, use_det=False, use_cls=False)
-        if not result:
-            continue
-        text, score = result[0][0].strip(), float(result[0][1])
+    crops = [r.gray[max(0, y0 - pad):y1 + pad, max(0, x0 - pad):x1 + pad] for x0, y0, x1, y1 in groups]
+    for (x0, y0, x1, y1), (text, score) in zip(groups, _recognise(crops)):
+        text = text.strip()
         if score >= LONE_SCORE and text and all(ch.isalnum() or ch in "+-_~" for ch in text) \
                 and any(ch.isalnum() for ch in text):
             out.append((text, 0, (int(x0), int(y0), int(x1), int(y1))))

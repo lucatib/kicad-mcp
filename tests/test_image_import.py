@@ -394,3 +394,51 @@ def test_connections_are_right_or_the_page_is_not_written(crossing_renders, real
         return
     if importer._accepted(c, r):
         assert joined(c) == CROSSING_NETS
+
+
+def _dense_guo_hall(mask):
+    """Guo-Hall thinning over the whole picture at once: what trace._thin must give, faster."""
+    img = np.pad(mask.astype(bool), 1)
+    while True:
+        changed = False
+        for step in (0, 1):
+            p2, p3, p4 = img[:-2, 1:-1], img[:-2, 2:], img[1:-1, 2:]
+            p5, p6, p7 = img[2:, 2:], img[2:, 1:-1], img[2:, :-2]
+            p8, p9 = img[1:-1, :-2], img[:-2, :-2]
+            c = ((~p2 & (p3 | p4)).astype(np.uint8) + (~p4 & (p5 | p6)) + (~p6 & (p7 | p8)) + (~p8 & (p9 | p2)))
+            n = np.minimum((p9 | p2).astype(np.uint8) + (p3 | p4) + (p5 | p6) + (p7 | p8),
+                           (p2 | p3).astype(np.uint8) + (p4 | p5) + (p6 | p7) + (p8 | p9))
+            m = ((p6 | p7 | ~p9) & p8) if step == 0 else ((p2 | p3 | ~p5) & p4)
+            centre = img[1:-1, 1:-1]
+            gone = centre & (c == 1) & (n >= 2) & (n <= 3) & ~m
+            if gone.any():
+                centre[gone] = False
+                changed = True
+        if not changed:
+            return img[1:-1, 1:-1].copy()
+
+
+def test_thinning_only_inked_pixels_gives_the_same_lines():
+    import cv2
+    rng = np.random.default_rng(0)
+    for _ in range(150):
+        h, w = (int(v) for v in rng.integers(5, 80, 2))
+        m = np.zeros((h, w), np.uint8)
+        for _ in range(int(rng.integers(1, 8))):
+            a = (int(rng.integers(0, w)), int(rng.integers(0, h)))
+            b = (int(rng.integers(0, w)), int(rng.integers(0, h)))
+            cv2.line(m, a, b, 1, int(rng.integers(1, 9)))
+        if rng.random() < 0.3:
+            m |= (rng.random((h, w)) < 0.3).astype(np.uint8)
+        assert (trace._thin(m.astype(bool)) == _dense_guo_hall(m.astype(bool))).all()
+
+
+def test_segment_index_never_leaves_out_a_near_segment():
+    rng = np.random.default_rng(2)
+    segs = [((float(a), float(b)), (float(c), float(d))) for a, b, c, d in rng.uniform(0, 50, (300, 4))]
+    segs += [((5.0, 5.0), (5.0, 5.0)), ((10.0, 3.0), (20.0, 3.0))]      # a point, and a level line
+    index = recognise.SegIndex(segs)
+    for p in [tuple(map(float, q)) for q in rng.uniform(-5, 55, (300, 2))] + [(15.0, 3.0), (5.0, 5.0)]:
+        for tol in (0.01, 0.5, 3.0):
+            near = set(index.near(p, tol))
+            assert {s for s in segs if recognise.seg_dist(p, *s) < tol} <= near
