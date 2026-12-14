@@ -1,0 +1,31 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.lucatib/kicad-mcp",
+  "title": "KiCad",
+  "description": "KiCad 10: schematics, PCB editing, autorouting, DRC/DFM, real parts and prices, fab files, imports",
+  "repository": {
+    "url": "https://github.com/lucatib/kicad-mcp",
+    "source": "github"
+  },
+  "websiteUrl": "https://github.com/lucatib/kicad-mcp",
+  "version": "0.4.1",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "qbtapp-kicad-mcp",
+      "version": "0.4.1",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "KICAD_MCP_KICAD_ROOT",
+          "description": "Folder of the KiCad 10 install that contains bin; leave empty to detect it",
+          "isRequired": false,
+          "format": "filepath"
+        }
+      ]
+    }
+  ]
+}

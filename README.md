@@ -1,5 +1,7 @@
 # kicad-mcp
 
+<!-- mcp-name: io.github.lucatib/kicad-mcp -->
+
 An MCP server for **KiCad 10** on Windows, Linux and macOS, covering the whole
 path from an idea to the files a fab needs:
 - new projects from KiCad's templates, schematic editing across hierarchical
@@ -25,6 +27,15 @@ Each tool's full behaviour is in its description, which the client reads. This
 file covers installing it and what is worth knowing up front.
 
 ## Install
+
+The package is `qbtapp-kicad-mcp` on PyPI and `io.github.lucatib/kicad-mcp` in the
+MCP Registry, so clients with an MCP catalogue (VS Code's `@mcp` search, for
+one) install it with `uvx qbtapp-kicad-mcp`. That Python has no `pcbnew`: schematic
+tools, live boards (KiCad open with the PCB editor) and `kicad-cli` work, while
+tools that read or write a board file on their own report that `pcbnew` is
+missing. For everything, install it into KiCad's Python as below.
+
+### Into KiCad's Python
 
 `pcbnew` loads only in KiCad's own Python, so the venv is built from that
 interpreter (with `--system-site-packages`). Then `pip` adds `kipy` and the MCP

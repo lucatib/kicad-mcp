@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "kicad-mcp"
+name = "qbtapp-kicad-mcp"
 version = "0.4.1"
 description = "MCP server for KiCad 10: schematic and PCB editing, autorouting, design checks, real parts and prices, manufacturing files, Altium and OrCAD import, schematic PDFs and images"
 readme = "README.md"
@@ -24,7 +24,13 @@ dev = ["pytest>=8.0", "pytest-xdist>=3.6"]
 # import_image and import_pdf_image; rapidocr-onnxruntime has no wheels for Python 3.13 and later
 image = ["opencv-python==5.1.0.95", "rapidocr-onnxruntime==1.4.4", "pypdfium2==5.15.2"]
 
+[project.urls]
+Homepage = "https://github.com/lucatib/kicad-mcp"
+Issues = "https://github.com/lucatib/kicad-mcp/issues"
+
 [project.scripts]
+# `uvx qbtapp-kicad-mcp` runs the command named like the package
+qbtapp-kicad-mcp = "kicad_mcp.__main__:main"
 kicad-mcp = "kicad_mcp.__main__:main"
 
 [tool.hatch.build.targets.wheel]
