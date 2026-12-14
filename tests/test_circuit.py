@@ -196,3 +196,25 @@ def test_symbols_and_netlist_cover_every_sheet(tmp_path):
     netlist = server.schematic_netlist(str(root), reference="R*", limit=1)
     assert netlist["component_count"] == 2 and len(netlist["components"]) == 1 and netlist["truncated"]
     assert not root.with_suffix(".net.xml").exists()  # exported to a temporary folder
+
+
+def test_netlist_cache_sees_sheets_in_other_folders(tmp_path):
+    """Editing a sub-sheet in a folder of its own, or outside the project, changes the cache key."""
+    proj, common = tmp_path / "proj", tmp_path / "common"
+    (proj / "sheets").mkdir(parents=True)
+    common.mkdir()
+    root = proj / "top.kicad_sch"
+    root.write_text('(kicad_sch (sheet (property "Sheetname" "A") (property "Sheetfile" "sheets/a.kicad_sch"))'
+                    ' (sheet (property "Sheetname" "B") (property "Sheetfile" "../common/b.kicad_sch")))')
+    a = proj / "sheets" / "a.kicad_sch"
+    a.write_text('(kicad_sch (sheet (property "Sheetfile" "c.kicad_sch")))')
+    c = proj / "sheets" / "c.kicad_sch"
+    c.write_text("(kicad_sch)")
+    b = common / "b.kicad_sch"
+    b.write_text("(kicad_sch)")
+    before = circuit._stamp(root.resolve())
+    assert {Path(p).name for p, _ in before} == {"top.kicad_sch", "a.kicad_sch", "b.kicad_sch", "c.kicad_sch"}
+    for sheet in (c, b):
+        stamp = circuit._stamp(root.resolve())
+        sheet.write_text("(kicad_sch (wire))")
+        assert circuit._stamp(root.resolve()) != stamp

@@ -96,8 +96,13 @@ def _blank(install, folder: Path, name: str, title: str, company: str, rev: str,
 
 
 def _from_template(install, folder: Path, name: str, template: str) -> list[str]:
-    src = template_root(install) / template
-    if not src.is_dir() or not list(src.glob("*.kicad_pro")):
+    root = template_root(install)
+    src = root / template
+    # a template is a folder of KiCad's own, named as list_templates names it: never a path elsewhere
+    # (an absolute path or ".." would copy any project folder on disk past the --root limits)
+    named = template not in (".", "..") and not any(c in template for c in "/\\:")
+    if not named or not src.resolve().is_relative_to(root.resolve()) or not src.is_dir() \
+            or not list(src.glob("*.kicad_pro")):
         names = [t["name"] for t in list_templates(install)]
         raise ToolInputError(f"No KiCad template {template!r}.", remedy="Templates: " + ", ".join(names))
     old = next(src.glob("*.kicad_pro")).stem

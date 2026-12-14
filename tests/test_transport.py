@@ -61,3 +61,25 @@ def test_bearer_token_guard():
     assert _call(app, [(b"authorization", b"Bearer wrong")])[0]["status"] == 401
     assert _call(app, [(b"authorization", b"Bearer s3cret")])[0]["status"] == 200
     assert len(reached) == 1
+
+
+_INIT = {"jsonrpc": "2.0", "id": 1, "method": "initialize",
+         "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}}}
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "127.1.2.3", "::1"])
+def test_every_loopback_host_refuses_a_rebound_name(host):
+    """No token on loopback, so a web page reaching it by DNS rebinding (a foreign Host) must be refused."""
+    from starlette.testclient import TestClient
+
+    from kicad_mcp import server
+    opts = transport.parse(["--http", "--host", host], env={})
+    assert opts.token is None
+    url = f"http://[{host}]:8765" if ":" in host else f"http://{host}:8765"
+    with TestClient(transport.build_app(server.mcp, opts), base_url=url) as c:
+        accept = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+        bad = c.post("/mcp", json=_INIT, headers={**accept, "Host": "evil.example:8765",
+                                                  "Origin": "http://evil.example:8765"})
+        assert bad.status_code == 421
+        good = c.post("/mcp", json=_INIT, headers=accept)
+        assert good.status_code == 200, good.text

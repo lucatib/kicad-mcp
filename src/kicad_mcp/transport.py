@@ -161,6 +161,16 @@ class BearerAuth:
         await send({"type": "http.response.body", "body": b'{"error":"missing or wrong bearer token"}'})
 
 
+def loopback_security(host: str):
+    """Host/Origin checks for a server on loopback: the address it listens on, and the usual local names."""
+    from mcp.server.transport_security import TransportSecuritySettings  # noqa: PLC0415
+    bare = host.strip("[]")
+    names = {"127.0.0.1", "localhost", "[::1]", f"[{bare}]" if ":" in bare else bare}
+    return TransportSecuritySettings(enable_dns_rebinding_protection=True,
+                                     allowed_hosts=sorted(f"{n}:*" for n in names),
+                                     allowed_origins=sorted(f"http://{n}:*" for n in names))
+
+
 def enable_oauth(server, cfg: OAuthConfig, verifier: OAuthVerifier | None = None) -> OAuthVerifier:
     """Make `server` an OAuth resource server: bearer checks, 401 challenges, RFC 9728 metadata."""
     from mcp.server.auth.settings import AuthSettings  # noqa: PLC0415
@@ -177,8 +187,13 @@ def build_app(server, opts: Options, verifier: OAuthVerifier | None = None):
     from mcp.server.transport_security import TransportSecuritySettings  # noqa: PLC0415
     if opts.oauth:
         enable_oauth(server, opts.oauth, verifier)
-    security = None
-    if not is_loopback(opts.host):
+    if is_loopback(opts.host):
+        # On loopback no token is asked for, so the Host and Origin checks are the guard against a
+        # web page reaching the server through DNS rebinding. The SDK turns them on only for
+        # 127.0.0.1, localhost and ::1; any other loopback address (127.0.0.2, ::ffff:127.0.0.1)
+        # would be left open, so they are set here for every loopback host.
+        security = loopback_security(opts.host)
+    else:
         # off loopback the Host header is whatever name clients use; the token is the guard
         security = TransportSecuritySettings(enable_dns_rebinding_protection=False)
     if opts.transport == "sse":

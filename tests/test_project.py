@@ -110,3 +110,15 @@ def test_annotate_writes_nothing_if_a_sheet_changed_meanwhile(install, tmp_path,
     with pytest.raises(StaleSchematicError):
         project.annotate(root, reset=True)
     assert root.read_text() == before
+
+
+@pytest.mark.parametrize("template", ["..", "../template/RaspberryPi-HAT", "PATH"])
+def test_a_template_is_never_a_path_elsewhere(install, tmp_path, template):
+    """An absolute path or .. would copy a project folder from anywhere on disk, past --root."""
+    elsewhere = tmp_path / "secret"
+    elsewhere.mkdir()
+    (elsewhere / "x.kicad_pro").write_text("{}")
+    out = tmp_path / "out"
+    with pytest.raises(ToolInputError):
+        project.create_project(install, out, "p", template=str(elsewhere) if template == "PATH" else template)
+    assert not (out / "x.kicad_pro").exists()

@@ -120,14 +120,41 @@ class Circuit:
 _CACHE: dict[tuple, Circuit] = {}
 
 
+def _stamp(src: Path) -> tuple:
+    """What the cached netlist depends on: every sheet of the hierarchy, wherever its file is.
+
+    Sub-sheets often live in a folder of their own (sheets/power.kicad_sch) or outside the
+    project folder (../common/psu.kicad_sch), so the sheets are found from the root sheet's
+    (sheetfile ...) entries, followed down the hierarchy, not from the root sheet's folder."""
+    seen: dict[Path, int] = {}
+    todo = [src]
+    while todo:
+        p = todo.pop()
+        if p in seen:
+            continue
+        try:
+            st = p.stat()
+            text = p.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            seen[p] = -1
+            continue
+        seen[p] = st.st_mtime_ns ^ st.st_size
+        for m in _SHEETFILE.finditer(text):
+            name = m.group(1).replace("\\\\", "\\").replace("\\\"", "\"")
+            todo.append((p.parent / name).resolve())
+    return tuple(sorted((str(k), v) for k, v in seen.items()))
+
+
+_SHEETFILE = re.compile(r'\(property\s+"Sheetfile"\s+"((?:[^"\\]|\\.)*)"')
+
+
 def load(install, schematic: str | Path, variant: str | None = None) -> Circuit:
     """The netlist of `schematic` (its whole hierarchy), cached until a .kicad_sch beside it changes."""
     src = Path(schematic).resolve()
     if not src.is_file() or src.suffix != ".kicad_sch":
         raise ToolInputError(f"Not a schematic file: {schematic}",
                              remedy="Pass the project's root .kicad_sch (find_project_files lists it).")
-    stamp = max((p.stat().st_mtime_ns for p in src.parent.glob("*.kicad_sch")), default=0)
-    key = (str(src), variant, stamp)
+    key = (str(src), variant, _stamp(src))
     if key in _CACHE:
         return _CACHE[key]
     with tempfile.TemporaryDirectory(prefix="kicad-mcp-netlist-") as tmp:
