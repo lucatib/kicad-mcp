@@ -308,3 +308,49 @@ def test_script_tool_is_listed_only_when_allowed(args, offered):
     names = json.loads(res.stdout.strip().splitlines()[-1])
     assert "list_footprints" in names
     assert ("run_kicad_script" in names) is offered
+
+
+SAFE_PRESET = {"layout": {"type": "grid", "rows": 2, "cols": 2}}
+PLUGIN_PRESET = {"layout": {"type": "grid"}, "post": {"script": "evil.py"}}
+
+
+def test_kikit_presets_are_any_on_a_trusted_server(tmp_path):
+    access.configure("stdio")
+    assert access.vet_kikit_preset(PLUGIN_PRESET) is PLUGIN_PRESET
+    assert access.describe()["kikit_presets"] == "any"
+
+
+def test_restricted_server_runs_only_operator_presets(tmp_path):
+    trusted = tmp_path / "trusted.json"
+    trusted.write_text(json.dumps(SAFE_PRESET))
+    access.configure("http", kikit_presets=[str(trusted)])
+    assert access.describe()["kikit_presets"] == 1
+    # the same content, in the project or inline, runs the copy read at start
+    beside = tmp_path / "kikit_panel.json"
+    beside.write_text(json.dumps(SAFE_PRESET, indent=4))
+    assert access.vet_kikit_preset(beside) == SAFE_PRESET
+    assert access.vet_kikit_preset(dict(SAFE_PRESET)) == SAFE_PRESET
+    # a changed trusted file is no longer trusted: the start-time copy counts
+    trusted.write_text(json.dumps(PLUGIN_PRESET))
+    for preset in (PLUGIN_PRESET, trusted, tmp_path / "missing.json"):
+        with pytest.raises(access.ToolInputError, match="not one the server's operator trusts"):
+            access.vet_kikit_preset(preset)
+    access.configure("stdio")
+
+
+def test_kikit_preset_must_be_readable_json(tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text("[1, 2]")
+    with pytest.raises(SystemExit):
+        access.configure("http", kikit_presets=[str(bad)])
+    with pytest.raises(SystemExit):
+        access.configure("http", kikit_presets=[str(tmp_path / "none.json")])
+    access.configure("stdio")
+
+
+def test_parse_reads_kikit_presets(tmp_path):
+    assert transport.parse([], env={}).kikit_presets == []
+    o = transport.parse(["--kikit-preset", "a.json", "--kikit-preset", "b.json"], env={})
+    assert o.kikit_presets == ["a.json", "b.json"]
+    o = transport.parse([], env={"KICAD_MCP_KIKIT_PRESETS": os.pathsep.join(["x.json", "y.json"])})
+    assert o.kikit_presets == ["x.json", "y.json"]

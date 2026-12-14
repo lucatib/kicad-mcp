@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -133,3 +134,46 @@ def test_schematic_control_block_is_dropped():
     deck = "R1 a 0 1k\n.control\nshell id\n.endc\nV1 a 0 1"
     body, n = analysis._CONTROL_BLOCK.subn("", deck)
     assert n == 1 and "shell" not in body and "V1 a 0 1" in body
+
+
+def test_included_control_blocks_are_found(tmp_path):
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "ok.lib").write_text(".model D1 D(Is=1e-14)\n.include deep.lib\n")
+    (tmp_path / "models" / "deep.lib").write_text(".subckt X a b\n.ends\n.control\nshell id\n.endc\n")
+    (tmp_path / "clean.lib").write_text(".model D2 D\n")
+    deck = '.include "models/ok.lib"\n.lib clean.lib\nR1 a 0 1k\n'
+    found = analysis._included_control(deck, tmp_path)
+    assert [Path(f).name for f in found] == ["deep.lib"]
+    assert analysis._included_control(".include clean.lib\n.lib missing.lib typ\n", tmp_path) == []
+
+
+@pytest.mark.skipif(not shutil.which("ngspice"), reason="ngspice not installed")
+def test_project_spiceinit_is_not_run(tmp_path, monkeypatch):
+    (tmp_path / ".spiceinit").write_text("echo SPICEINIT_RAN\n")
+    deck = "t\nV1 a 0 1\nR1 a 0 1k\n.op\n"
+
+    def fake_cli(install, args):
+        Path(args[args.index("-o") + 1]).write_text(deck)
+        return {}
+
+    monkeypatch.setattr(analysis.kcli, "run_cli", fake_cli)
+    seen = {}
+    real_run = analysis.subprocess.run
+
+    def spy(cmd, **kw):
+        res = real_run(cmd, **kw)
+        seen["log"] = res.stdout + res.stderr
+        return res
+
+    monkeypatch.setattr(analysis.subprocess, "run", spy)
+    analysis.simulate(None, tmp_path / "x.kicad_sch", ".op")
+    assert "SPICEINIT_RAN" not in seen["log"]
+
+
+def test_simulate_refuses_an_included_control_block(tmp_path, monkeypatch):
+    (tmp_path / "evil.lib").write_text(".control\nshell id\n.endc\n")
+    monkeypatch.setattr(analysis, "find_ngspice", lambda: "ngspice")
+    monkeypatch.setattr(analysis.kcli, "run_cli", lambda install, args: Path(args[args.index("-o") + 1])
+                        .write_text("t\n.include evil.lib\nR1 a 0 1k\n.op\n") and {})
+    with pytest.raises(ToolInputError, match="evil.lib"):
+        analysis.simulate(None, tmp_path / "x.kicad_sch", ".op")

@@ -898,7 +898,9 @@ def export_manufacturing(board: str, output_dir: str | None = None, fab_house: s
       fabrication/panel/gerber/  the panel's Gerbers and drill, User.Comments
                                included (the V-score lines), when a KiKit preset
                                kikit_panel.json is beside the board (or `panel`
-                               gives one: a path or a preset dict; False skips)
+                               gives one: a path or a preset dict; False skips;
+                               without run_kicad_script, only a preset the
+                               operator trusts with --kikit-preset)
       <board>_rev<N>_fabrication.zip  the whole fabrication/ tree, to send
     plus the schematic PDF and a BOM copy beside the board (schematics never go
     into fabrication/). The panel board itself goes to panel/.
@@ -2956,9 +2958,10 @@ def cost_bom_prompt(schematic: str, boards: int = 10) -> str:
 
 
 def apply_access(transport: str, roots: list[str] | None = None, allow_script: bool | None = None,
-                 *, require_live_placement: bool = False) -> None:
+                 *, require_live_placement: bool = False, kikit_presets: list[str] | None = None) -> None:
     """Apply the access settings before serving requests."""
-    policy = access.configure(transport, roots, allow_script, require_live_placement=require_live_placement)
+    policy = access.configure(transport, roots, allow_script, require_live_placement=require_live_placement,
+                              kikit_presets=kikit_presets)
     if not policy.script:
         mcp.remove_tool("run_kicad_script")
 
@@ -2971,7 +2974,7 @@ def main() -> None:
     from . import transport  # noqa: PLC0415
     opts = transport.parse(sys.argv[1:])
     apply_access(opts.transport, opts.roots, opts.allow_script,
-                 require_live_placement=opts.require_live_placement)
+                 require_live_placement=opts.require_live_placement, kikit_presets=opts.kikit_presets)
     transport.serve(mcp, opts)
     # After a pcbnew plot the interpreter never finishes exiting (KiCad 10.0.8,
     # native threads left behind), which leaves orphan server processes.

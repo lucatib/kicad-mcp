@@ -415,6 +415,35 @@ def _check_spice_inputs(analysis: str | None, probes: list[str] | None) -> None:
                              remedy='Use node names ("/OUT", "v(/OUT)"), currents ("i(V1)") or vdb/vp(node).')
 
 
+# ngspice also runs a .control block found in an .include'd or .lib file, so
+# those are read here first; and it is started with -n, so a .spiceinit in the
+# project folder (its working directory) is not run either.
+_INCLUDE = re.compile(r'^\s*\.(?:include|inc|lib)\s+("[^"]+"|\'[^\']+\'|\S+)(?:\s+\S+)?\s*$', re.I | re.M)
+_CONTROL_LINE = re.compile(r"^\s*\.(?:control|endc)\b", re.I | re.M)
+
+
+def _included_control(deck: str, base: Path) -> list[str]:
+    """Files the deck includes, at any depth, that hold a .control block."""
+    found, seen = [], set()
+    todo = [(deck, base)]
+    while todo:
+        text, folder = todo.pop()
+        for m in _INCLUDE.finditer(text):
+            name = m.group(1).strip("\"'")
+            f = Path(name).expanduser()
+            for cand in ([f] if f.is_absolute() else [folder / f, base / f]):
+                if cand.is_file():
+                    key = cand.resolve()
+                    if key not in seen:
+                        seen.add(key)
+                        sub = key.read_text(encoding="utf-8", errors="replace")
+                        if _CONTROL_LINE.search(sub):
+                            found.append(str(key))
+                        todo.append((sub, key.parent))
+                    break
+    return found
+
+
 def find_ngspice() -> str | None:
     import os  # noqa: PLC0415
     return os.environ.get("KICAD_MCP_NGSPICE") or shutil.which("ngspice")
@@ -441,6 +470,12 @@ def simulate(install, schematic: str | Path, analysis: str | None = None, probes
     if analysis:
         body = _ANALYSIS.sub(lambda m: "* " + m.group(0).strip(), body)
         body += "\n" + analysis.strip()
+    controlled = _included_control(body, schematic.parent)
+    if controlled:
+        raise ToolInputError("A model file this schematic includes has a .control block, which ngspice would run: "
+                             + ", ".join(controlled[:5]),
+                             remedy="Remove the .control ... .endc block from that file; this tool writes the "
+                                    "only control block a simulation runs.")
     found = _ANALYSIS.findall(body)
     if not found:
         raise ToolInputError("No analysis to run.", remedy='Pass analysis, e.g. ".op", ".tran 1u 10m", '
@@ -459,7 +494,7 @@ def simulate(install, schematic: str | Path, analysis: str | None = None, probes
     deck_file = tmp / "run.cir"
     deck_file.write_text(body + "\n" + "\n".join(control) + "\n", encoding="utf-8")
     try:
-        run = subprocess.run([ngspice, "-b", str(deck_file)], capture_output=True, text=True, timeout=timeout,
+        run = subprocess.run([ngspice, "-n", "-b", str(deck_file)], capture_output=True, text=True, timeout=timeout,
                              stdin=subprocess.DEVNULL, cwd=schematic.parent,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired as exc:

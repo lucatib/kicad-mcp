@@ -26,6 +26,7 @@ import zipfile
 from functools import lru_cache
 from pathlib import Path
 
+from . import access
 from . import cli as kcli
 from . import hierarchy
 from .errors import ToolInputError
@@ -786,7 +787,7 @@ def manufacturing_package(install, board: str | Path, output_dir: str | Path | N
     if preset is not None:
         panel_board = root / "panel" / f"{src.stem}_panel.kicad_pcb"
         try:
-            made = panelize(src, preset, panel_board)
+            made = panelize(src, access.vet_kikit_preset(preset), panel_board)
             panel_gerber = fab_dir / "panel" / "gerber"
             _clear(panel_gerber)
             pg = gerbers_and_drill(install, panel_board, panel_gerber, None,

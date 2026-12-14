@@ -137,6 +137,12 @@ A token or OAuth decides who gets in; these decide what they can do once in.
   without `--root`. `--allow-script` (or `KICAD_MCP_ENABLE_SCRIPT=1`) offers it
   over HTTP/SSE or with roots too, and the script can then open any file;
   `--no-script` (or `KICAD_MCP_ENABLE_SCRIPT=0`) withdraws it over stdio.
+- A KiKit preset can run Python (plugin sections, `post.script`). Where
+  `run_kicad_script` is off, `export_manufacturing` panelises only with presets
+  named at start with `--kikit-preset FILE` (repeatable, or
+  `KICAD_MCP_KIKIT_PRESETS` separated like the roots). Their content is read
+  at start; a `kikit_panel.json` or `panel` preset must have the same content,
+  and the copy read at start is what runs. Any other preset is refused.
 
 Over HTTP/SSE, the server prints the settings on startup. `kicad_status`
 reports them under `access`. For a shared server:
@@ -244,8 +250,11 @@ Queries carry only the part number or value searched.
   ngspice (`.op`, `.tran`, `.ac`, `.dc`). Install ngspice from the distro, or
   set `KICAD_MCP_NGSPICE`. The analysis is one line and probes are vector
   names: ngspice would run any command in a `.control` block, so the tool
-  writes the only one, and a block in the schematic's text is not run.
+  writes the only one, and a block in the schematic's text is not run. A
+  model file the schematic includes with a `.control` block is refused, and
+  ngspice starts with `-n`, so no `.spiceinit` runs.
 - KiKit drives the panel; set `KICAD_MCP_KIKIT` if it is not on `PATH`.
+  Without `run_kicad_script`, only trusted presets (see "What clients may reach").
 
 ### Schematic PDFs
 

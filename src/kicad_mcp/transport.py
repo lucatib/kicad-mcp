@@ -31,6 +31,8 @@ What clients may reach (see access.py):
                       require place_footprints to edit the open PCB in KiCad
   --allow-script      offer run_kicad_script over HTTP/SSE or with --root
   --no-script         withdraw it over stdio too (KICAD_MCP_ENABLE_SCRIPT=0/1)
+  --kikit-preset FILE without the script tool, the only KiKit presets panels
+                      may use (repeatable; KICAD_MCP_KIKIT_PRESETS)
 """
 
 from __future__ import annotations
@@ -59,6 +61,7 @@ class Options:
     roots: list[str] = field(default_factory=list)
     allow_script: bool | None = None  # None: on for stdio without roots, else off
     require_live_placement: bool = False
+    kikit_presets: list[str] = field(default_factory=list)
 
 
 def is_loopback(host: str) -> bool:
@@ -105,6 +108,8 @@ def parse(argv: list[str], env: dict[str, str] | None = None) -> Options:
                    help="offer run_kicad_script (arbitrary Python) even over HTTP/SSE or with --root")
     s.add_argument("--no-script", dest="allow_script", action="store_const", const=False,
                    help="never offer run_kicad_script")
+    g.add_argument("--kikit-preset", action="append", default=None, metavar="FILE",
+                   help="a KiKit preset panels may use when run_kicad_script is off (repeatable)")
     a = p.parse_args(argv)
     transport = a.transport or env.get("KICAD_MCP_TRANSPORT", "stdio").lower()
     if transport in ("streamable-http", "streamable_http"):
@@ -115,6 +120,8 @@ def parse(argv: list[str], env: dict[str, str] | None = None) -> Options:
     roots = a.root if a.root is not None else [r for r in env.get("KICAD_MCP_ROOTS", "").split(os.pathsep) if r]
     opts.roots = roots
     opts.require_live_placement = a.require_live_placement
+    opts.kikit_presets = (a.kikit_preset if a.kikit_preset is not None
+                          else [f for f in env.get("KICAD_MCP_KIKIT_PRESETS", "").split(os.pathsep) if f])
     opts.allow_script = a.allow_script
     if opts.allow_script is None and env.get("KICAD_MCP_ENABLE_SCRIPT") in ("0", "1"):
         opts.allow_script = env["KICAD_MCP_ENABLE_SCRIPT"] == "1"
