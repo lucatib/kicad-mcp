@@ -192,13 +192,39 @@ def _dedupe(words):
 
 
 def _lone_glyphs(r: Raster, glyphs, lines, words, cv2, scores=None):
-    """Character-sized ink nothing has read and no line touches, read one group at a time."""
+    """Character-sized ink nothing has read and no line touches, read one group at a time.
+
+    First, on the picture turned clockwise, loose ink that stands as a word of two characters or more
+    running up the page (a resistor's designator beside its upright body); then, upright, what is
+    left, one character or more. In that order because a letter turned on its side can still read
+    as a letter ("R"), which would take the place of the word it belongs to."""
     if not words:
         return []
     heights = [(b[3] - b[1]) if a == 0 else (b[2] - b[0]) for _, a, b in words]
     cap = float(np.median(heights))
+    h = r.gray.shape[0]
+
+    def turned(a):
+        return np.ascontiguousarray(np.rot90(a, k=-1))
+
+    out = []
+    known = [(h - 1 - y1, x0, h - 1 - y0, x1) for _, _, (x0, y0, x1, y1) in words]
+    for text, (u0, v0, u1, v1), score in _lone_in(turned(r.gray), turned(glyphs), turned(lines), known,
+                                                   cap, cv2, 2):
+        out.append((text, 90, _to_page([(u0, v0), (u1, v0), (u1, v1), (u0, v1)], 90, h)))
+        if scores is not None:
+            scores[out[-1]] = score
+    for text, box, score in _lone_in(r.gray, glyphs, lines, [b for _, _, b in words + out], cap, cv2, 1):
+        out.append((text, 0, box))
+        if scores is not None:
+            scores[out[-1]] = score
+    return out
+
+
+def _lone_in(gray, glyphs, lines, known, cap: float, cv2, min_chars: int) -> list:
+    """Upright words of loose characters in this picture, outside the `known` word boxes: (text, box, score)."""
     covered = np.zeros_like(glyphs)
-    for _, _, (x0, y0, x1, y1) in words:
+    for x0, y0, x1, y1 in known:
         covered[max(0, y0 - 2):y1 + 3, max(0, x0 - 2):x1 + 3] = True
     near_line = cv2.dilate(lines.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
     free = (glyphs & ~covered).astype(np.uint8)
@@ -215,23 +241,28 @@ def _lone_glyphs(r: Raster, glyphs, lines, words, cv2, scores=None):
         boxes.append([x, y, x + bw, y + bh])
     boxes.sort()
     groups: list[list[int]] = []
+    open_: list[list[int]] = []     # words a character further right may still join
     for b in boxes:          # characters side by side on one line are one word
-        g = groups[-1] if groups else None
-        if g and b[0] - g[2] < 0.6 * cap and abs(b[3] - g[3]) < 0.3 * cap:
+        # Left to right over the whole page, so the next character in this order is often on another
+        # line: a character joins any word still open on its own line, not only the last one begun.
+        open_ = [g for g in open_ if b[0] - g[2] < 0.6 * cap]
+        g = next((g for g in open_ if abs(b[3] - g[3]) < 0.3 * cap), None)
+        if g:
             g[1], g[2], g[3] = min(g[1], b[1]), max(g[2], b[2]), max(g[3], b[3])
+            g[4] += 1
         else:
-            groups.append(list(b))
-    out = []
+            groups.append(list(b) + [1])
+            open_.append(groups[-1])
+    groups = [g[:4] for g in groups if g[4] >= min_chars]
+    found = []
     pad = max(2, int(0.4 * cap))
-    crops = [r.gray[max(0, y0 - pad):y1 + pad, max(0, x0 - pad):x1 + pad] for x0, y0, x1, y1 in groups]
+    crops = [gray[max(0, y0 - pad):y1 + pad, max(0, x0 - pad):x1 + pad] for x0, y0, x1, y1 in groups]
     for (x0, y0, x1, y1), (text, score) in zip(groups, _recognise(crops)):
         text = text.strip()
-        if score >= LONE_SCORE and text and all(ch.isalnum() or ch in "+-_~" for ch in text) \
+        if score >= LONE_SCORE and len(text) >= min_chars and all(ch.isalnum() or ch in "+-_~" for ch in text) \
                 and any(ch.isalnum() for ch in text):
-            out.append((text, 0, (int(x0), int(y0), int(x1), int(y1))))
-            if scores is not None:
-                scores[out[-1]] = score
-    return out
+            found.append((text, (int(x0), int(y0), int(x1), int(y1)), score))
+    return found
 
 
 def _text(word: str, angle: int, b, mm: float) -> Text:

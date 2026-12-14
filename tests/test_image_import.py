@@ -442,3 +442,34 @@ def test_segment_index_never_leaves_out_a_near_segment():
         for tol in (0.01, 0.5, 3.0):
             near = set(index.near(p, tol))
             assert {s for s in segs if recognise.seg_dist(p, *s) < tol} <= near
+
+
+def test_loose_characters_join_their_own_line_whatever_lies_between(monkeypatch):
+    """Two characters of one word stay one word when a character of another line falls between them in x."""
+    import cv2
+    glyphs = np.zeros((200, 200), bool)
+    for x0, y0 in ((40, 20), (52, 20), (44, 120)):        # "AB" on one line; another line's character between
+        glyphs[y0:y0 + 12, x0:x0 + 8] = True
+        glyphs[y0 + 2:y0 + 10, x0 + 2:x0 + 6] = False      # a hollow letter, not a filled dot
+    read = []
+    monkeypatch.setattr(ocr, "_recognise", lambda crops: [read.append(c.shape) or ("AB", 0.99) for c in crops])
+    found = ocr._lone_in(np.full((200, 200), 255, np.uint8), glyphs, np.zeros((200, 200), bool), [], 12.0, cv2, 2)
+    assert [box for _, box, _ in found] == [(40, 20, 60, 32)]
+
+
+def test_a_word_running_up_the_page_is_read_turned(monkeypatch):
+    """Loose ink standing as a word running up the page is read on the picture turned, at angle 90."""
+    import cv2
+    h, w = 300, 300
+    gray = np.full((h, w), 255, np.uint8)
+    for y0 in (150, 162):                                  # two letters stacked, a designator beside an upright part
+        gray[y0:y0 + 8, 100:112] = 0
+        gray[y0 + 2:y0 + 6, 102:110] = 255
+    ink = gray < 128
+    r = raster.Raster(1, gray, ink, 25.4 / 300)
+    monkeypatch.setattr(ocr, "_recognise", lambda crops: [("R2", 0.99) for _ in crops])
+    words = [("word", 0, (10, 10, 60, 22))]                # sets the character height: 12 px
+    out = ocr._lone_glyphs(r, ink, np.zeros_like(ink), words, cv2)
+    assert [(t, a) for t, a, _ in out] == [("R2", 90)]
+    x0, y0, x1, y1 = out[0][2]
+    assert (x0, x1) == (100, 112) and 148 <= y0 and y1 <= 172
