@@ -787,7 +787,8 @@ def manufacturing_package(install, board: str | Path, output_dir: str | Path | N
     if preset is not None:
         panel_board = root / "panel" / f"{src.stem}_panel.kicad_pcb"
         try:
-            made = panelize(src, access.vet_kikit_preset(preset), panel_board)
+            access.check_kikit()
+            made = panelize(src, preset, panel_board)
             panel_gerber = fab_dir / "panel" / "gerber"
             _clear(panel_gerber)
             pg = gerbers_and_drill(install, panel_board, panel_gerber, None,

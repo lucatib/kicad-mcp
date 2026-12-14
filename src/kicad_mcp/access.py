@@ -12,10 +12,8 @@ Settings decided once when the server starts (see transport.parse):
   since a script can open any file.
 - --require-live-placement makes place_footprints require the requested PCB to
   be open in KiCad.
-- A KiKit preset can run Python (plugin sections, post.script). A server that
-  does not offer run_kicad_script panelises only with presets its operator
-  named at start (--kikit-preset, KICAD_MCP_KIKIT_PRESETS): their content is
-  read then, and a request's preset must match one of them.
+- A KiKit preset can run Python (plugin sections, post.script), so KiKit
+  panels are made only over stdio; over HTTP/SSE panelisation is off.
 
 Git revisions passed to diff_revisions as `old` are read from the repository
 of `new`, which is checked.
@@ -23,7 +21,6 @@ of `new`, which is checked.
 from __future__ import annotations
 
 import inspect
-import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -47,14 +44,14 @@ class Policy:
     script: bool = True
     roots: list[Path] = field(default_factory=list)
     require_live_placement: bool = False
-    kikit_presets: list[dict] = field(default_factory=list)  # trusted, as read at start
+    kikit: bool = True  # KiKit panels: stdio only
 
 
 POLICY = Policy()
 
 
 def configure(transport: str, roots: list[str] | None = None, allow_script: bool | None = None,
-              *, require_live_placement: bool = False, kikit_presets: list[str] | None = None) -> Policy:
+              *, require_live_placement: bool = False) -> Policy:
     """Set the process-wide policy; `allow_script` None means the default for the transport."""
     resolved = []
     for r in roots or []:
@@ -65,38 +62,15 @@ def configure(transport: str, roots: list[str] | None = None, allow_script: bool
     script = (transport == "stdio" and not resolved) if allow_script is None else allow_script
     POLICY.script, POLICY.roots = script, resolved
     POLICY.require_live_placement = require_live_placement
-    trusted = []
-    for f in kikit_presets or []:
-        try:
-            preset = json.loads(Path(f).expanduser().read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise SystemExit(f"kicad-mcp: --kikit-preset {f!r} is not a readable JSON preset: {exc}") from exc
-        if not isinstance(preset, dict):
-            raise SystemExit(f"kicad-mcp: --kikit-preset {f!r} is not a JSON object")
-        trusted.append(preset)
-    POLICY.kikit_presets = trusted
+    POLICY.kikit = transport == "stdio"
     return POLICY
 
 
-def vet_kikit_preset(preset: Path | dict) -> Path | dict:
-    """The preset KiKit may run: any one on a server that runs client code anyway,
-    otherwise only an operator-trusted one (the copy read at start is returned)."""
-    if POLICY.script:
-        return preset
-    remedy = ("KiKit presets can run Python, and this server does not run client- or project-supplied "
-              "code. Ask whoever runs it to start it with --kikit-preset FILE (KICAD_MCP_KIKIT_PRESETS) "
-              "for this preset, or pass panel=False.")
-    if isinstance(preset, dict):
-        content = preset
-    else:
-        try:
-            content = json.loads(Path(preset).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            content = None
-    for trusted in POLICY.kikit_presets:
-        if content == trusted:
-            return trusted
-    raise ToolInputError("This KiKit preset is not one the server's operator trusts.", remedy=remedy)
+def check_kikit() -> None:
+    """KiKit presets can run Python: panels are made over stdio only."""
+    if not POLICY.kikit:
+        raise ToolInputError("KiKit panels are not made over HTTP/SSE: a preset can run Python.",
+                             remedy="Make the panel with a local (stdio) server, or pass panel=False.")
 
 
 def inside_roots(p: str | os.PathLike, base: Path | None = None) -> bool:
@@ -162,4 +136,4 @@ def describe() -> dict:
     return {"run_kicad_script": "enabled" if POLICY.script else "disabled",
             "roots": [str(r) for r in POLICY.roots] or None,
             "require_live_placement": POLICY.require_live_placement,
-            "kikit_presets": "any" if POLICY.script else len(POLICY.kikit_presets)}
+            "kikit_panels": "enabled" if POLICY.kikit else "disabled"}
