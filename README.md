@@ -137,9 +137,11 @@ A token or OAuth decides who gets in; these decide what they can do once in.
   without `--root`. `--allow-script` (or `KICAD_MCP_ENABLE_SCRIPT=1`) offers it
   over HTTP/SSE or with roots too, and the script can then open any file;
   `--no-script` (or `KICAD_MCP_ENABLE_SCRIPT=0`) withdraws it over stdio.
-- A KiKit preset can run Python (plugin sections, `post.script`), so
-  `export_manufacturing` makes the KiKit panel only over stdio; over HTTP/SSE
-  panelisation is off.
+- Project files can carry code: a KiKit preset Python (plugin sections,
+  `post.script`), ngspice commands in a `.spiceinit` or in a `.control` block
+  of an included model file. Over stdio they run as in KiCad. Over HTTP/SSE
+  `export_manufacturing` makes no KiKit panel, and `simulate_spice` starts
+  ngspice without `.spiceinit` and refuses included `.control` blocks.
 
 Over HTTP/SSE, the server prints the settings on startup. `kicad_status`
 reports them under `access`. For a shared server:
@@ -247,9 +249,9 @@ Queries carry only the part number or value searched.
   ngspice (`.op`, `.tran`, `.ac`, `.dc`). Install ngspice from the distro, or
   set `KICAD_MCP_NGSPICE`. The analysis is one line and probes are vector
   names: ngspice would run any command in a `.control` block, so the tool
-  writes the only one, and a block in the schematic's text is not run. A
-  model file the schematic includes with a `.control` block is refused, and
-  ngspice starts with `-n`, so no `.spiceinit` runs.
+  writes the only one, and a block in the schematic's text is not run.
+  Over HTTP/SSE a `.spiceinit` is ignored and an included `.control` block is
+  refused (see "What clients may reach").
 - KiKit drives the panel; set `KICAD_MCP_KIKIT` if it is not on `PATH`.
   Over stdio only (see "What clients may reach").
 

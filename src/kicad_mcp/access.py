@@ -12,8 +12,11 @@ Settings decided once when the server starts (see transport.parse):
   since a script can open any file.
 - --require-live-placement makes place_footprints require the requested PCB to
   be open in KiCad.
-- A KiKit preset can run Python (plugin sections, post.script), so KiKit
-  panels are made only over stdio; over HTTP/SSE panelisation is off.
+- Project files can carry code: a KiKit preset Python (plugin sections,
+  post.script), ngspice commands (`shell` among them) in a .spiceinit or in a
+  .control block of an included model file. Over stdio all of it runs as in
+  KiCad; over HTTP/SSE panelisation is off, and ngspice starts without
+  .spiceinit and refuses included .control blocks.
 
 Git revisions passed to diff_revisions as `old` are read from the repository
 of `new`, which is checked.
@@ -44,7 +47,7 @@ class Policy:
     script: bool = True
     roots: list[Path] = field(default_factory=list)
     require_live_placement: bool = False
-    kikit: bool = True  # KiKit panels: stdio only
+    local: bool = True  # stdio: project-supplied code (KiKit presets, ngspice init) runs
 
 
 POLICY = Policy()
@@ -62,13 +65,13 @@ def configure(transport: str, roots: list[str] | None = None, allow_script: bool
     script = (transport == "stdio" and not resolved) if allow_script is None else allow_script
     POLICY.script, POLICY.roots = script, resolved
     POLICY.require_live_placement = require_live_placement
-    POLICY.kikit = transport == "stdio"
+    POLICY.local = transport == "stdio"
     return POLICY
 
 
 def check_kikit() -> None:
     """KiKit presets can run Python: panels are made over stdio only."""
-    if not POLICY.kikit:
+    if not POLICY.local:
         raise ToolInputError("KiKit panels are not made over HTTP/SSE: a preset can run Python.",
                              remedy="Make the panel with a local (stdio) server, or pass panel=False.")
 
@@ -136,4 +139,5 @@ def describe() -> dict:
     return {"run_kicad_script": "enabled" if POLICY.script else "disabled",
             "roots": [str(r) for r in POLICY.roots] or None,
             "require_live_placement": POLICY.require_live_placement,
-            "kikit_panels": "enabled" if POLICY.kikit else "disabled"}
+            "kikit_panels": "enabled" if POLICY.local else "disabled",
+            "spice_project_config": "honoured" if POLICY.local else "ignored"}

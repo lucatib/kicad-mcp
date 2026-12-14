@@ -320,6 +320,7 @@ def test_script_tool_is_listed_only_when_allowed(args, offered):
 def test_kikit_panels_only_over_stdio(tmp_path, transport_name, roots, allow, enabled):
     access.configure(transport_name, [str(tmp_path)] if roots else None, allow)
     assert access.describe()["kikit_panels"] == ("enabled" if enabled else "disabled")
+    assert access.describe()["spice_project_config"] == ("honoured" if enabled else "ignored")
     if enabled:
         access.check_kikit()
     else:

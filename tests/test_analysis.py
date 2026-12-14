@@ -147,16 +147,24 @@ def test_included_control_blocks_are_found(tmp_path):
     assert analysis._included_control(".include clean.lib\n.lib missing.lib typ\n", tmp_path) == []
 
 
+@pytest.fixture
+def served_over(request):
+    from kicad_mcp import access
+    access.configure(request.param)
+    yield request.param
+    access.configure("stdio")
+
+
+def _fake_export(monkeypatch, deck):
+    monkeypatch.setattr(analysis.kcli, "run_cli", lambda install, args: Path(args[args.index("-o") + 1])
+                        .write_text(deck) and {})
+
+
 @pytest.mark.skipif(not shutil.which("ngspice"), reason="ngspice not installed")
-def test_project_spiceinit_is_not_run(tmp_path, monkeypatch):
+@pytest.mark.parametrize("served_over", ["stdio", "http"], indirect=True)
+def test_project_spiceinit_runs_only_locally(tmp_path, monkeypatch, served_over):
     (tmp_path / ".spiceinit").write_text("echo SPICEINIT_RAN\n")
-    deck = "t\nV1 a 0 1\nR1 a 0 1k\n.op\n"
-
-    def fake_cli(install, args):
-        Path(args[args.index("-o") + 1]).write_text(deck)
-        return {}
-
-    monkeypatch.setattr(analysis.kcli, "run_cli", fake_cli)
+    _fake_export(monkeypatch, "t\nV1 a 0 1\nR1 a 0 1k\n.op\n")
     seen = {}
     real_run = analysis.subprocess.run
 
@@ -167,13 +175,13 @@ def test_project_spiceinit_is_not_run(tmp_path, monkeypatch):
 
     monkeypatch.setattr(analysis.subprocess, "run", spy)
     analysis.simulate(None, tmp_path / "x.kicad_sch", ".op")
-    assert "SPICEINIT_RAN" not in seen["log"]
+    assert ("SPICEINIT_RAN" in seen["log"]) is (served_over == "stdio")
 
 
-def test_simulate_refuses_an_included_control_block(tmp_path, monkeypatch):
+@pytest.mark.parametrize("served_over", ["http"], indirect=True)
+def test_remote_simulate_refuses_an_included_control_block(tmp_path, monkeypatch, served_over):
     (tmp_path / "evil.lib").write_text(".control\nshell id\n.endc\n")
     monkeypatch.setattr(analysis, "find_ngspice", lambda: "ngspice")
-    monkeypatch.setattr(analysis.kcli, "run_cli", lambda install, args: Path(args[args.index("-o") + 1])
-                        .write_text("t\n.include evil.lib\nR1 a 0 1k\n.op\n") and {})
+    _fake_export(monkeypatch, "t\n.include evil.lib\nR1 a 0 1k\n.op\n")
     with pytest.raises(ToolInputError, match="evil.lib"):
         analysis.simulate(None, tmp_path / "x.kicad_sch", ".op")

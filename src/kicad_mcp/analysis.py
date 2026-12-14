@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from . import access
 from . import cli as kcli
 from .errors import ToolInputError
 
@@ -415,9 +416,10 @@ def _check_spice_inputs(analysis: str | None, probes: list[str] | None) -> None:
                              remedy='Use node names ("/OUT", "v(/OUT)"), currents ("i(V1)") or vdb/vp(node).')
 
 
-# ngspice also runs a .control block found in an .include'd or .lib file, so
-# those are read here first; and it is started with -n, so a .spiceinit in the
-# project folder (its working directory) is not run either.
+# ngspice also runs a .control block found in an .include'd or .lib file, and
+# the commands of a .spiceinit in its working directory (the project folder).
+# Over stdio that is the user's own project, as in KiCad; over HTTP/SSE those
+# files are read here first and refused, and ngspice starts with -n.
 _INCLUDE = re.compile(r'^\s*\.(?:include|inc|lib)\s+("[^"]+"|\'[^\']+\'|\S+)(?:\s+\S+)?\s*$', re.I | re.M)
 _CONTROL_LINE = re.compile(r"^\s*\.(?:control|endc)\b", re.I | re.M)
 
@@ -470,7 +472,7 @@ def simulate(install, schematic: str | Path, analysis: str | None = None, probes
     if analysis:
         body = _ANALYSIS.sub(lambda m: "* " + m.group(0).strip(), body)
         body += "\n" + analysis.strip()
-    controlled = _included_control(body, schematic.parent)
+    controlled = [] if access.POLICY.local else _included_control(body, schematic.parent)
     if controlled:
         raise ToolInputError("A model file this schematic includes has a .control block, which ngspice would run: "
                              + ", ".join(controlled[:5]),
@@ -494,7 +496,7 @@ def simulate(install, schematic: str | Path, analysis: str | None = None, probes
     deck_file = tmp / "run.cir"
     deck_file.write_text(body + "\n" + "\n".join(control) + "\n", encoding="utf-8")
     try:
-        run = subprocess.run([ngspice, "-n", "-b", str(deck_file)], capture_output=True, text=True, timeout=timeout,
+        run = subprocess.run([ngspice, *([] if access.POLICY.local else ["-n"]), "-b", str(deck_file)], capture_output=True, text=True, timeout=timeout,
                              stdin=subprocess.DEVNULL, cwd=schematic.parent,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired as exc:
