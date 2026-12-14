@@ -61,6 +61,7 @@ class Part:
     ref_at: Text | None = None
     value_at: Text | None = None
     numbered: bool = True  # False when the page shows no pin numbers
+    name_text: int | None = None  # the text already chosen as its net's name, for a symbol split off a stack
 
     @property
     def box(self):
@@ -398,8 +399,84 @@ class _Recogniser:
                 elif math.dist(a, b) > 1e-3:
                     self.art.append(Stroke([a, b], s.width, s.color))
         self.art += art
+        self._bars()
+        self._pin_arrows()
         self._outlines()
         self._dashes()
+
+    def _bars(self) -> None:
+        """A line from grid point to grid point that a symbol's mark ends on between grid points is part of
+        that symbol (a transistor's base bar, with collector and emitter slanting onto it): wiring is only
+        ever met on the grid. So is a line running from one symbol stroke's end to another's with nothing
+        else there, when those strokes are joined to each other: it closes an outline (an op-amp's upright
+        side between its slanted ones), where a wire between two symbols closes none. Lines known to be
+        wires by their colour stay wires."""
+        eps = 0.05 * self.g
+        changed = True
+        while changed:
+            changed = False
+            tips = [p for s in self.art if not s.closed for p in (s.points[0], s.points[-1])]
+            ends = [p for p in tips if not self.on_grid(p)]
+
+            def closes(p, k):
+                """p is a symbol stroke's end, and no other grid line or junction is there."""
+                return any(math.dist(p, q) < eps for q in tips) and not any(math.dist(p, d) < eps for d in self.dots) \
+                    and not any(j != k and min(math.dist(p, c), math.dist(p, e)) < eps for j, (c, e, _) in enumerate(self.cond))
+
+            def joined(a, b):
+                """Symbol strokes lead from a to b, touching one another."""
+                r = 1.5 * math.dist(a, b) + 2 * self.g
+                mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+                near = [s for s in self.art if box_dist(mid, s.box) < r]
+                todo = [s for s in near if stroke_dist(a, s) < eps]
+                seen = {id(s) for s in todo}
+                while todo:
+                    s = todo.pop()
+                    if stroke_dist(b, s) < eps:
+                        return True
+                    for t in near:
+                        if id(t) not in seen and any(stroke_dist(q, t) < eps for q in t_ends(s)) | \
+                                any(stroke_dist(q, s) < eps for q in t_ends(t)):
+                            seen.add(id(t))
+                            todo.append(t)
+                return False
+
+            def t_ends(s):
+                return (s.points[0], s.points[-1]) if not s.closed else tuple(s.points)
+
+            for k, (a, b, sure) in enumerate(self.cond):
+                if sure:
+                    continue
+                if closes(a, k) and closes(b, k) and joined(a, b) or \
+                        any(seg_dist(p, a, b) < eps and min(math.dist(p, a), math.dist(p, b)) > eps for p in ends):
+                    self.art.append(Stroke([a, b]))
+                    self.cond.pop(k)
+                    changed = True
+                    break
+
+    def _pin_arrows(self) -> None:
+        """A small filled arrow lying along a pin, its tip on the pin's end and on no symbol stroke (how OrCAD
+        marks some pins), is no symbol of its own: it would take the pin as its own and cut the symbol off
+        its wire."""
+        g, eps = self.g, 0.05 * self.g
+        rest = []
+        for s in self.art:
+            corners = list(dict.fromkeys((round(q[0], 3), round(q[1], 3)) for q in s.points))
+            x0, y0, x1, y1 = s.box
+            arrow = False
+            if s.filled and s.closed and len(corners) == 3 and max(x1 - x0, y1 - y0) < 1.3 * g:
+                for k, tip in enumerate(corners):
+                    u, v = (q for j, q in enumerate(corners) if j != k)
+                    base = ((u[0] + v[0]) / 2, (u[1] + v[1]) / 2)
+                    # its tip touching a symbol stroke, it is that symbol's own arrow (a MOSFET's channel)
+                    if any(t is not s and stroke_dist(tip, t) < eps for t in self.art):
+                        continue
+                    if any(min(math.dist(tip, a), math.dist(tip, b)) < eps and seg_dist(base, a, b) < eps
+                           for a, b, sure in self.cond if not sure):
+                        arrow = True
+                        break
+            (self.out.graphics if arrow else rest).append(s)
+        self.art = rest
 
     def _outlines(self) -> None:
         """Boxes drawn as four separate lines become one closed outline."""
@@ -626,16 +703,25 @@ class _Recogniser:
                 continue
             flat = abs(a[1] - b[1]) < 0.02
             rungs = {1: [], -1: []}
+            long = {1: [], -1: []}                             # bars as long as the top, further along
             for c, d, s in bars:
-                if id(s) in used or (abs(c[1] - d[1]) < 0.02) != flat or math.dist(c, d) > 0.9 * length:
+                if id(s) in used or (abs(c[1] - d[1]) < 0.02) != flat:
                     continue
                 m = ((c[0] + d[0]) / 2, (c[1] + d[1]) / 2)
                 off, away = (m[0] - mid[0], m[1] - mid[1]) if flat else (m[1] - mid[1], m[0] - mid[0])
-                if abs(off) < 0.1 * g and 0.1 * g < abs(away) < 2.2 * g:
-                    rungs[1 if away > 0 else -1].append((abs(away), math.dist(c, d), s))
-            side = max(rungs.values(), key=len)
+                if abs(off) < 0.1 * g and 0.1 * g < abs(away) < 4 * g:
+                    side_of = 1 if away > 0 else -1
+                    if math.dist(c, d) > 0.9 * length:
+                        long[side_of].append(abs(away))
+                    elif abs(away) < 2.2 * g:
+                        rungs[side_of].append((abs(away), math.dist(c, d), s))
+            key = max(rungs, key=lambda k_: len(rungs[k_]))
+            side = rungs[key]
             side.sort(key=lambda r: r[0])
             if not side or any(x[1] <= y[1] for x, y in zip(side, side[1:])):
+                continue
+            # a long plate again past a short one: a battery's cells (long, short, long, short), no ground
+            if any(a_ > side[0][0] for a_ in long[key]):
                 continue
             art = [Stroke([a, b])] + [r[2] for r in side]
             used |= {id(s) for s in art}
@@ -752,6 +838,10 @@ class _Recogniser:
                         chosen = (self.snap(outer), inner)
                 if chosen:
                     break
+            # a pin sticks out of its outline: a line whose free end lies within a drawn outline is part of
+            # the drawing inside it (the lines between the diodes of a TVS array), whatever number is near
+            if chosen and any(s.closed and is_rect(s) and inside(chosen[0], s.box, -0.1 * self.g) for s in self.art):
+                chosen = None
             if chosen:
                 self.pins.append(chosen)
             else:
@@ -796,15 +886,16 @@ class _Recogniser:
             for j in range(i + 1, len(bodies)):
                 a, b = boxes[i], boxes[j]
                 gap = box_gap(a, b)
-                if gap > 1.4 * g:
+                if gap > 1.6 * g:                              # a battery's plates stand 1.4 steps apart
                     continue
                 plates = False
                 if bar[i] and bar[j] and max(*size(a), *size(b)) <= 8 * g:
-                    # parallel bars of a length on one axis: capacitor plates
+                    # parallel bars centred on one axis: capacitor plates, or a battery's long and short
+                    # plates (ground symbols, whose bars also shorten, are already taken out)
                     va, vb = size(a)[1] > size(a)[0], size(b)[1] > size(b)[0]
                     off = abs(a[1] + a[3] - b[1] - b[3]) if va else abs(a[0] + a[2] - b[0] - b[2])
                     la, lb = max(size(a)), max(size(b))
-                    plates = off < 0.2 * g and gap > 0.02 and va == vb and min(la, lb) > 0.7 * max(la, lb)
+                    plates = off < 0.2 * g and gap > 0.02 and va == vb and min(la, lb) > 0.4 * max(la, lb)
                 if plates or gap < 0.45 * g and (min(own[i], own[j]) < 2 or box_in(a, b, 0.1 * g) or box_in(b, a, 0.1 * g)) \
                         and max(*size(a), *size(b)) < 12 * g:
                     sets.join(i, j)
@@ -1170,7 +1261,10 @@ class _Recogniser:
         """One contact and a name, no designator: a supply or ground symbol, or a port."""
         g = self.g
         for part in self.ladders:
-            if not self._name_net(part, ground=True):
+            # bars shrinking away from a wire are a ground, whatever text is nearest: it takes a ground's
+            # name (GND, VSS, ...) or none, never a signal's printed beside it
+            i = self._net_text(part, ground=True)
+            if i is None or not GROUND.search(self.texts[i].text) or not self._name_net(part, ground=True):
                 self.out.names.append(NetName("GND", part.pins[0].at, "power", 0, part.art))
                 self.out.warnings.append({"kind": "ground_symbol_without_a_name", "taken_as": "GND",
                                           "at_mm": [round(v, 1) for v in part.box[:2]]})
@@ -1204,7 +1298,7 @@ class _Recogniser:
         each touching one contact and each with a net name of its own, are separate symbols."""
         g, eps = self.g, 0.1 * self.g
         ats = {pin.at for pin in body.pins}
-        if len(ats) < 2 or len(ats) != len(body.pins) or len(body.pins) > 6:
+        if len(ats) < 2 or len(ats) != len(body.pins) or len(body.pins) > 16:
             return [body]
         # each stroke belongs to the contact it touches; strokes touching none follow the strokes they touch
         owner: list[int | None] = []
@@ -1214,6 +1308,21 @@ class _Recogniser:
             if len(mine) > 1:
                 return [body]
             owner.append(mine.pop() if mine else None)
+        first = list(owner)
+
+        def across(st, k):
+            """How far the stroke's middle lies off the axis of symbol k: from its contact through the
+            middle of the strokes that touch that contact."""
+            at = body.pins[k].at
+            mine = [q for o, own in zip(body.art, first) if own == k for q in o.points]
+            cx, cy = sum(q[0] for q in mine) / len(mine), sum(q[1] for q in mine) / len(mine)
+            dx, dy = cx - at[0], cy - at[1]
+            n = math.hypot(dx, dy)
+            mx, my = (st.points[0][0] + st.points[-1][0]) / 2, (st.points[0][1] + st.points[-1][1]) / 2
+            if n < eps:
+                return math.dist((mx, my), at)
+            return abs((mx - at[0]) * dy - (my - at[1]) * dx) / n
+
         changed = True
         while changed and None in owner:
             changed = False
@@ -1223,9 +1332,20 @@ class _Recogniser:
                 by = {owner[j] for j, o in enumerate(body.art) if owner[j] is not None and
                       (any(stroke_dist(q, o) < eps for q in st.points) or any(stroke_dist(q, st) < eps for q in o.points))}
                 if len(by) > 1:
-                    return [body]
+                    # symbols stacked tip to tip (OrCAD's off-page chevrons): the one whose axis it lies on
+                    if any(k not in first for k in by):
+                        return [body]
+                    near = sorted((across(st, k), k) for k in by)
+                    if near[0][0] > 0.5 * near[1][0]:
+                        return [body]
+                    by = {near[0][1]}
                 if by:
                     owner[i], changed = by.pop(), True
+        for i, st in enumerate(body.art):                      # strokes touching nothing: the nearest axis
+            if owner[i] is None and all(k in first for k in range(len(body.pins))):
+                near = sorted((across(st, k), k) for k in range(len(body.pins)))
+                if near[0][0] <= 0.5 * near[1][0] and near[0][0] < g:
+                    owner[i] = near[0][1]
         if None in owner:
             return [body]
         pieces = []
@@ -1240,7 +1360,40 @@ class _Recogniser:
             return [body]
         names = [self._net_text(q) for q in pieces]
         if None in names or len(set(names)) != len(names):
+            return self._named_by_rows(body, pieces)
+        return pieces
+
+    def _named_by_rows(self, body: Part, pieces: list[Part]) -> list[Part]:
+        """Symbols stacked in a row, each wanting the same nearest text: each takes, once, the text that
+        lies on its own axis (a long name in one row can reach nearer the next row's symbol)."""
+        g = self.g
+        costs = []
+        for k, q in enumerate(pieces):
+            at = q.pins[0].at
+            pts = [p for s in q.art for p in s.points]
+            cx, cy = sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+            dx, dy = cx - at[0], cy - at[1]
+            n = math.hypot(dx, dy)
+            if n < 0.1 * g:
+                return [body]
+            for i in self._free(lambda t: len(t.text) > 1 and not t.text[0].isdigit() and " " not in t.text
+                                and not FOOTPRINT.fullmatch(t.text) and not REF.fullmatch(t.text)):
+                t = self.texts[i]
+                gap = box_gap(t.box, q.box)
+                c = t.center
+                ahead = ((c[0] - at[0]) * dx + (c[1] - at[1]) * dy) / n
+                off = abs((c[0] - at[0]) * dy - (c[1] - at[1]) * dx) / n
+                if gap <= 2.3 * g and ahead > 0 and off < 0.9 * g:
+                    costs.append((off + 0.2 * gap, k, i))
+        taken, chosen = set(), {}
+        for _, k, i in sorted(costs):
+            if k not in chosen and i not in taken:
+                chosen[k] = i
+                taken.add(i)
+        if len(chosen) != len(pieces):
             return [body]
+        for k, q in enumerate(pieces):
+            q.name_text = chosen[k]
         return pieces
 
     def _points_away(self, p: Part) -> bool:
@@ -1285,6 +1438,8 @@ class _Recogniser:
     def _net_text(self, part: Part, ground: bool = False) -> int | None:
         """The text that names the net of a one-contact symbol, or None."""
         g = self.g
+        if part.name_text is not None and part.name_text not in self.used:
+            return part.name_text
         x0, y0, x1, y1 = part.box
         if max(x1 - x0, y1 - y0) > 40 * g:
             return None

@@ -1064,3 +1064,252 @@ def test_a_four_terminal_pushbutton_is_kept_as_one_component():
     a.values()
     assert a.bodies[0].ref == "SW1"
     assert a.bodies[0].value == "SW PUSHBUTTON"
+
+
+def stacked_offpage() -> Drawing:
+    """OrCAD off-page connectors stacked a step apart: each a pair of open chevrons "<<" at a wire's end,
+    its name past them; the chevrons of neighbours touch at their tips."""
+    WIRE_O, BODY_O = (0.502, 0, 0.251), (1, 0, 0)
+    d = orcad_colours()
+    for k, name in enumerate(("SIG_A", "SIG_B", "SIG_C", "SIG_D")):
+        y = 8 + k
+        d.line((44, y), (50, y), color=WIRE_O)
+        for x in (50, 50.5):
+            d.line((x, y), (x + 0.5, y - 0.5), color=BODY_O)
+            d.line((x, y), (x + 0.5, y + 0.5), color=BODY_O)
+        d.text(51.2, y + 0.3, name)
+    return d
+
+
+def test_stacked_offpage_connectors_each_name_their_wire(tmp_path):
+    p = tmp_path / "offpage.pdf"
+    p.write_bytes(stacked_offpage().pdf())
+    c = _circuit(p)
+    named = {n.name: n.at for n in c.names if n.name.startswith("SIG_")}
+    assert sorted(named) == ["SIG_A", "SIG_B", "SIG_C", "SIG_D"]
+    assert len(set(named.values())) == 4
+    assert all(b.ref for b in c.parts)
+
+
+def ground_beside_named_connectors() -> Drawing:
+    """A ground symbol drawn as bars, its name hidden, right beside a downward OrCAD off-page connector
+    whose name is printed vertically below its chevrons: the name is the connector's, not the ground's."""
+    WIRE_O, BODY_O = (0.502, 0, 0.251), (1, 0, 0)
+    d = orcad_colours()
+    for x, name in ((46, "RESET"), (48, "OSC_OUT")):
+        d.line((x, 4), (x, 9), color=WIRE_O)
+        for y in (9, 9.5):
+            d.line((x, y), (x - 0.5, y + 0.5), color=BODY_O)
+            d.line((x, y), (x + 0.5, y + 0.5), color=BODY_O)
+        d.text(x + 0.3, 10.2, name, angle=-90)
+    d.line((42, 4), (42, 9), color=WIRE_O)                       # the ground: shrinking bars at a wire's end
+    d.line((40, 9), (44, 9), color=BODY_O)
+    d.line((40.6, 9.6), (43.4, 9.6), color=BODY_O)
+    d.line((41.2, 10.2), (42.8, 10.2), color=BODY_O)
+    return d
+
+
+def test_a_ground_symbol_does_not_take_a_connectors_name(tmp_path):
+    p = tmp_path / "gnd.pdf"
+    p.write_bytes(ground_beside_named_connectors().pdf())
+    c = _circuit(p)
+    at = {n.name: n.at for n in c.names}
+    assert at.get("RESET", (0, 0))[0] == pytest.approx(46 * 2.54, abs=0.1)
+    assert at.get("OSC_OUT", (0, 0))[0] == pytest.approx(48 * 2.54, abs=0.1)
+    assert any(n.name == "GND" and abs(n.at[0] - 42 * 2.54) < 0.1 for n in c.names)
+
+
+def stacked_offpage_left() -> Drawing:
+    """OrCAD off-page connectors stacked, pointing left, their names right-aligned before the chevrons: the
+    longer name in one row reaches nearer the next row's chevrons than that row's own short name."""
+    WIRE_O, BODY_O = (0.502, 0, 0.251), (1, 0, 0)
+    d = orcad_colours()
+    for k, name in enumerate(("mIO10", "mIO9", "mIO8", "mIO7")):
+        y = 8 + 2 * k
+        d.line((54, y), (60, y), color=WIRE_O)
+        for x in (54, 53):
+            d.line((x, y), (x - 1, y - 1), color=BODY_O)
+            d.line((x, y), (x - 1, y + 1), color=BODY_O)
+        d.text((51.83 if k == 0 else 50.76) - 1.09 * len(name), y + 0.83, name, size=1.8)
+    return d
+
+
+def test_stacked_connectors_take_the_name_on_their_own_row(tmp_path):
+    p = tmp_path / "offpage_left.pdf"
+    p.write_bytes(stacked_offpage_left().pdf())
+    c = _circuit(p)
+    named = {n.name: round(n.at[1] / 2.54) for n in c.names if n.name.startswith("mIO")}
+    assert named == {"mIO10": 8, "mIO9": 10, "mIO8": 12, "mIO7": 14}
+
+
+def two_cell_battery() -> Drawing:
+    """A battery as OrCAD draws it: long, short, long, short plates; a lead on each outer plate."""
+    WIRE_O, BODY_O = (0.502, 0, 0.251), (1, 0, 0)
+    d = orcad_colours()
+    y = 6
+    d.line((44, y), (48, y), color=WIRE_O)
+    d.line((48, y), (50, y), color=BODY_O)
+    for x, h in ((50, 1.8), (51.4, 1.0), (52.8, 1.8), (54, 1.0)):
+        d.line((x, y - h), (x, y + h), color=BODY_O)
+    d.line((54, y), (56, y), color=BODY_O)
+    d.line((56, y), (60, y), color=WIRE_O)
+    d.text(50, y - 2.4, "BT1")
+    d.text(50, y + 3, "CR2032")
+    return d
+
+
+def test_a_battery_is_not_a_ground_symbol(tmp_path):
+    p = tmp_path / "bat.pdf"
+    p.write_bytes(two_cell_battery().pdf())
+    c = _circuit(p)
+    bt = [b for b in c.parts if b.ref == "BT1"]
+    assert bt and len(bt[0].pins) == 2
+    assert not [n for n in c.names if n.name == "GND"]
+
+
+def box_with_inner_drawing() -> Drawing:
+    """An OrCAD part whose outline holds a drawing of its own (a TVS array: diodes joined by lines in the
+    body's colour); only the red leads that stick out of the outline are pins."""
+    WIRE_O, BODY_O, PIN_O = (0.502, 0, 0.251), (0, 0, 1), (1, 0, 0)
+    d = orcad_colours()
+    d.line((48, 4), (58, 4), (58, 9), (48, 9), close=True, color=BODY_O)
+    d.line((50, 5), (56, 5), color=BODY_O)                       # lines inside, between the diodes
+    d.line((50, 5), (50, 6), color=BODY_O)
+    d.line((56, 5), (56, 6), color=BODY_O)
+    d.line((53, 4), (53, 6), color=BODY_O)
+    for x in (50, 53, 56):
+        d.line((x - 0.8, 6), (x + 0.8, 6), (x, 7), close=True, color=BODY_O)
+        d.line((x, 7), (x, 9), color=BODY_O)
+        d.line((x, 9), (x, 10), color=PIN_O)
+        d.text(x - 0.6, 10, str((x - 47) // 3 + 1), size=0.6)
+        d.line((x, 10), (x, 13), color=WIRE_O)
+    for x, n in ((53.2, "1"), (50.2, "2"), (53.2, "3"), (56.2, "4")):   # the pin names, printed inside
+        d.text(x, 4.6 if n == "1" else 8.6, n, size=0.6)
+    d.line((53, 4), (53, 3), color=PIN_O)
+    d.text(52.4, 3.2, "1", size=0.6)
+    d.line((53, 3), (53, 1), color=WIRE_O)
+    d.text(58.5, 3.5, "U3")
+    d.text(58.5, 10, "SP0503")
+    return d
+
+
+def test_lines_drawn_inside_an_outline_are_not_pins(tmp_path):
+    p = tmp_path / "tvs.pdf"
+    p.write_bytes(box_with_inner_drawing().pdf())
+    c = _circuit(p)
+    u = [b for b in c.parts if b.ref == "U3"]
+    assert u and sorted(q.number for q in u[0].pins) == ["1", "2", "3", "4"]
+
+
+
+def bw_transistor(base_arrow=False) -> Drawing:
+    """A black-and-white print of an NPN transistor drawn as OrCAD draws it, in its proportions: the base bar
+    (four steps) and its stub (two) are straight lines from grid point to grid point, like wires; the
+    collector and emitter slant onto the bar and end on it between grid points."""
+    d = Drawing()
+    for y in (4, 22):
+        d.line((2, y), (40, y))
+    for x in (2, 40):
+        d.line((x, 4), (x, 22))
+        d.dot(x, 4)
+        d.dot(x, 22)
+    d.line((20, 10), (20, 14))                                   # the base bar, its stub to the left
+    d.line((20, 12), (18, 12))
+    d.line((22, 10), (20, 11.4))                                 # collector, onto the bar
+    d.line((20, 12.6), (22, 14))                                 # emitter, onto the bar
+    d.line((22, 14), (21.2, 13.8), (21.6, 13.2), close=True)     # the emitter's arrow
+    d.ops[-1] = d.ops[-1].replace(" S", " B")
+    d.line((22, 10), (22, 8))                                    # collector pin
+    d.line((22, 14), (22, 16))                                   # emitter pin
+    if base_arrow:                                               # OrCAD marks the pin with a small filled arrow
+        d.line((18, 12), (17.4, 11.4), (17.4, 12.6), close=True)
+        d.ops[-1] = d.ops[-1].replace(" S", " B")
+    d.line((18, 12), (16, 12))                                   # base pin
+    d.line((22, 8), (22, 4))
+    d.dot(22, 4)
+    d.line((22, 16), (22, 22))
+    d.dot(22, 22)
+    d.text(23.5, 11.3, "Q1")
+    d.text(23.5, 12.8, "BC817")
+    d.line((16, 12), (10, 12))
+    d.line((10, 12), (10, 13))                                   # R1 from the base down to the lower rail
+    d.line((9.6, 13), (10.4, 13), (10.4, 17), (9.6, 17), close=True)
+    d.line((10, 17), (10, 18))
+    d.line((10, 18), (10, 22))
+    d.dot(10, 22)
+    d.text(11, 14.6, "R1")
+    d.text(11, 15.6, "10K")
+    return d
+
+
+def test_a_transistor_keeps_its_pins_without_colour(tmp_path):
+    c = _circuit_from(bw_transistor(), tmp_path)
+    q = [b for b in c.parts if b.ref == "Q1"]
+    assert q and len(q[0].pins) == 3
+
+
+def test_a_pins_arrow_is_no_part_of_its_own(tmp_path):
+    c = _circuit_from(bw_transistor(base_arrow=True), tmp_path)
+    assert sorted(b.ref for b in c.parts) == ["Q1", "R1"]
+    q = [b for b in c.parts if b.ref == "Q1"][0]
+    r = [b for b in c.parts if b.ref == "R1"][0]
+    base = [p for p in q.pins if abs(p.at[1] - 12 * 2.54) < 0.1]
+    top = min(r.pins, key=lambda p: p.at[1])
+    assert len(q.pins) == 3 and base
+    assert any({("Q1", base[0].number), ("R1", top.number)} <= n for n in joined(c))
+
+
+def bw_opamp() -> Drawing:
+    """A black-and-white print of an op-amp drawn as OrCAD draws it: the slanted sides are symbol strokes, the
+    upright side a straight line from grid point to grid point like a wire, with the inputs' small arrows
+    on it."""
+    d = Drawing()
+    d.line((10, 4), (10, 18))                                    # the upright side
+    d.line((10, 18), (16, 11))
+    d.line((16, 11), (10, 4))
+    for y, n in ((6, "1"), (16, "3")):
+        d.line((10, y), (9.4, y - 0.6), (9.4, y + 0.6), close=True)
+        d.ops[-1] = d.ops[-1].replace(" S", " B")
+        d.line((10, y), (8, y))
+        d.text(7.6, y - 0.3, n, size=0.6)
+        d.line((8, y), (3, y))
+        d.line((3, y), (3, y + 1))
+        d.line((2.6, y + 1), (3.4, y + 1), (3.4, y + 4), (2.6, y + 4), close=True)
+        d.line((3, y + 4), (3, y + 5))
+        d.text(4, y + 2.4, "R1" if n == "1" else "R2")
+    d.line((16, 11), (18, 11))
+    d.text(17.6, 10.6, "4", size=0.6)
+    d.line((18, 11), (24, 11))
+    d.dot(24, 11)
+    d.line((24, 4), (24, 20))
+    d.text(12, 9.6, "U4")
+    d.text(12, 12.6, "LM321")
+    return d
+
+
+def test_an_upright_side_drawn_like_a_wire_closes_its_symbol(tmp_path):
+    c = _circuit_from(bw_opamp(), tmp_path)
+    u = [b for b in c.parts if b.ref == "U4"]
+    assert u and sorted(q.number for q in u[0].pins) == ["1", "3", "4"]
+    assert not any({("U4", "1"), ("U4", "3")} <= n for n in joined(c))
+
+
+def test_a_wire_from_a_symbol_to_a_ground_stays_a_wire(tmp_path):
+    """The emitter's short wire runs from its slanted stroke's end straight to a ground symbol's stem: both its
+    ends are symbol strokes' ends, but of two symbols, so it closes no outline."""
+    d = bw_opamp()
+    d.ops = []
+    d.line((20, 10), (20, 14))                                   # base bar
+    d.line((14, 12), (20, 12))                                   # base lead, from the grid to the bar
+    d.line((20, 11.4), (22, 10))                                 # collector, slanting from the bar
+    d.line((20, 12.6), (22, 14))                                 # emitter
+    d.line((22, 10), (22, 6))
+    d.line((22, 14), (22, 16))                                   # the emitter's wire, to the ground below
+    d.line((22, 16), (22, 17), (23, 17), (22, 18), (21, 17), (22, 17))
+    d.line((14, 12), (8, 12))
+    d.line((22, 6), (30, 6))
+    d.text(23.5, 11.3, "Q1")
+    d.text(23.5, 12.8, "BC817")
+    c = _circuit_from(d, tmp_path)
+    q = [b for b in c.parts if b.ref == "Q1"]
+    assert q and len(q[0].pins) == 3
