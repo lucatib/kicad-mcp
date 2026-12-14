@@ -72,6 +72,8 @@ def read_text(r: Raster, unsure: list | None = None) -> tuple[list[Text], np.nda
                 if ink is None or not any(ch.isalnum() for ch in word):
                     continue
                 bw, bh = ink[2] - ink[0], ink[3] - ink[1]
+                if word in ("X", "x") and lines[max(0, ink[1] - 2):ink[3] + 3, max(0, ink[0] - 2):ink[2] + 3].any():
+                    continue        # the cross of a no-connect on a pin's end, which some OCR builds read as a letter
                 if angle == 90 and bh < 1.5 * bw and len(word) > 1:
                     continue        # level text read sideways
                 if angle == 0 and bw < bh / 1.5 and len(word) > 1:
