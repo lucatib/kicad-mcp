@@ -146,6 +146,7 @@ def write_project(install, circuits: list[Circuit], *, source: Path, out: Path, 
                           "note": "KiCad's netlist of the written files against the one read from the page's "
                                   "geometry: it shows the writing is faithful, not that the reading is."},
         "erc": erc,
+        "assumed_power_sources": sorted(writer.power_sources)[:CAP],
         "to_review": {
             "designators_given": renamed[:CAP],
             "doubts": doubts[:CAP],
@@ -156,6 +157,8 @@ def write_project(install, circuits: list[Circuit], *, source: Path, out: Path, 
             "Pins hidden on the page (supply pins KiCad and others leave undrawn) are not in the result.",
             "Pin numbers a page does not print are guessed (1, 2, ... in drawing order); polarity may be wrong.",
             "Footprints are not in a schematic PDF; assign them in KiCad.",
+            "In a new project, the first PDF power symbol on each named rail is treated as a power source for ERC; "
+            "the PDF cannot establish that the rail is actually driven, so verify assumed_power_sources.",
         ],
     }
     report.update(extra or {})
@@ -219,7 +222,7 @@ def add_pages(install, circuits: list[Circuit], *, source: Path, root: Path, net
             frame = Frame(c)
             frames[id(c)] = frame
             frames.update({id(p): frame for p in c.parts})
-        writer = SheetWriter(lib, name, root_uuid, version, shared, frames)
+        writer = SheetWriter(lib, name, root_uuid, version, shared, frames, drive_power_nets=False)
         writer.pwr = max((int(m.group(1)) for r in taken if (m := re.fullmatch(r"#PWR0*(\d+)", r))), default=0)
 
         names = {kproject._sheet_prop(sh, "Sheetname") for sh in sexpr.children(root_tree, "sheet")}

@@ -21,6 +21,7 @@ from .recognise import Circuit, NetName, Part
 
 STEP = 1.27
 MARGIN = 10                     # grid steps between the drawing and KiCad's frame
+FLAG_TEXT = 3.81                # PWR_FLAG value above the diamond, as in KiCad's power library
 PAPERS = (("A4", 297, 210), ("A3", 420, 297), ("A2", 594, 420), ("A1", 841, 594), ("A0", 1189, 841))
 
 
@@ -89,6 +90,7 @@ class Library:
         self.by_shape: dict[tuple, str] = {}
         self.units: dict[str, int] = {}
         self.power: dict[tuple, str] = {}
+        self.power_flag: str | None = None
 
     def lib_id(self, name: str) -> str:
         return f"{self.lib}:{name}"
@@ -163,6 +165,7 @@ class Library:
         return name, anchors
 
     def power_symbol(self, n: NetName, frame: Frame) -> str:
+        """The net's symbol with the page's drawing in it, so it moves with the symbol in KiCad."""
         anchor = frame.grid(n.at)
         gfx = self._graphics(n.art, frame, anchor)
         key = (n.name, sexpr.dumps(gfx) if gfx else "")
@@ -182,6 +185,30 @@ class Library:
         self.nodes[name] = node
         self.units[name] = 1
         self.power[key] = name
+        return name
+
+    def power_flag_symbol(self) -> str:
+        if self.power_flag:
+            return self.power_flag
+        name = self._name("PWR_FLAG")
+        node = make("symbol", name, make("pin_numbers", make("hide", Sym("yes"))),
+                    make("pin_names", make("offset", 0), make("hide", Sym("yes"))),
+                    make("exclude_from_sim", Sym("no")), make("in_bom", Sym("no")), make("on_board", Sym("no")))
+        for field, text, at in (("Reference", "#FLG", (0, 0)), ("Value", "PWR_FLAG", (0, FLAG_TEXT)),
+                                ("Footprint", "", (0, 0)), ("Datasheet", "", (0, 0)),
+                                ("Description", "ERC power source marker", (0, 0))):
+            node.append(make("property", field, text, make("at", *at, 0), _font(hide=field != "Value")))
+        # KiCad's own PWR_FLAG drawing: a stem with a diamond on top
+        node.append(make("symbol", f"{name}_0_1",
+                         make("polyline", _pts([(0, 0), (0, 1.27), (-1.016, 1.905), (0, 2.54), (1.016, 1.905), (0, 1.27)]),
+                              _stroke(), make("fill", make("type", Sym("none"))))))
+        node.append(make("symbol", f"{name}_1_1",
+                         make("pin", Sym("power_out"), Sym("line"), make("at", 0, 0, 0), make("length", 0),
+                              make("hide", Sym("yes")), make("name", "PWR_FLAG", _font()),
+                              make("number", "1", _font()))))
+        self.nodes[name] = node
+        self.units[name] = 1
+        self.power_flag = name
         return name
 
     def library_text(self) -> str:
@@ -209,14 +236,17 @@ def _text_node(kind: str, t: Text, frame: Frame, u: str, value: str | None = Non
 
 class SheetWriter:
     def __init__(self, lib: Library, project: str, root_uuid: str, version: int, global_names: set[str],
-                 frames: dict[int, Frame]):
+                 frames: dict[int, Frame], drive_power_nets: bool = True):
         self.frames = frames                                   # by id() of each part
         self.lib = lib
         self.project = project
         self.root_uuid = root_uuid
         self.version = version
         self.global_names = global_names
+        self.drive_power_nets = drive_power_nets
+        self.power_sources: set[str] = set()
         self.pwr = 0
+        self.flg = 0
 
     def page_doc(self, c: Circuit, groups: dict[str, list[Part]], refs: dict[int, str], sheet_uuid: str | None,
                  title: str, source: str) -> sexpr.SExpr:
@@ -250,6 +280,11 @@ class SheetWriter:
         for n in c.names:
             if n.kind == "power":
                 name = self.lib.power_symbol(n, frame)
+                if self.drive_power_nets and n.name not in self.power_sources:
+                    flag_name = self.lib.power_flag_symbol()
+                    used.add(flag_name)
+                    body.append(self.power_flag(n, flag_name, frame, path))
+                    self.power_sources.add(n.name)
                 used.add(name)
                 body.append(self.power(n, name, frame, path))
             else:
@@ -311,6 +346,28 @@ class SheetWriter:
         for field in ("Footprint", "Datasheet"):
             node.append(make("property", field, "", make("at", *at, 0), hidden))
         node.append(make("pin", "1", make("uuid", uid("pdf", path, "pwrpin", ref))))
+        node.append(make("instances", make("project", self.project,
+                                           make("path", path, make("reference", ref), make("unit", 1)))))
+        return node
+
+    def power_flag(self, n: NetName, name: str, frame: Frame, path: str) -> sexpr.SExpr:
+        self.flg += 1
+        ref = f"#FLG{self.flg:04d}"
+        at = frame.grid(n.at)
+        # the flag points away from the power symbol's drawing, so neither hides the other
+        ys = [frame.at(p)[1] for s in n.art for p in s.points]
+        angle = 180 if ys and sum(ys) / len(ys) < at[1] else 0
+        value_at = (at[0], round(at[1] + (FLAG_TEXT if angle else -FLAG_TEXT), 4))
+        node = make("symbol", make("lib_id", self.lib.lib_id(name)), make("at", *at, angle), make("unit", 1),
+                    make("exclude_from_sim", Sym("no")), make("in_bom", Sym("no")), make("on_board", Sym("no")),
+                    make("dnp", Sym("no")), make("uuid", uid("pdf", path, "flag", ref)))
+        hidden = make("effects", make("font", make("size", STEP, STEP)), make("hide", Sym("yes")))
+        node.append(make("property", "Reference", ref, make("at", *at, 0), hidden))
+        node.append(make("property", "Value", "PWR_FLAG", make("at", *value_at, 0),
+                         make("effects", make("font", make("size", STEP, STEP)))))
+        for field in ("Footprint", "Datasheet"):
+            node.append(make("property", field, "", make("at", *at, 0), hidden))
+        node.append(make("pin", "1", make("uuid", uid("pdf", path, "flagpin", ref))))
         node.append(make("instances", make("project", self.project,
                                            make("path", path, make("reference", ref), make("unit", 1)))))
         return node

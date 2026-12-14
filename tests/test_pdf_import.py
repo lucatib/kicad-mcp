@@ -284,8 +284,25 @@ def test_import_writes_a_project_kicad_reads_alike(install, regulator_pdf, tmp_p
     out = tmp_path / "proj"
     report = importer.convert(install, regulator_pdf, out)
     assert report["aligned"], report["netlist_check"]
+    assert report["assumed_power_sources"]
+    assert not any(v["type"] == "power_pin_not_driven" for v in report["erc"]["by_type"])
     assert (out / "regulator.kicad_sch").is_file() and (out / "regulator.kicad_sym").is_file()
     assert report["components"] == 3
+
+    # power symbols and PWR_FLAG carry their drawing, so it moves with them in KiCad
+    from kicad_mcp import sexpr
+    sheet = sexpr.parse((out / "regulator.kicad_sch").read_text(encoding="utf-8"))
+    assert not list(sexpr.children(sheet, "polyline"))
+    lib = {s[1]: s for s in sexpr.children(sexpr.parse((out / "regulator.kicad_sym").read_text(encoding="utf-8")), "symbol")}
+    power = [s for name, s in lib.items() if name.startswith("PWR_") and name != "PWR_FLAG"]
+    assert power and all(list(sexpr.find_all(s, "polyline")) for s in power)
+    assert list(sexpr.find_all(lib["PWR_FLAG"], "polyline"))
+    flags = [s for s in sexpr.children(sheet, "symbol") if sexpr.value(s, "lib_id", "").endswith(":PWR_FLAG")]
+    assert len(flags) == len(report["assumed_power_sources"])
+    for flag in flags:
+        value = next(p for p in sexpr.children(flag, "property") if p[1] == "Value")
+        assert not sexpr.child(sexpr.child(value, "effects"), "hide")
+
     with pytest.raises(ToolInputError, match="not empty"):
         importer.convert(install, regulator_pdf, out)
 
