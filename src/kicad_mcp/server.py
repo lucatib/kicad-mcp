@@ -1383,7 +1383,9 @@ def import_altium(sources: list[str] | str, output_dir: str | None = None,
     """Convert Altium Designer files into a KiCad project whose schematic and board are already linked. Works with KiCad closed.
 
     `sources` is a folder or a list of .SchDoc / .PcbDoc files; a .PrjPcb is
-    optional (loose sheets and a board are enough). Designators are never
+    optional (loose sheets and a board are enough). Production panels with
+    EmbeddedBoards references are skipped and described in production_panels.
+    Designators are never
     changed: each footprint is linked to its symbol through Altium's
     UniqueIds, sheet by sheet and channel by channel. Whatever the Altium
     files themselves disagree on (a part moved to another sheet but never

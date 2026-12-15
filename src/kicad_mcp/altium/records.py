@@ -212,6 +212,10 @@ def read_pcbdoc_components(path: str | Path) -> list[Record]:
         data = ole.openstream("Components6/Data").read()
     finally:
         ole.close()
+    return _pcb_rows(data)
+
+
+def _pcb_rows(data: bytes) -> list[Record]:
     rows: list[Record] = []
     i = 0
     while i + 4 <= len(data):
@@ -219,3 +223,56 @@ def read_pcbdoc_components(path: str | Path) -> list[Record]:
         rows.append(Record.from_text(_decode(data[i + 4:i + 4 + length]), len(rows)))
         i += 4 + length
     return rows
+
+
+def _distance_mm(value: str) -> float | None:
+    for unit, scale in (("mil", 0.0254), ("mm", 1.0)):
+        if value.lower().endswith(unit):
+            try:
+                return round(float(value[:-len(unit)]) * scale, 6)
+            except ValueError:
+                return None
+    return None
+
+
+def panel_info(path: Path) -> dict | None:
+    """Classify by actual EmbeddedBoards links, never filenames or board size."""
+    with path.open("rb") as stream:
+        if stream.read(8) != _OLE_MAGIC:
+            return None
+    ole = _ole(path)
+    try:
+        table = "EmbeddedBoards6/Data"
+        if not ole.exists(table):
+            return None
+        arrays = []
+        for row in _pcb_rows(ole.openstream(table).read()):
+            target = row.text("DOCUMENTPATH").strip()
+            if not target.lower().endswith(".pcbdoc"):
+                continue
+            rows, cols = row.int("ROWCOUNT", 1), row.int("COLCOUNT", 1)
+            arrays.append({
+                "board": target, "rows": rows, "columns": cols, "copies": rows * cols,
+                "rotation_deg": row.float("ROTATION"), "mirrored": row.bool("MIRROR"),
+                "layer": row.text("LAYER"), "origin_mode": row.text("ORIGINMODE"),
+                "anchor_mm": [_distance_mm(row.text(k)) for k in ("X", "Y")],
+                "row_pitch_mm": _distance_mm(row.text("ROWSPACING")),
+                "column_pitch_mm": _distance_mm(row.text("COLSPACING")),
+            })
+        if not arrays:
+            return None
+        info = {"file": str(path), "stream": table, "arrays": arrays,
+                "copies": sum(a["copies"] for a in arrays),
+                "note": "Production panel skipped. To recreate separately use export_manufacturing "
+                        "with a KiKit panel preset. Rotate the array axes as specified. Pitch is "
+                        "centre spacing, not edge gap. Check rails, tooling and tabs before fabrication."}
+        if ole.exists("Board6/Data"):
+            for board in _pcb_rows(ole.openstream("Board6/Data").read())[:1]:
+                axes = [[_distance_mm(v) for k, v in board.items() if k.startswith(prefix)
+                         and k[2:].isdigit()] for prefix in ("VX", "VY")]
+                if all(a and None not in a for a in axes):
+                    info["vertex_bounds_mm"] = [[min(a), max(a)] for a in axes]
+                    info["vertex_span_mm"] = [round(max(a) - min(a), 4) for a in axes]
+        return info
+    finally:
+        ole.close()

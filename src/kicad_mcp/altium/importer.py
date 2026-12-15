@@ -20,12 +20,12 @@ from .. import cli
 from ..errors import KicadMcpError, ToolInputError
 from . import board as bd
 from . import design as dz
-from . import model, pcbdoc, sheets, symbols, variants, verify
+from . import model, pcbdoc, records, sheets, symbols, variants, verify
 
 SUMMARY_CAP = 50
 
 
-def _gather(sources) -> tuple[list[Path], Path | None, Path | None]:
+def _gather(sources) -> tuple[list[Path], Path | None, Path | None, list[dict]]:
     items = [sources] if isinstance(sources, (str, Path)) else list(sources or [])
     files: list[Path] = []
     for raw in items:
@@ -43,15 +43,24 @@ def _gather(sources) -> tuple[list[Path], Path | None, Path | None]:
     if not by_kind[".schdoc"] and not by_kind[".pcbdoc"]:
         raise ToolInputError("No .SchDoc or .PcbDoc among the sources.",
                              remedy="Pass the folder holding the Altium files, or the files themselves.")
+    panels = []
+    boards = []
+    for path in by_kind[".pcbdoc"]:
+        panel = records.panel_info(path)
+        if panel:
+            panels.append(panel)
+        else:
+            boards.append(path)
+    by_kind[".pcbdoc"] = boards
     for kind, label in ((".pcbdoc", "board"), (".prjpcb", "project")):
         if len(by_kind[kind]) > 1:
             names = ", ".join(f.name for f in by_kind[kind])
             raise ToolInputError(f"More than one {label} file: {names}.",
                                  remedy=f"Pass only the {label} to import (e.g. list the files instead "
-                                        "of the folder); panels and variants often sit beside the board.")
+                                        "of the folder).")
     board = by_kind[".pcbdoc"][0] if by_kind[".pcbdoc"] else None
     prj = by_kind[".prjpcb"][0] if by_kind[".prjpcb"] else None
-    return by_kind[".schdoc"], board, prj
+    return by_kind[".schdoc"], board, prj, panels
 
 
 def _default_name(sheet_list: list[model.Sheet], board: Path | None, prj: Path | None) -> str:
@@ -168,13 +177,14 @@ class Inputs:
     sheet_list: list[model.Sheet]
     name: str
     out: Path
+    production_panels: list[dict]
 
 
 def check_inputs(sources, output_dir: str | None = None, project_name: str | None = None,
                  overwrite: bool = False) -> Inputs:
     """Everything that can refuse the import without KiCad, so a bad call says
     what is wrong with it even where KiCad is not installed."""
-    sch_files, board_file, prj = _gather(sources)
+    sch_files, board_file, prj, panels = _gather(sources)
     sheet_list = []
     for f in sch_files:
         try:
@@ -184,13 +194,15 @@ def check_inputs(sources, output_dir: str | None = None, project_name: str | Non
         except Exception as exc:  # noqa: BLE001 - name the file that broke
             raise ToolInputError(f"Could not read {f.name}: {exc}",
                                  remedy="Check it is a .SchDoc saved by Altium Designer.") from exc
+    if not sch_files and not board_file:
+        return Inputs([], None, prj, [], "", Path(output_dir or "."), panels)
     name = project_name or _default_name(sheet_list, board_file, prj)
     first = (sch_files or [board_file])[0]
     out = Path(output_dir) if output_dir else first.parent / f"{name}_kicad"
     if out.exists() and any(out.iterdir()) and not overwrite:
         raise ToolInputError(f"{out} already exists and is not empty.",
                              remedy="Pass another output_dir, or overwrite=True to write over it.")
-    return Inputs(sch_files, board_file, prj, sheet_list, name, out)
+    return Inputs(sch_files, board_file, prj, sheet_list, name, out, panels)
 
 
 def import_altium(install, sources, output_dir: str | None = None, project_name: str | None = None,
@@ -214,6 +226,9 @@ def convert(install, inputs: Inputs) -> dict:
     folder exactly as it was -- absent, or holding the previous import -- so
     nothing half-written is left for the next run to trip over.
     """
+    if not inputs.sch_files and not inputs.board_file:
+        return {"project": None, "production_panels": inputs.production_panels,
+                "note": "Only production panels supplied. No files written."}
     out = inputs.out
     work = out.parent / f".{out.name}.importing"
     shutil.rmtree(work, ignore_errors=True)  # left by a run that was killed
@@ -390,6 +405,7 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
         "output_dir": str(out),
         "project": str(out / f"{name}.kicad_pro"),
         "aligned": aligned,
+        "production_panels": inputs.production_panels,
         "sources": {"schematics": [str(f) for f in sch_files],
                     "board": str(board_file) if board_file else None,
                     "project": str(prj) if prj else None},
