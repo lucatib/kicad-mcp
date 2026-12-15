@@ -15,3 +15,5 @@ tests/.altium_cache/
 
 # KiCad per-user project state, written whenever kicad-cli opens a project
 *.kicad_prl
+
+.claude/
