@@ -201,6 +201,7 @@ class BoardWriter:
         for o in self.L.obstacles:
             if o.kind in (lay.OB_COPPER_AREA, lay.OB_COPPER_POUR) and o.net:
                 used.add(o.layer)
+        used |= set(self.L.planes)
         inner = [n for n in COPPER_ORDER if n in used and n not in ("TOP", "BOTTOM")]
         out = {"TOP": "F.Cu", "BOTTOM": "B.Cu"}
         for i, n in enumerate(inner, 1):
@@ -473,6 +474,13 @@ class BoardWriter:
                 doc.append(self.zone(o, key))
             elif o.parent == 0 and o.kind not in (lay.OB_PLACE_OUTLINE,):
                 self.report["obstacles_skipped"].append(f"kind {o.kind} on {o.layer or 'all layers'}")
+        # plane layers: copper over the whole board on the plane's net, pads joined by thermals
+        outline = L.outline()
+        for layer, net in L.planes.items():
+            if outline is not None and layer in self.copper:
+                plane = lay.Obstacle(lay.OB_COPPER_POUR, layer, net, 0, 0, outline.points)
+                doc.append(self.zone(plane, ("plane", self.project, layer)))
+                self.report["planes"].append(f"{layer}: {self.net_names.get(net, net)}")
         for i, t in enumerate(L.texts):
             if t.parent != 0 or not t.text:
                 continue

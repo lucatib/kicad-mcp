@@ -407,6 +407,8 @@ def _write_board(install, pcb_layout, out: Path, name: str, kicad_nets: dict, sc
         parity["unexplained"] = [e for e in parity.get("unexplained", [])
                                  if not (e["type"] == "missing_footprint"
                                          and any(f" {r} (" in e["description"] for r in missing))]
+    if parity and parity.get("unexplained"):
+        parity["unexplained"] = [e for e in parity["unexplained"] if not _same_unconnected_pad(e)]
     drc = _drc(install, pcb, out / "drc.json")
     report = {
         "source": str(pcb_layout.path),
@@ -426,6 +428,24 @@ def _write_board(install, pcb_layout, out: Path, name: str, kicad_nets: dict, sc
     report["aligned"] = bool(parity and not parity.get("error") and not parity.get("unexplained")
                              and not report["net_disagreements"] and not missing)
     return report
+
+
+_UNCONNECTED = re.compile(r"Pad net \(unconnected-\((\S+?)-.*-Pad(\S+)\)\) doesn't match net given by schematic "
+                          r"\(unconnected-\((\S+?)-.*-Pad(\S+)\)\)")
+
+
+def _same_unconnected_pad(entry: dict) -> bool:
+    """A pin no wire reaches, named after one unit by KiCad's netlist and another by its parity check.
+
+    A pin shared by the units of a package (a common COM, a supply) left open is
+    one single-pin net either way; only the unit in its generated name differs.
+    """
+    m = _UNCONNECTED.fullmatch(entry.get("description", "")) if entry.get("type") == "net_conflict" else None
+    if not m:
+        return False
+    refs = entry.get("refs") or []
+    return m.group(2) == m.group(4) and all(u.startswith(r) and m.group(3).startswith(r)
+                                            for r in refs for u in (m.group(1),))
 
 
 def _ref_key(ref: str):

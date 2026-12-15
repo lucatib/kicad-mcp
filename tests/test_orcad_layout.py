@@ -290,3 +290,12 @@ def board_name(report: dict) -> str:
 
 
 import math  # noqa: E402
+
+
+def test_planes_take_their_own_net_then_the_rest_in_layer_order():
+    from kicad_mcp.orcad.layout import _planes
+    layers = [["TOP", "TOP", "TOP"], ["BOTTOM", "BOT", "BOT"], ["GND", "GND", "PLANE"],
+              ["POWER", "PWR", "PLANE"], ["INNER1", "IN1", "INNER"]]
+    assert _planes(layers, ["+5V", "GND"]) == {"GND": "GND", "POWER": "+5V"}
+    assert _planes(layers, []) == {}
+    assert _planes(layers[:2], ["GND"]) == {}

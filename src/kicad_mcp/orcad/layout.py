@@ -148,6 +148,7 @@ class Layout:
     warnings: list[str] = field(default_factory=list)
     spacing: dict[str, int] = field(default_factory=dict)   # copper layer -> smallest spacing rule
     net_widths: dict[str, tuple[int, int, int]] = field(default_factory=dict)  # net -> min, typical, max
+    planes: dict[str, str] = field(default_factory=dict)    # plane layer -> the net that fills it
 
     def outline(self) -> Obstacle | None:
         return next((o for o in self.obstacles if o.kind == OB_BOARD_OUTLINE), None)
@@ -208,9 +209,13 @@ def read(path: str | Path) -> Layout:
             if rules:
                 spacing[names[0]] = min(rules)
     net_widths = {}
+    plane_nets = []
     for (t, names, b), name in zip((r for r in recs if r[0] == 11), nets):
         if len(b) >= 26:
             net_widths[name] = struct.unpack_from("<h2xh2xh", b, 16)
+        if len(b) >= 42 and b[41] & 0x10:      # the net is a plane net
+            plane_nets.append(name)
+    planes = _planes([names for t, names, _ in recs if t == 6], plane_nets)
 
     padstacks = []
     for t, names, b in recs:
@@ -295,7 +300,29 @@ def read(path: str | Path) -> Layout:
                           x=x, y=y, height=h, stroke=w, rotation=rot / 60))
 
     return Layout(path, version, layers, nets, padstacks, footprints, components, tracks, obstacles, texts,
-                  spacing=spacing, net_widths=net_widths)
+                  spacing=spacing, net_widths=net_widths, planes=planes)
+
+
+def _planes(layer_names: list[list[str]], plane_nets: list[str]) -> dict[str, str]:
+    """Which net fills each plane layer.
+
+    A layer is a plane when its third name is PLANE; a net is a plane net when
+    flagged so. Layout joins them by the plane's net, which the file does not
+    keep beside the layer: a plane takes the plane net of its own name (GND ->
+    GND) and the rest go to the remaining planes in layer order.
+    """
+    layers = [n[0] for n in layer_names if len(n) >= 3 and n[2].upper() == "PLANE"]
+    out: dict[str, str] = {}
+    free = list(plane_nets)
+    for layer in layers:
+        same = next((n for n in free if n.upper() == layer.upper()), None)
+        if same:
+            out[layer] = same
+            free.remove(same)
+    for layer in layers:
+        if layer not in out and free:
+            out[layer] = free.pop(0)
+    return out
 
 
 def _side(ps: Padstack) -> str:
