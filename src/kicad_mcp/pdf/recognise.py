@@ -1595,6 +1595,7 @@ class _Recogniser:
             rect = next((s for s in body.art if is_rect(s)), None)
             free = self._free()
             num = np.full((len(body.pins), len(free)), np.inf)
+            tip = np.full((len(body.pins), len(free)), np.inf)
             nam = np.full((len(body.pins), len(free)), np.inf)
             for r, pin in enumerate(body.pins):
                 dx, dy = pin.inner[0] - pin.at[0], pin.inner[1] - pin.at[1]
@@ -1621,7 +1622,7 @@ class _Recogniser:
                         outward = -((cx - pin.at[0]) * ux + (cy - pin.at[1]) * uy)
                         off_tip = abs((cx - pin.at[0]) * uy - (cy - pin.at[1]) * ux)
                         if -0.2 * g <= outward <= 1.8 * g and off_tip < 1.3 * g:
-                            num[r, c] = min(num[r, c], off_tip + 0.2 * outward + 0.1 * abs(outward - 0.5 * g))
+                            tip[r, c] = off_tip + 0.2 * outward + 0.1 * abs(outward - 0.5 * g)
                         if rect is None and t.text[0].isalpha() and across < 1.4 * g and \
                                 -length - 0.1 * g <= along <= 0.1 * g:
                             nam[r, c] = across * 3 + 2 * g
@@ -1646,6 +1647,14 @@ class _Recogniser:
                     and all(re.fullmatch(r"[A-Z]{0,2}\d{1,3}", n) for n in inner):
                 for p in body.pins:                            # a header: its numbers stand inside the body
                     p.number, p.name = p.name, ""
+            # Some plots put pin numbers just past the tips; there they are taken last, by row, for pins the
+            # page numbers nowhere else, since past the tip a page as often names the pin's net.
+            bare = [r for r, p in enumerate(body.pins) if not p.number]
+            if bare:
+                for r, c in assign(tip[bare]):
+                    if free[c] not in self.used:
+                        body.pins[bare[r]].number = self.texts[free[c]].text
+                        self.used.add(free[c])
 
     def values(self) -> None:
         g = self.g
@@ -1690,8 +1699,8 @@ class _Recogniser:
                 parts[r].value = parts[r].value_at.text
                 self.used.add(free[c])
 
-    def _on_wire(self, t: Text, tips: bool = True) -> tuple[float, P] | None:
-        """The wire or pin end a text stands on, as (distance, the point it names)."""
+    def _on_wire(self, t: Text, tips: bool = True) -> tuple[float, P, tuple[P, P]] | None:
+        """The wire or pin end a text stands on, as (distance, the point it names, the wire or pin tip)."""
         g = self.g
         best = None
         flat = t.angle % 180 == 0
@@ -1712,16 +1721,36 @@ class _Recogniser:
             d = abs(off) + gap + (0.3 * g if point else 0)
             if best is None or d < best[0]:
                 at = min((a, b), key=lambda p: abs((p[0] if flat else p[1]) - (t.x if flat else t.y)))
-                best = (d, at)
+                best = (d, at, (a, b))
         return best
 
+    def _into_a_body(self, w: tuple[P, P]) -> bool:
+        """Whether a line runs into a part's drawing at an end that is no pin's tip: a lead, not a wire. A
+        part's drawing read as wires shows by a line ending on another's span with no junction dot."""
+        g = self.g
+        tips = [pin.at for b in self.bodies for pin in b.pins]
+        for end in w:
+            if any(math.dist(end, q) < 0.05 * g for q in tips):
+                continue
+            for b in self.bodies:
+                for st in b.art:
+                    if any(seg_dist(end, a, c) < 0.1 * g for a, c in zip(st.points, st.points[1:])):
+                        return True
+            if not any(math.dist(end, d) < 0.3 * g for d in self.dots) and any(
+                    o != w and seg_dist(end, *o) < 0.05 * g and min(math.dist(end, q) for q in o) > 0.05 * g
+                    for o in self.wires):
+                return True
+        return False
+
     def labels(self) -> None:
-        # a bare number on a line is a pin's number, not a net's name: taken as a name, every pin 1 on the
-        # page would be joined
         for i in self._free(lambda t: " " not in t.text and t.color not in self.not_labels
-                            and not FOOTPRINT.fullmatch(t.text) and not t.text.isdigit()):
+                            and not FOOTPRINT.fullmatch(t.text)):
             t = self.texts[i]
             hit = self._on_wire(t)
+            # Altium names nets by bare numbers on wires; a pin's number on a lead read as a wire is none:
+            # taken as a name, it would join every pin 1 on the page
+            if hit and t.text.isdigit() and self._into_a_body(hit[2]):
+                continue
             if hit:
                 self.used.add(i)
                 self.out.names.append(NetName(t.text, hit[1], "label", t.angle, [], t))

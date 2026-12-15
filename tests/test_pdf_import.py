@@ -811,6 +811,42 @@ def level_cap_on_ground() -> Drawing:
     return d
 
 
+def numbered_net_labels() -> Drawing:
+    """A black-and-white page in Altium's proportions (a Heltec ESP32-S3 board): a chip's pins numbered on
+    their leads, a header's numbers inside its body, and every wire named by a bare number (the GPIO it
+    carries) just past the pin tip. Header pin k joins chip pin k through the names 11, 12, ..."""
+    d = Drawing()
+    for y in (2, 40):
+        d.wire((2, y), (60, y))
+    for x in (2, 60):
+        d.wire((x, 2), (x, 40))
+        d.dot(x, 2)
+        d.dot(x, 40)
+    rows = [8 + 2 * k for k in range(9)]
+    d.rect(34, 6, 50, 26)
+    d.text(34, 5.4, "U1")
+    d.rect(4, 6, 7, 26)
+    d.text(4, 5.4, "J1")
+    for k, y in enumerate(rows):
+        d.line((30, y), (34, y))                                    # chip pin, its number on the lead
+        d.text(31.55, y - 0.34, str(k + 1), size=1.82)
+        d.text(34.5, y + 0.6, f"IO{k}", size=1.82)
+        d.wire((20, y), (30, y))
+        d.text(28.05, y - 0.34, str(k + 11), size=1.82)             # the net's name, past the tip
+        d.line((7, y), (8, y))                                      # header pin, its number inside the body
+        d.text(4.6, y + 0.6, str(k + 1), size=1.82)
+        d.wire((8, y), (14, y))
+        d.text(8.6, y - 0.34, str(k + 11), size=1.82)
+    return d
+
+
+def test_numbers_past_wired_pin_tips_name_nets(tmp_path):
+    c = _circuit_from(numbered_net_labels(), tmp_path)
+    numbers = {b.ref: sorted((q.number for q in b.pins), key=int) for b in c.parts}
+    assert numbers == {"U1": [str(k) for k in range(1, 10)], "J1": [str(k) for k in range(1, 10)]}
+    assert joined(c) == {frozenset({("J1", str(k)), ("U1", str(k))}) for k in range(1, 10)}
+
+
 def test_a_level_capacitor_on_ground_does_not_short_it(tmp_path):
     p = tmp_path / "bw.pdf"
     p.write_bytes(level_cap_on_ground().pdf())
