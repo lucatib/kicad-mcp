@@ -64,3 +64,34 @@ def test_missing_geometry(tmp_path, monkeypatch, mode):
     result = import_policy({"geometry_3d": summary})["import_policy"]
     assert result["blocked"] == (mode == "internal")
     assert result["gaps"] == ["geometry_3d.losses"]
+
+
+
+def test_token_paths_and_overwrite(tmp_path):
+    import json
+    from kicad_mcp.altium import board, importer
+
+    work = tmp_path / "work"
+    work.mkdir()
+    out = tmp_path / "out"
+    token = out / "token"
+    token.mkdir(parents=True)
+    (token / "user.wrl").write_text("keep")
+    stale = token / "Altium_body_5.wrl"
+    stale.write_text("stale")
+    (out / stale.name).write_text("unrelated")
+    (out / "import_report.json").write_text(json.dumps({"files": [str(stale)]}))
+    data = frame(3, "|MODEL.MODELTYPE=0|OVERALLHEIGHT=1mm",
+                 [(0, 0), (1000000, 0), (0, 1000000)])
+    ole = SimpleNamespace(openstream=lambda key: BytesIO(data), exists=lambda key: False)
+    summary = {"losses": [], "independent": []}
+    text = '(kicad_pcb\n\t(footprint "A"\n\t\t(layer "F.Cu")\n\t\t(at 0 0)\n\t)\n\t(net "GND")\n)'
+    part = SimpleNamespace(index=3, x_mm=0, y_mm=0)
+    result = g._recover(ole, text, [(board.footprints(text)[0], part)], work, "sample", summary)
+    assert not summary["losses"]
+    assert '${KIPRJMOD}/token/Altium_body_3.wrl' in result
+    importer._publish(work, out)
+    assert (token / "Altium_body_3.wrl").is_file()
+    assert not stale.exists()
+    assert (out / stale.name).read_text() == "unrelated"
+    assert (token / "user.wrl").read_text() == "keep"

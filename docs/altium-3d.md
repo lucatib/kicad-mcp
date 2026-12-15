@@ -6,8 +6,8 @@ The importer reads ComponentBodies6 by component index. Board-space polygons
 are transformed into the footprint frame, reversing placement rotation and
 back-side reflection. Extruded profiles use source height limits. Cylinders
 use their own centre, radius and height with 96 facets. Native bodies are
-stored as project-relative VRML for KiCad rendering. Keep the .wrl files next
-to the board. VRML meshes are not STEP solids.
+stored as project-relative VRML for KiCad rendering. Keep the token/ directory with the board.
+Both boards reference `${KIPRJMOD}/token/Altium_body_<index>.wrl`. VRML meshes are not STEP solids.
 
 Embedded STEP links are checked against the board model data. Free STEP
 models are extracted into separate files and placed on board-only carriers

@@ -200,7 +200,8 @@ def _recover(ole, text, joins, out, name, summary):
         if shapes:
             counts["native_footprints"] += 1
             counts["native_only"] += int(not expected)
-            filename = f"Altium_body_{index}.wrl"
+            filename = f"token/Altium_body_{index}.wrl"
+            (out / filename).parent.mkdir(exist_ok=True)
             (out / filename).write_text("#VRML V2.0 utf8\n" + "".join(shapes), encoding="ascii")
             pos = current.start + block.rindex(")")
             changes[pos] = "\t" + model(filename) + "\n\t"
@@ -210,7 +211,7 @@ def _recover(ole, text, joins, out, name, summary):
     for index in grouped.keys() & covered:
         if not any(row.text("MODEL.MODELTYPE") != "1" for row, _ in grouped[index]):
             continue
-        filename = f"Altium_body_{index}.wrl"
+        filename = f"token/Altium_body_{index}.wrl"
         if model(filename) not in text or not (out / filename).is_file():
             losses.append({"owner": index, "reason": "Native model link missing"})
     carriers = []

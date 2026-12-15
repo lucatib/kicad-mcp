@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -280,7 +281,15 @@ def _previous_files(out: Path) -> set[str]:
         old = json.loads((out / "import_report.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return set()
-    names = {Path(f).name for f in old.get("files", []) if isinstance(f, str)}
+    names = set()
+    for entry in old.get("files", []):
+        if not isinstance(entry, str):
+            continue
+        path = Path(entry)
+        if path.parent.name == "token" and re.fullmatch(r"Altium_body_[0-9]+[.]wrl", path.name):
+            names.add("token/" + path.name)
+        elif path.name not in ("", ".", ".."):
+            names.add(path.name)
     if isinstance(old.get("project"), str):
         names.add(Path(old["project"]).name)
     return names | set(_ALWAYS_WRITTEN)
@@ -292,11 +301,21 @@ def _publish(work: Path, out: Path) -> None:
         out.parent.mkdir(parents=True, exist_ok=True)
         os.replace(work, out)
         return
-    new = {p.name for p in work.iterdir()}
-    for name in _previous_files(out) - new:
+    # Merge just the generated models, preserving user files in token.
+    previous = _previous_files(out)
+    staged = {p.relative_to(work).as_posix(): p for p in work.rglob("*") if p.is_file()}
+    token = out / "token"
+    if any(n.startswith("token/") for n in previous | staged.keys()):
+        if token.resolve() != out.resolve() / "token":
+            raise ValueError("Refusing to write through redirected token directory")
+        if (work / "token").is_dir():
+            token.mkdir(exist_ok=True)
+    for name in previous - staged.keys():
         (out / name).unlink(missing_ok=True)
-    for p in work.iterdir():
-        os.replace(p, out / p.name)
+    for name, path in staged.items():
+        os.replace(path, out / name)
+    if (work / "token").is_dir():
+        (work / "token").rmdir()
     work.rmdir()
 
 
@@ -431,7 +450,7 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
         "board_import": import_report and {k: import_report.get(k) for k in ("statistics", "errors", "warnings")},
         # Every file in the folder, the report included, so a later overwrite
         # knows exactly what this import wrote.
-        "files": sorted({str(p) for p in out.iterdir() if p.is_file()}
+        "files": sorted({str(p) for p in out.rglob("*") if p.is_file()}
                         | {str(out / "import_report.json")}),
     }
     return report
