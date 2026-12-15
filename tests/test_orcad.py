@@ -106,6 +106,41 @@ def test_not_a_design(tmp_path):
         dsn.read(bogus)
 
 
+def _ltext(t: str) -> bytes:
+    return struct.pack("<H", len(t)) + t.encode() + b"\0"
+
+
+def test_legacy_primitives_have_fixed_sizes():
+    from kicad_mcp.orcad import dsn_legacy as L
+    line = bytes([41]) + struct.pack("<4i", 0, 10, 6, 4) + bytes(8)
+    rect = bytes([40]) + struct.pack("<4i", 1, 2, 3, 4) + bytes(8) + struct.pack("<I", 0) + bytes(4)
+    arc = bytes([42]) + struct.pack("<8i", *range(8)) + bytes(8)
+    poly = bytes([44]) + bytes(16) + struct.pack("<H", 2) + struct.pack("<4h", 20, 10, 3, 10)
+    text = bytes([46]) + struct.pack("<6i", 1, 2, 3, 4, 5, 6) + struct.pack("<HH", 3, 0) + _ltext("+")
+    r = L.LReader(line + rect + arc + poly + text)
+    got = [L._prim(r) for _ in range(5)]
+    assert r.p == len(r.b)
+    assert [g.kind for g in got] == ["line", "rect", "arc", "polygon", "text"]
+    assert got[0].points == [(0, 10), (6, 4)]
+    assert got[1].fill
+    assert got[3].points == [(10, 20), (10, 3)]        # stored y, x
+    assert got[4].text == "+"
+
+
+def test_legacy_record_prefix_has_u16_pairs():
+    from kicad_mcp.orcad import dsn_legacy as L
+    r = L.LReader(bytes([13]) + struct.pack("<h", 2) + struct.pack("<4H", 1, 2, 3, 4) + bytes([39, 0xFF, 0xFF]))
+    assert r.record() == (13, [(1, 2), (3, 4)])
+    assert r.record() == (39, [])
+    assert r.p == len(r.b)
+
+
+def test_legacy_detection():
+    from kicad_mcp.orcad import dsn_legacy as L
+    assert L.is_legacy(bytes(64), [bytes(64)])
+    assert not L.is_legacy(bytes(64) + dsn.MAGIC, [bytes(64)])
+
+
 DSN = os.environ.get("KICAD_MCP_ORCAD_DSN")
 
 

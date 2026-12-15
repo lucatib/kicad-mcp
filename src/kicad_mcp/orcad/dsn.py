@@ -719,16 +719,29 @@ def read(path: str | Path) -> Design:
             raise ToolInputError(f"{path.name}: no Library stream; not a Capture design.")
         strings, schematic = _strings(ole.openstream("Library").read())
         warnings: list[str] = []
-        parts, packages, symbols = _cache(ole.openstream("Cache").read() if "Cache" in streams else b"",
-                                          strings, warnings)
-        pages, order = [], []
         page_streams = [s for s in streams if s.startswith("Views/") and "/Pages/" in s]
-        for s in page_streams:
+        # a design can hold several schematics (old revisions kept beside the current one):
+        # only the pages of the one Capture has as the design's root belong to it
+        views = {s.split("/")[1] for s in page_streams}
+        if schematic in views and len(views) > 1:
+            page_streams = [s for s in page_streams if s.split("/")[1] == schematic]
+        cache = ole.openstream("Cache").read() if "Cache" in streams else b""
+        page_data = [ole.openstream(s).read() for s in page_streams]
+        from . import dsn_legacy
+        if dsn_legacy.is_legacy(cache, page_data):
+            read_cache, read_page = dsn_legacy.cache, dsn_legacy.page
+        else:
+            read_cache, read_page = _cache, _page
+        parts, packages, symbols = read_cache(cache, strings, warnings)
+        pages, order = [], []
+        for s, data in zip(page_streams, page_data):
             try:
-                pages.append(_page(ole.openstream(s).read(), strings, warnings))
+                pages.append(read_page(data, strings, warnings))
                 order.append(s)
             except (DsnError, struct.error, IndexError) as exc:
                 warnings.append(f"page {s.split('/')[-1]!r} unreadable: {exc}")
+        if read_page is not _page:
+            dsn_legacy.size_from_symbols(pages, symbols)
         if not schematic and page_streams:
             schematic = page_streams[0].split("/")[1]
     finally:
