@@ -25,7 +25,7 @@ NOTE, COMPILE_MASK, BLANKET, HYPERLINK = 209, 211, 225, 226
 
 GRAPHIC_KINDS = {
     LABEL: "label", BEZIER: "bezier", POLYLINE: "polyline", POLYGON: "polygon",
-    ELLIPSE: "ellipse", ROUND_RECTANGLE: "roundrect", ELLIPTICAL_ARC: "ellipticalarc",
+    PIECHART: "sector", ELLIPSE: "ellipse", ROUND_RECTANGLE: "roundrect", ELLIPTICAL_ARC: "ellipticalarc",
     ARC: "arc", LINE: "line", RECTANGLE: "rect", TEXT_FRAME: "textframe", NOTE: "note",
     IMAGE: "image",
 }
@@ -193,6 +193,7 @@ class Sheet:
     sheet_symbols: list[SheetSymbol] = field(default_factory=list)
     graphics: list[Graphic] = field(default_factory=list)
     images: list[tuple[str, bytes]] = field(default_factory=list)
+    classes: list[tuple[Record, Record]] = field(default_factory=list)
     unsupported: Counter = field(default_factory=Counter)
     binary_records: int = 0
     #: Designators of parts whose UniqueId was missing or shared.
@@ -291,6 +292,8 @@ def load_sheet(path: str | Path) -> Sheet:
             return False
         return r.int("OWNERPARTDISPLAYMODE") == part.rec.int("DISPLAYMODE")
 
+    directives = {r.owner: r for r in recs if r.type == PARAMETER
+                  and r.text("NAME").lower() == "classname" and r.text("TEXT")}
     for r in recs:
         t = r.type
         part = owner_part(r)
@@ -302,6 +305,8 @@ def load_sheet(path: str | Path) -> Sheet:
         elif t == DESIGNATOR and part is not None:
             part.designator = r.text("TEXT")
             part.designator_param = _param(r)
+        elif t == PARAMETER_SET and r.index in directives:
+            sheet.classes.append((r, directives[r.index]))
         elif t == PARAMETER:
             if part is not None:
                 part.params[r.text("NAME")] = _param(r)

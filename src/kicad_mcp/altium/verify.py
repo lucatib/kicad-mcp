@@ -87,7 +87,7 @@ def kicad_net_name(name: str) -> str:
     """
     m = _AUTO_NET.search(name)
     if not m:
-        return name
+        return name if name.startswith("/") else name.replace("/", "{slash}")
     return name[:m.start()] + m.group(1) + m.group(2).replace("/", "{slash}") + m.group(3)
 
 

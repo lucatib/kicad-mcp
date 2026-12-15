@@ -79,6 +79,9 @@ def _project_file(path: Path, design: dz.Design, variant_names: list[tuple[str, 
                           "variants": [{"name": n, **({"description": d} if d and d != n else {})}
                                        for n, d in variant_names]},
             "sheets": [[design.root_uuid, "Root"]] + sheets_list}
+    classes = sorted({prop.text("TEXT") for node in design.nodes() for _, prop in node.sheet.classes})
+    if classes:
+        data["net_settings"] = {"classes": [{"name": c} for c in sorted({"Default", *classes})]}
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
@@ -296,11 +299,26 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
         stage[0] = "converting the board with kicad-cli"
         import_report = bd.import_board(install, board_file, pcb_path)
         stage[0] = "linking footprints to the schematic"
-        raw = pcb_path.read_text(encoding="utf-8")
+        raw = bd.normalize_round_holes(pcb_path.read_text(encoding="utf-8"))
         joins = bd.join_footprints(raw, board_parts)
         board_text, board_refs, board_issues = bd.rewrite_board(raw, joins, design)
 
     refs = dz.instance_references(design, board_refs)
+    if board_file:
+        # Legacy passive supply pins need both a matching pad and a named supply.
+        pads = bd.board_pad_nets(board_text)
+        supplies = {r.text("TEXT") for node in design.nodes() for r in node.sheet.power_ports}
+        for node in design.nodes():
+            for part in node.sheet.parts:
+                ref = refs.get((node.kicad_path, part.uid), part.designator)
+                for pin in part.pins:
+                    if (pin.hidden and pin.electrical == 4 and pin.name in supplies
+                            and not pin.rec.text("HIDDENNETNAME")
+                            and (ref, pin.number) in pads.get(pin.name, ())):
+                        pin.electrical = 7
+                        pin.rec["HIDDENNETNAME"] = pin.name
+                        design.inferred.append({"what": "hidden passive supply from matching board pad",
+                                                "ref": ref, "pin": pin.number, "net": pin.name})
     if board_file:
         fields: dict[str, dict[str, str]] = {}
         for node in design.nodes():

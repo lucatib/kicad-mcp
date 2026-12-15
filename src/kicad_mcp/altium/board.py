@@ -337,3 +337,17 @@ def rename_nets(text: str, renames: dict[str, str]) -> str:
         return m.group(0) if new is None else f'(net "{_escape(new)}")'
 
     return _NET.sub(sub, text)
+
+
+def normalize_round_holes(text: str) -> str:
+    """A zero-width NPTH with mask expansion equal to its radius is a bare drill."""
+    def resize(match):
+        diameter = match["diameter"]
+        if float(diameter) <= 0 or float(diameter) != 2 * float(match["margin"]):
+            return match[0]
+        return match[0].replace("(size 0 0)", f"(size {diameter} {diameter})").replace(
+            match["mask"], "(solder_mask_margin 0)")
+
+    return re.sub(r'\(pad "" np_thru_hole circle\s+\(at [^()]+\)\s+\(size 0 0\)\s+'
+                  r'\(drill (?P<diameter>\d+(?:\.\d+)?)\)\s+\(layers [^()]+\)\s+'
+                  r'(?P<mask>\(solder_mask_margin (?P<margin>\d+(?:\.\d+)?)\))', resize, text)

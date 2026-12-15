@@ -142,3 +142,14 @@ def test_fill_values_only_where_empty():
     out = board.fill_values(text, {"R1": "Connector 30 Male"})
     assert board.footprints(out)[0].value == "Connector 30 Male"
     assert board.fill_values(out, {"R1": "other"}) == out
+
+
+def test_bare_drill():
+    from kicad_mcp.altium.board import normalize_round_holes
+    pad = ('(pad "" np_thru_hole circle (at 0 0) (size 0 0) (drill 4.2) '
+           '(layers "*.Cu" "*.Mask") (solder_mask_margin 2.1))')
+    fixed = normalize_round_holes(pad)
+    assert "(size 4.2 4.2)" in fixed and "(solder_mask_margin 0)" in fixed
+    assert normalize_round_holes(fixed) == fixed
+    plated = pad.replace("np_thru_hole", "thru_hole")
+    assert normalize_round_holes(plated) == plated

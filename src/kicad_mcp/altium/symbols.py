@@ -147,6 +147,13 @@ def graphic_nodes(g: Graphic, dx: float, dy: float, fonts, notes: list[str],
 
     k = g.kind
     st = stroke(rec)
+    if k == "sector":
+        x, y = location(rec)
+        a, b = rec.float("STARTANGLE"), rec.float("ENDANGLE")
+        radius = rec.mm("RADIUS")
+        arc = ellipse_points(x, y, radius, radius, a, b if b > a else b + 360, n=180)
+        centre = p(x, y)
+        return [make("polyline", pts([centre, *(p(*v) for v in arc), centre]), st, fill(rec))]
     if k == "line":
         return [make("polyline", pts([p(*location(rec)), p(*location(rec, "CORNER"))]), st, fill(rec, False))]
     if k in ("polyline", "polygon"):
@@ -286,7 +293,7 @@ def _geometry(part: Part) -> tuple:
         return round(v - 0.0, 4)
 
     pins = tuple(sorted((p.number, p.name, p.electrical, p.orientation, q(p.x - part.x), q(p.y - part.y),
-                         q(p.length), p.hidden) for p in part.pins))
+                         q(p.length), p.hidden, p.show_name, p.show_number) for p in part.pins))
     graphics = tuple(sorted((g.kind, tuple(sorted((k, v) for k, v in g.rec.items()
                                                   if k not in ("OWNERINDEX", "INDEXINSHEET", "UNIQUEID")
                                                   and not k.startswith(("LOCATION", "CORNER", "X", "Y")))),
@@ -321,15 +328,14 @@ def lib_symbol(name: str, units: list[Part], fonts: dict[int, Font],
     """`(symbol "altium:<name>" ...)` with one sub-symbol per placed unit."""
     notes = notes if notes is not None else []
     node = make("symbol", "altium:" + name)
-    all_pins = [p for u in units for p in u.pins]
+    all_pins = [p for u in units for p in u.pins if not p.hidden]
     if all_pins and not any(p.show_number for p in all_pins):
         node.append(make("pin_numbers", make("hide", True)))
     pn = make("pin_names", make("offset", 0.254))
-    if all_pins and not any(p.show_name for p in all_pins):
+    mixed = len({p.show_name for p in all_pins}) > 1
+    if mixed or (all_pins and not any(p.show_name for p in all_pins)):
         pn.append(make("hide", True))
     node.append(pn)
-    if any(p.show_name for p in all_pins) and not all(p.show_name for p in all_pins):
-        notes.append("pin names hidden on some pins only: all shown")
     node += [make("exclude_from_sim", False), make("in_bom", True), make("on_board", True)]
     for field, value, hide in (("Reference", "U", False), ("Value", name, False),
                                ("Footprint", "", True), ("Datasheet", "", True),
@@ -342,6 +348,13 @@ def lib_symbol(name: str, units: list[Part], fonts: dict[int, Font],
             body += graphic_nodes(g, u.x, u.y, fonts, notes)
         for p in u.pins:
             body.append(pin_node(p, u.x, u.y))
+            # KiCad has one visibility switch per symbol. Retain the electrical
+            # names and draw only the visible subset as symbol text.
+            if mixed and p.show_name and not p.hidden and p.name:
+                dx, dy = _DIRS[p.orientation]
+                at = make("at", r6(p.x - u.x - dx * 0.254), r6(p.y - u.y - dy * 0.254), 900 if dy else 0)
+                body.append(make("text", overbar(p.name), at,
+                                 effects({}, 0, 5 if dx + dy > 0 else 3, size=DEFAULT_TEXT)))
         node.append(body)
     node.append(make("embedded_fonts", False))
     return node

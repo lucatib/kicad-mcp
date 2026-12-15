@@ -416,3 +416,10 @@ them, `-m ""` runs everything. Live IPC behaviour is checked by hand.
 ## License
 
 MIT
+
+### Import workflow
+
+Public installations complete imports with the available converters and report limitations.
+For internal development set `KICAD_MCP_IMPORT_MODE=internal` in the server environment.
+When `import_policy.blocked` is true, treat output as diagnostic only. Stop downstream work,
+fix and test the MCP, restart it and repeat the import. Review source disagreements separately.

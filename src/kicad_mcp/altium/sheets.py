@@ -465,6 +465,15 @@ class _SheetWriter:
         for ni, p in enumerate(sheet.no_ercs):
             doc.append(make("no_connect", make("at", *flip.pt(*p)), make("uuid", _uid("noerc", stem, ni))))
 
+        for flag, prop in sheet.classes:
+            x, y = flip.pt(*location(flag))
+            doc.append(make("netclass_flag", "", make("length", 2.54), make("shape", Sym("round")),
+                            make("at", x, y, 90 * (flag.int("ORIENTATION") % 4)),
+                            sy.effects({}, 0, size=1.27), make("uuid", _uid("class", stem, flag.index)),
+                            make("property", "Netclass", prop.text("TEXT"),
+                                 make("at", *flip.pt(*location(prop)), 0),
+                                 sy.effects({}, 0, size=1.27, hide=prop.bool("ISHIDDEN")))))
+
         # Labels and ports, by Altium's net scope.
         for r in sheet.net_labels:
             x, y = flip.pt(*location(r))

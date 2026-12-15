@@ -138,6 +138,26 @@ def _project_dir_of(path: str, project_dir: str | None) -> str:
     return str(hierarchy.find_project_dir(path) or Path(path).resolve().parent)
 
 
+def import_policy(report):
+    """Keep public imports usable. Internal agents must repair conversion gaps."""
+    if not isinstance(report, dict):
+        return report
+    internal = os.getenv("KICAD_MCP_IMPORT_MODE") == "internal"
+    gaps = [k for k in ("issues", "not_converted", "approximations", "to_review", "needs_reading",
+                        "unmapped_footprints", "error") if report.get(k) and
+            (not isinstance(report[k], dict) or report[k].get("count", 1))]
+    if report.get("aligned") is False:
+        gaps.append("alignment")
+    for key in ("errors", "warnings"):
+        if (report.get("board_import") or {}).get(key):
+            gaps.append("board_import." + key)
+    blocked = internal and bool(gaps)
+    return {**report, "import_policy": {
+        "mode": "internal" if internal else "public", "gaps": gaps, "blocked": blocked,
+        "instruction": ("Stop here. Fix the MCP, test and repeat the import before proceeding."
+                        if blocked else "Complete with available tools and disclose limitations and source disagreements.")}}
+
+
 def tool_result(fn):
     """Convert exceptions into structured, actionable tool output.
 
@@ -147,6 +167,12 @@ def tool_result(fn):
 
     @functools.wraps(fn)
     def wrapper(*args, **kwargs) -> dict:
+        result = invoke(*args, **kwargs)
+        if fn.__name__ in {"import_altium", "import_orcad", "import_pdf", "import_image", "import_pdf_image"}:
+            return import_policy(result)
+        return result
+
+    def invoke(*args, **kwargs):
         try:
             access.check_call(fn, args, kwargs)
             return fn(*args, **kwargs)
