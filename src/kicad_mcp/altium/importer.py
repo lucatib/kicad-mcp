@@ -20,7 +20,7 @@ from .. import cli
 from ..errors import KicadMcpError, ToolInputError
 from . import board as bd
 from . import design as dz
-from . import model, pcbdoc, records, sheets, symbols, variants, verify
+from . import geometry, model, pcbdoc, records, sheets, symbols, variants, verify
 
 SUMMARY_CAP = 50
 
@@ -379,7 +379,9 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
         lone = {next(iter(pads)): net for net, pads in sch_nets.items()
                 if len(pads) == 1 and next(iter(pads))[0] not in exclude}
         board_text = bd.assign_pad_nets(board_text, lone)
+    geometry_report = {}
     if board_file:
+        board_text, geometry_report = geometry.recover(board_file, board_text, joins, out, name)
         pcb_path.write_text(board_text, encoding="utf-8")
         stage[0] = "running KiCad's schematic parity check"
         parity = verify.parity(install, pcb_path, known, output=out / "parity.json")
@@ -406,6 +408,7 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
         "project": str(out / f"{name}.kicad_pro"),
         "aligned": aligned,
         "production_panels": inputs.production_panels,
+        "geometry_3d": geometry_report,
         "sources": {"schematics": [str(f) for f in sch_files],
                     "board": str(board_file) if board_file else None,
                     "project": str(prj) if prj else None},

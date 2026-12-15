@@ -146,6 +146,8 @@ def import_policy(report):
     gaps = [k for k in ("issues", "not_converted", "approximations", "to_review", "needs_reading",
                         "unmapped_footprints", "error") if report.get(k) and
             (not isinstance(report[k], dict) or report[k].get("count", 1))]
+    if (report.get("geometry_3d") or {}).get("losses"):
+        gaps.append("geometry_3d.losses")
     if report.get("aligned") is False:
         gaps.append("alignment")
     for key in ("errors", "warnings"):
