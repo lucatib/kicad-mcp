@@ -254,7 +254,7 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
             orc_fp = inst.props.get("PCB Footprint", "") or (pkg.footprint if pkg else "")
             key = orc_fp + "|" + inst.package
             if key not in fps:
-                fps[key] = map_footprint(orc_fp, inst.package)
+                fps[key] = map_footprint(orc_fp, inst.package, str(Path(install.share_dir) / "footprints"))
             if not fps[key][0] and inst.reference not in board_fps:
                 unmapped[orc_fp or "(none)"] += 1
     root_uuid = uid("root", name)
@@ -377,7 +377,8 @@ def _write_board(install, pcb_layout, out: Path, name: str, kicad_nets: dict, sc
 
     pin_nets = {pin: _board_net_name(net, sheets) for net, pins in kicad_nets.items() for pin in pins}
     pcb = out / f"{name}.kicad_pcb"
-    written = pcb_board.write(pcb_layout, pcb, name, pin_nets, sch_refs, fields)
+    written = pcb_board.write(pcb_layout, pcb, name, pin_nets, sch_refs, fields,
+                              str(Path(install.share_dir) / "footprints"))
     w = written["writer"]
     (out / "fp-lib-table").write_text(
         f'(fp_lib_table\n\t(version 7)\n\t(lib (name "{name}") (type "KiCad") (uri "${{KIPRJMOD}}/{name}.pretty") '

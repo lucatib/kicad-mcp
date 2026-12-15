@@ -25,6 +25,7 @@ from pathlib import Path
 from .. import sexpr
 from ..sexpr import Sym, make
 from . import layout as lay
+from . import models as fp_models
 from .to_kicad import uid
 
 K = lay.MM_PER_UNIT
@@ -154,8 +155,11 @@ def _stroke(width_units: int):
 
 class BoardWriter:
     def __init__(self, board: lay.Layout, project: str, pin_nets: dict[tuple[str, str], str],
-                 schematic_refs: set[str], fields: dict[str, dict[str, str]] | None = None):
+                 schematic_refs: set[str], fields: dict[str, dict[str, str]] | None = None,
+                 footprint_root: str | None = None):
         self.L = board
+        self.footprint_root = footprint_root    # KiCad's footprint libraries, to borrow 3D models from
+        self._models: dict[str, list] = {}
         self.fields = fields or {}          # reference -> the schematic's Value and OrCAD_Footprint
         self.project = project
         self.pin_nets = pin_nets
@@ -427,7 +431,27 @@ class BoardWriter:
                 node += self._graphic(o, GRAPHIC_LAYERS[o.layer], True, (*key, "ob", i))
         node += pads
         self._turn = False
+        node += [_model_node(m) for m in self.models(comp, name, node if local and not bottom else None)]
         return node
+
+    def models(self, comp: lay.Component, name: str, local_node=None) -> list[dict]:
+        """3D models for a library footprint, borrowed from KiCad's library (models.py); [] when none fits."""
+        if not self.footprint_root:
+            return []
+        if name not in self._models:
+            if local_node is None:
+                lib = self.L.library_footprint(comp)
+                base = dataclasses.replace(comp, index=-(10 ** 6), footprint=lib if lib is not None else comp.footprint,
+                                           rotation=0.0, bottom=False)
+                self._models[name] = []          # no recursion through the call below
+                local_node = self.footprint(base, local=True, lib_name=name)
+            lib = self.L.library_footprint(comp)
+            orcad = self.L.footprints[lib if lib is not None else comp.footprint].name
+            hit = fp_models.find(orcad, fp_models.pads(sexpr.dumps(local_node)), self.footprint_root, comp.package)
+            self._models[name] = hit[1] if hit else []
+            self.report["models_from" if hit else "footprints_without_3d_model"].append(
+                f"{name} <- {hit[0]}" if hit else name)
+        return self._models[name]
 
     def lib_name(self, comp: lay.Component) -> str:
         i = self.L.library_footprint(comp)
@@ -592,10 +616,16 @@ def footprint_ids(board: lay.Layout, project: str) -> dict[str, str]:
             if 0 <= c.footprint < len(board.footprints) and not w.free_via(c)}
 
 
+def _model_node(m: dict) -> sexpr.SExpr:
+    return make("model", m["path"], make("offset", make("xyz", *m["offset"])),
+                make("scale", make("xyz", *m["scale"])), make("rotate", make("xyz", *m["rotate"])))
+
+
 def write(board: lay.Layout, out_pcb: Path, project: str, pin_nets: dict[tuple[str, str], str],
-          schematic_refs: set[str], fields: dict[str, dict[str, str]] | None = None) -> dict:
-    """The .kicad_pcb and the <project>.pretty library beside it."""
-    w = BoardWriter(board, project, pin_nets, schematic_refs, fields)
+          schematic_refs: set[str], fields: dict[str, dict[str, str]] | None = None,
+          footprint_root: str | None = None) -> dict:
+    """The .kicad_pcb and the <project>.pretty library beside it, 3D models borrowed from footprint_root."""
+    w = BoardWriter(board, project, pin_nets, schematic_refs, fields, footprint_root)
     out_pcb.write_text(sexpr.dumps(w.board()), encoding="utf-8")
     w.library(out_pcb.parent / f"{project}.pretty")
     unmatched = sorted(n for n, k in w.net_names.items() if not k)

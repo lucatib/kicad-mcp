@@ -18,7 +18,9 @@ other types, in file order:
   9 package (Capture part, its pin names)         24 Gerber aperture
  10 component
 
-Coordinates are integers in 1/30 mil, absolute and y up, as in the Gerbers.
+Coordinates are in database units, absolute and y up, as in the Gerbers: 1/30 mil
+by default, 1/60 mil on boards set to the finer resolution (the design record
+says which); read() brings every board to 1/30 mil.
 Footprint, obstacle and text coordinates owned by a part are local to its
 origin (pin 1, usually), turned counter-clockwise by the part's rotation;
 a part on the bottom has its own copy of the footprint already mirrored,
@@ -299,8 +301,55 @@ def read(path: str | Path) -> Layout:
                           text=b[55:].split(b"\0")[0].decode("cp1252", "replace"),
                           x=x, y=y, height=h, stroke=w, rotation=rot / 60))
 
-    return Layout(path, version, layers, nets, padstacks, footprints, components, tracks, obstacles, texts,
-                  spacing=spacing, net_widths=net_widths, planes=planes)
+    board = Layout(path, version, layers, nets, padstacks, footprints, components, tracks, obstacles, texts,
+                   spacing=spacing, net_widths=net_widths, planes=planes)
+    units = _units_per_mil(recs)
+    if units != UNITS_PER_MIL:
+        _rescale(board, UNITS_PER_MIL / units)
+    return board
+
+
+def _units_per_mil(recs) -> int:
+    """Database units per mil, from the design record (type 2): 30, or 60 at the finer resolution."""
+    for t, _, b in recs:
+        if t == 2 and len(b) >= 76:
+            units = struct.unpack_from("<i", b, 72)[0]
+            if units in (10, 15, 20, 30, 60, 120):
+                return units
+            break
+    return UNITS_PER_MIL
+
+
+def _rescale(board: Layout, k: float) -> None:
+    """Every length on the board times k: positions, sizes, widths, drills, clearances, spacings."""
+    for ps in board.padstacks:
+        ps.drill *= k
+        for shape in ps.layers.values():
+            shape.w *= k
+            shape.h *= k
+    for f in board.footprints:
+        for pin in f.pins:
+            pin.x *= k
+            pin.y *= k
+    for c in board.components:
+        c.x *= k
+        c.y *= k
+    for t in board.tracks:
+        for v in t.vertices:
+            v.x *= k
+            v.y *= k
+            v.width *= k
+    for o in board.obstacles:
+        o.width *= k
+        o.clearance *= k
+        o.points = [(x * k, y * k, flag) for x, y, flag in o.points]
+    for t in board.texts:
+        t.x *= k
+        t.y *= k
+        t.height *= k
+        t.stroke *= k
+    board.spacing = {n: v * k for n, v in board.spacing.items()}
+    board.net_widths = {n: tuple(v * k for v in w) for n, w in board.net_widths.items()}
 
 
 def _planes(layer_names: list[list[str]], plane_nets: list[str]) -> dict[str, str]:
