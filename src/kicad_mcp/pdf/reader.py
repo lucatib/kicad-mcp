@@ -138,7 +138,7 @@ def _join(texts: list[Text]) -> list[Text]:
         out.append(Text(**{**vars(t), "stops": list(t.stops) if t.stops is not None else None}))
     for t in out:
         lead, trail = len(t.text) - len(t.text.lstrip()), len(t.text) - len(t.text.rstrip())
-        if t.stops is not None and len(t.stops) == len(t.text) + 1:
+        if t.stops is not None and len(t.stops) == len(t.text) + 1 and t.text.strip():
             t.stops = t.stops[lead:len(t.stops) - trail]
             t.x, t.y = _along(t, t.stops[0])
             t.stops = [v - t.stops[0] for v in t.stops]

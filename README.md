@@ -11,7 +11,8 @@ path from an idea to the files a fab needs:
 - real parts with stock and prices from LCSC/JLCPCB, Octopart, Mouser and Digi-Key,
   and any LCSC part imported with its symbol, footprint and 3D model;
 - checks: DRC with schematic parity, DFM against the fab's limits, impedance,
-  current, net lengths, and SPICE in ngspice;
+  current, net lengths, SPICE in ngspice, and symbol and footprint pinouts
+  against the pin table in the part's datasheet;
 - finishing: teardrops, length tuning with meanders;
 - a full manufacturing package with Gerbers, drill files, BOM, placement files,
   assembly drawings, an interactive HTML BOM, a V-scored panel, schematic PDF
@@ -153,6 +154,10 @@ A token or OAuth decides who gets in; these decide what they can do once in.
   of an included model file. Over stdio they run as in KiCad. Over HTTP/SSE
   `export_manufacturing` makes no KiKit panel, and `simulate_spice` starts
   ngspice without `.spiceinit` and refuses included `.control` blocks.
+- `check_datasheet_pins` fetches a datasheet link only over http(s). Over
+  HTTP/SSE it fetches only from public addresses, checking every redirect,
+  so a client cannot make the server reach its own network. A local
+  datasheet file must be under `--root`.
 
 Over HTTP/SSE, the server prints the settings on startup. `kicad_status`
 reports them under `access`. For a shared server:
@@ -185,7 +190,7 @@ before a tool changes or removes what a design already has.
 | Schematic, read | `open_schematic`, `list_schematic_symbols`, `schematic_netlist`, `find_parts`, `circuit_around`, `find_project_files`, `run_erc`, `list_variants`, `schematic_audit` (crossings, long and detouring wires, label-joined nets, with a marked picture) |
 | Schematic, edit | `add_symbol_to_schematic`, `label_pins`, `set_symbol_fields`, `mark_pins_unused`, `rewire_power_symbol`, `move_symbol_fields`, `add_decoupling_capacitors`, `remove_symbols`, `disconnect_pins`, `rename_labels`, `edit_notes`, `route_nets`, `redraw_nets` (draw a drawn net again, shorter), `move_symbols` (move parts and keep every connection) |
 | Generation | `create_pinout_schematic` (MCU sheet from a firmware pin map) |
-| Libraries | `list_symbol_libraries`, `search_symbols`, `get_symbol_pins`, `create_library_symbol`, `search_footprints`, `get_library_footprint`, `create_library_footprint` |
+| Libraries | `list_symbol_libraries`, `search_symbols`, `get_symbol_pins`, `create_library_symbol`, `search_footprints`, `get_library_footprint`, `create_library_footprint`, `check_datasheet_pins` (pins and pads against the datasheet's pin table) |
 | Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included), `import_orcad` (Capture `.DSN` and Layout `.MAX` to a KiCad project, checked net by net), `import_pdf` (a schematic PDF from any CAD program to a KiCad project), `import_image` and `import_pdf_image` (a schematic picture or scanned PDF to a KiCad project) |
 | Escape hatch | `run_kicad_script` (stdio only, unless `--allow-script`) |
 
@@ -265,6 +270,17 @@ Queries carry only the part number or value searched.
   refused (see "What clients may reach").
 - KiKit drives the panel; set `KICAD_MCP_KIKIT` if it is not on `PATH`.
   Over stdio only (see "What clients may reach").
+- `check_datasheet_pins` reads the pin table in a part's datasheet PDF and
+  compares it with the symbol's pins and the footprint's pads. It reports
+  pins that are swapped, named differently, missing from the symbol or
+  absent from the datasheet, and pads with no pin. The datasheet comes from
+  the call, the symbol's Datasheet field or its LCSC part. Datasheets with a
+  column or a table per package get the footprint's package, or the one
+  passed as `package`. Names compare loosely: `DO/IO_{1}` = `DO (IO1)`,
+  `~{CS}` = `/CS` = `CS#`, GND = VSS. Only pin tables are read: a pinout that
+  is only drawn, or a scanned datasheet, gives `no_pin_table`. A long
+  datasheet takes some seconds the first time (about 20 s for 200 pages);
+  downloads and readings are cached.
 
 ### Schematic PDFs
 

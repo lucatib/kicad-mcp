@@ -1366,3 +1366,12 @@ def test_a_wire_from_a_symbol_to_a_ground_stays_a_wire(tmp_path):
     c = _circuit_from(d, tmp_path)
     q = [b for b in c.parts if b.ref == "Q1"]
     assert q and len(q[0].pins) == 3
+
+
+def test_text_of_only_spaces_is_dropped():
+    """Datasheets write runs of spaces as text: they leave nothing behind, and no crash."""
+    blank = reader.Text("   ", 10.0, 20.0, 0, 2.0, 3.0, stops=[0.0, 1.0, 2.0, 3.0])
+    word = reader.Text(" VCC", 30.0, 20.0, 0, 2.0, 4.0, stops=[0.0, 1.0, 2.0, 3.0, 4.0])
+    out = reader._join([blank, word])
+    assert [t.text for t in out] == ["VCC"]
+    assert out[0].x == pytest.approx(31.0)

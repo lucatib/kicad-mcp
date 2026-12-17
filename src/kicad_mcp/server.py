@@ -35,6 +35,7 @@ from .altium import importer as _altium_importer
 from .orcad import importer as _orcad_importer
 from .pdf import importer as _pdf_importer
 from .image import importer as _image_importer
+from . import datasheet as datasheet_mod
 from . import analysis, board_edit, circuit, copper, fab, finishing, freerouting, ibom, lcsc_import, revdiff, parts, project, hierarchy, notify, pcb_common, pcb_file, pcb_live, selection, units
 from .discovery import find_install, find_installs
 from .editor import SchematicEditor, add_decoupling_capacitors as _add_decoupling_capacitors
@@ -1727,6 +1728,130 @@ def search_footprints(query: str, library: str | None = None, limit: int = 40,
 def get_library_footprint(lib_id: str, project_dir: str | None = None) -> dict:
     """Description, tags, attributes and pad numbers of a library footprint (not the open board -- that is get_footprint). Compare pads with get_symbol_pins before assigning it to a symbol."""
     return footprint_index(project_dir).info(lib_id)
+
+
+def _properties(node) -> dict[str, str]:
+    return {str(p[1]): str(p[2]) for p in sexpr.children(node, "property") if len(p) >= 3}
+
+
+def _placed_symbol(schematic: str, reference: str) -> tuple[str, list, dict, str]:
+    """lib_id, pins (from the copy the sheet embeds), fields and footprint of a placed symbol."""
+    from .schematic import hierarchy_symbols
+    from .symbols import definition_pins
+
+    hit = next(((s, f) for s, _, f in hierarchy_symbols(schematic) if s.reference == reference), None)
+    if hit is None:
+        raise ToolInputError(f"No symbol {reference!r} in {Path(schematic).name} or its sheets.",
+                             remedy="Use a reference as list_schematic_symbols shows it, e.g. U3.")
+    sym, sheet = hit
+    block = sexpr.child(Schematic.load(sheet).tree, "lib_symbols")
+    node = next((s for s in sexpr.children(block or [], "symbol") if len(s) > 1 and s[1] == sym.lib_id), None)
+    if node is None:
+        raise ToolInputError(f"{reference}'s symbol {sym.lib_id} is not embedded in {Path(sheet).name}.",
+                             remedy="Open and save the sheet in KiCad, or pass `lib_id` instead.")
+    return sym.lib_id, definition_pins(node), sym.properties, sym.footprint
+
+
+def _datasheet_file(given: str | None, fields: dict, project_dir: str) -> tuple[Path, str, str]:
+    """The datasheet PDF to read: (local file, where it came from, what it was)."""
+    field_value = (fields.get("Datasheet") or "").strip()
+    lcsc = next((fields[k].strip() for k in ("LCSC", "LCSC Part", "LCSC Part #", "JLCPCB Part") if fields.get(k)), "")
+    if given:
+        where, source = given.strip(), "argument"
+    elif field_value and field_value != "~":
+        where, source = field_value, "Datasheet field"
+    elif lcsc:
+        where, source = parts.lcsc_part(lcsc).get("datasheet") or "", f"LCSC {lcsc}"
+        if not where:
+            raise ToolInputError(f"LCSC lists no datasheet for {lcsc}.",
+                                 remedy="Pass `datasheet`: the PDF file or its link.")
+    else:
+        raise ToolInputError("The symbol has no datasheet: its Datasheet field is empty and it has no LCSC part.",
+                             remedy="Pass `datasheet` (a PDF file or its link), or set the Datasheet field "
+                                    "with set_symbol_fields.")
+    if re.match(r"https?://", where, re.I):
+        return datasheet_mod.download(where), source, where
+    path = Path(where.replace("${KIPRJMOD}", project_dir).replace("$(KIPRJMOD)", project_dir)).expanduser()
+    if not path.is_absolute():
+        path = Path(project_dir) / path
+    if not access.inside_roots(path):
+        raise access.PathOutsideRootsError(f"datasheet={where!r} is outside the folders this server may use.")
+    if not path.is_file():
+        raise ToolInputError(f"The datasheet {where!r} ({source}) is not a file or an http(s) link.",
+                             remedy="Pass `datasheet`: the PDF file or its link.")
+    return path, source, where
+
+
+@mcp.tool(annotations=READ_WEB)
+@tool_result
+def check_datasheet_pins(
+    schematic: str | None = None,
+    reference: str | None = None,
+    lib_id: str | None = None,
+    footprint: str | None = None,
+    datasheet: str | None = None,
+    package: str | None = None,
+    pages: list[int] | None = None,
+    project_dir: str | None = None,
+) -> dict:
+    """Compare a symbol's pins and its footprint's pads with the pin table in the part's datasheet PDF.
+
+    Give a placed symbol (`schematic` root + `reference`, e.g. U3) or a
+    library symbol (`lib_id`, with `footprint` for the pads). The datasheet
+    is `datasheet` (a PDF file or http(s) link), else the symbol's Datasheet
+    field, else the datasheet of its LCSC part. Datasheets often hold one
+    pinout per package: `package` (e.g. "WSON", "LQFP100") picks one, else
+    the footprint's package family, else the one that fits the symbol best;
+    the others are listed in `other_pinouts`. `differences` lists each pin
+    that is swapped with another, named differently, missing from the
+    symbol, not in the datasheet, or without a pad / a pad with no pin.
+    Names compare loosely (`DO/IO_{1}` = `DO (IO1)`, `~{CS}` = `/CS` = `CS#`,
+    GND = VSS, VCC = VDD), so a reported difference is worth a look; read
+    the datasheet page given in `pinout.pages` to confirm. Reads pin tables
+    only (not pinout drawings or scans): `verdict` "no_pin_table" says none
+    was found. A long datasheet takes a while on first read; `pages` limits
+    it, and readings are cached.
+    """
+    if schematic and reference:
+        project_dir = _project_dir_of(schematic, project_dir)
+        lib_id, pins, fields, placed_fp = _placed_symbol(schematic, reference)
+        footprint = footprint or placed_fp or None
+    elif lib_id:
+        node = symbol_index(project_dir).definition(lib_id)
+        from .symbols import definition_pins
+        pins, fields = definition_pins(node), _properties(node)
+        footprint = footprint or fields.get("Footprint") or None
+        project_dir = project_dir or str(Path.cwd())
+    else:
+        raise ToolInputError("Name the symbol: `schematic` and `reference`, or `lib_id`.")
+    symbol_pins = [(p.number, p.name) for p in pins if p.number]
+    pdf, source, where = _datasheet_file(datasheet, fields, project_dir)
+
+    out: dict = {"datasheet": {"source": source, "location": where},
+                 "symbol": {"lib_id": lib_id, "reference": reference, "pin_count": len(dict(symbol_pins))}}
+    pads = None
+    if footprint:
+        try:
+            info = footprint_index(project_dir).info(footprint)
+            pads = info["pads"]
+            out["footprint"] = {"lib_id": footprint, "pad_count": info["pad_count"]}
+        except KicadMcpError as exc:
+            out["footprint"] = {"lib_id": footprint, "error": exc.message}
+    found = datasheet_mod.pinouts(pdf, pages)
+    chosen = datasheet_mod.choose(found, symbol_pins, package=package, footprint=footprint, pads=pads)
+    if chosen is None:
+        return {**out, "verdict": "no_pin_table",
+                "message": "No pin table found in the datasheet.",
+                "remedy": "Pass `pages` with the pin table's pages, or check the pinout by eye: "
+                          "pinout drawings and scanned pages are not read."}
+    out["pinout"] = chosen.summary()
+    out["other_pinouts"] = [p.summary() for p in found if p is not chosen]
+    result = {**out, **datasheet_mod.compare(symbol_pins, chosen, pads)}
+    if footprint and not package and datasheet_mod.footprint_family(footprint) \
+            and not datasheet_mod.same_package(footprint, chosen):
+        result["notes"].append(f"No pin table in the datasheet is for the footprint's package; compared with "
+                               f"{chosen.label!r}. Pass `package` to compare with another.")
+    return result
 
 
 # --- generation ----------------------------------------------------------
