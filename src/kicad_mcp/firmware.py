@@ -4,16 +4,20 @@ import re
 from .errors import ToolInputError
 
 
-def generate(pins, target, overrides):
+def generate(pins, target, overrides, blink_net=None):
     if target not in ("arduino", "esp32", "stm32", "micropython", "zephyr"):
         raise ToolInputError("Choose arduino, esp32, stm32, micropython or zephyr.")
     if overrides.keys() - {p["pin"] for p in pins}:
         raise ToolInputError("Override refers to an unknown pin.")
     lines, skipped, buses, used = [], [], [], set()
+    led = None
     for p in pins:
         net = p["net"]
         alias = re.sub("[^A-Z0-9]+", "_", net.upper()).strip("_")
         function = str(overrides.get(p["pin"], p["name"])).upper()
+        # KiCad can qualify the function with the package pin, e.g. IO4_8.
+        if p["pin"] not in overrides and re.search(r"\d_", function):
+            function = function.removesuffix("_" + str(p["pin"]).upper())
         if re.search(r"(?:SPI|MOSI|MISO|SCK|SCL|SDA|I2C|UART|USART|(?:^|_)T[X]|(?:^|_)RX)", alias):
             buses.append(p)
         if not alias or net.startswith(("unconnected-", "Net-")):
@@ -36,6 +40,96 @@ def generate(pins, target, overrides):
             raise ToolInputError(f"Ambiguous net alias: {alias}.")
         used.add(alias)
         lines.append(code)
+        if net == blink_net:
+            led = "PIN_" + alias
+    if blink_net is not None:
+        if not led or target not in ("arduino", "esp32", "micropython"):
+            raise ToolInputError("Select a mapped LED net for arduino, esp32 or micropython.")
+        if target == "micropython":
+            lines.append(f"""
+from machine import Pin
+from time import sleep_ms
+
+led = Pin({led}, Pin.OUT)
+while True:
+    led.value(1)
+    sleep_ms(500)
+    led.value(0)
+    sleep_ms(500)""")
+        else:
+            lines.append(f"""
+void setup() {{
+    pinMode({led}, OUTPUT);
+}}
+
+void loop() {{
+    digitalWrite({led}, HIGH);
+    delay(500);
+    digitalWrite({led}, LOW);
+    delay(500);
+}}""")
+        return {"filename": "main.py" if target == "micropython" else "blink.ino",
+                "content": "\n".join(lines)+"\n", "skipped": skipped, "bus_connections": buses,
+                "review": "Verify board numbering and LED current limiting before flashing."}
     return {"filename": {"zephyr": "pins.dtsi", "micropython": "pins.py"}.get(target, "pins.h"),
             "content": "\n".join(lines)+"\n", "skipped": skipped, "bus_connections": buses,
             "review": "Check board numbering, alternate functions and active levels before use."}
+
+
+def extract(source: str) -> dict:
+    """Parse literal pin declarations without evaluating firmware."""
+    source = re.sub(r"/\*.*?\*/", lambda m: " " + "\n" * m[0].count("\n"), source, flags=re.S)
+    assignments, names, halves, skipped = {}, {}, {}, []
+
+    def add(pin, name):
+        if assignments.get(pin, name) != name or names.get(name, pin) != pin:
+            raise ToolInputError(f"Conflicting assignment for {name} on {pin}.")
+        assignments[pin] = name
+        names[name] = pin
+
+    for number, line in enumerate(source.splitlines(), 1):
+        if line.lstrip().startswith("#") or ";" in line:
+            line = line.split("//", 1)[0]
+        line = line.strip()
+        match = re.fullmatch(r"#\s*define\s+(\w+)\s+(.+)", line)
+        if not match:
+            match = re.fullmatch(
+                r"(?:(?:static\s+)?(?:const|constexpr)\s+(?:int|uint8_t|auto|gpio_num_t)\s+)?"
+                r"(\w+)\s*=\s*([^;#]+);?\s*(?:#.*)?", line)
+        if not match:
+            continue
+        key, value = match[1].upper(), match[2].strip()
+        if key.startswith("PIN_"):
+            name = key[4:]
+        elif key.endswith("_PIN"):
+            name = key[:-4]
+        else:
+            continue
+        half = re.fullmatch(r"(.+)_(PORT|MASK)", name)
+        port = re.fullmatch(r"GPIO([A-K])", value)
+        mask = re.fullmatch(r"GPIO_PIN_([0-9]|1[0-5])", value)
+        dt = re.fullmatch(r"<&gpio([a-k])\s+([0-9]|1[0-5])\s+GPIO_ACTIVE_HIGH>", value)
+        gpio = re.fullmatch(r"(?:GPIO_NUM_|GPIO_?|IO)?(0|[1-9][0-9]*)", value)
+        if not name:
+            skipped.append(number)
+        elif half and ((half[2] == "PORT" and port) or (half[2] == "MASK" and mask)):
+            pair = halves.setdefault(half[1], {})
+            if half[2] in pair:
+                raise ToolInputError(f"Duplicate definition for {key}.")
+            pair[half[2]] = (port or mask)[1]
+        elif dt and name.endswith("_GPIOS"):
+            add(f"P{dt[1].upper()}{dt[2]}", name[:-6])
+        elif gpio:
+            add("GPIO" + gpio[1], name)
+        elif re.fullmatch(r"P[A-K]([0-9]|1[0-5])", value):
+            add(value, name)
+        else:
+            skipped.append(number)
+    for name, pair in halves.items():
+        if len(pair) != 2:
+            raise ToolInputError(f"Incomplete STM32 PORT/MASK pair for {name}.")
+        add("P" + pair["PORT"] + pair["MASK"], name)
+    if not assignments:
+        raise ToolInputError("No literal pin assignments found. Try #define PIN_LED 4.")
+    return {"assignments": assignments, "skipped_lines": skipped,
+            "review": "Numbers mean GPIO IDs. Check board numbering and conditional definitions."}

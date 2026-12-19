@@ -119,6 +119,25 @@ Use overrides such as `{"12":"GPIO5"}` for ambiguous functions. Zephyr
 macros require the GPIO bindings header and assume active high. Verify
 function selection and board numbering before compiling.
 
+To turn source text into a KiCad MCU sheet and back, call these MCP tools in order.
+
+```python
+pins = extract_firmware_pinout("#define PIN_LED 4")
+sheet = create_pinout_schematic("demo.kicad_sch", "RF_Module:ESP32-S3-MINI-1",
+                                pins["assignments"])
+program = generate_firmware_pinout("demo.kicad_sch", "U1", "esp32", blink_net="/LED")
+```
+
+Review `skipped_lines` before creating the sheet and check `unmatched_assignments` afterward.
+The extractor handles simple literal PIN_NAME or NAME_PIN definitions, including
+the five generated formats. Use active declarations only. It does no preprocessing
+or expression evaluation. Numbers mean GPIO IDs. Net aliases are normalized to
+uppercase identifiers. Add external circuitry separately.
+
+With `blink_net`, the returned `content` is a standalone Arduino sketch
+(arduino or esp32) or MicroPython main.py. Choose an exact net from
+`schematic_pin_map` and verify the output and LED circuit before flashing.
+
 For sourcing, pass priced rows from `price_bom` to `optimize_bom`.
 An optional query and package on each row trigger a distributor search.
 Review candidate specifications, then pass compatible offers with

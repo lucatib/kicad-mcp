@@ -1857,6 +1857,17 @@ def check_datasheet_pins(
 # --- generation ----------------------------------------------------------
 
 
+@mcp.tool(annotations=READ)
+@tool_result
+def extract_firmware_pinout(source: str) -> dict:
+    """Read literal PIN_LED or LED_PIN declarations from C/C++ or Python source text.
+
+    Review assignments and skipped_lines before passing assignments to create_pinout_schematic.
+    No preprocessing or execution. Numeric values are GPIO IDs, including for Arduino.
+    """
+    return firmware.extract(source)
+
+
 @mcp.tool(annotations=EDIT)
 @schematic_edit
 @tool_result
@@ -3220,14 +3231,17 @@ def analyze_thermal(board: str, loads: list[dict], ambient_c: float = 25) -> dic
 @mcp.tool(annotations=READ)
 @tool_result
 def generate_firmware_pinout(path: str, reference: str, target: str,
-                             overrides: dict[str, str] | None = None, variant: str | None = None) -> dict:
+                             overrides: dict[str, str] | None = None, variant: str | None = None,
+                             blink_net: str | None = None) -> dict:
     """Return arduino/esp32/micropython GPIO aliases or stm32/zephyr PA0-style aliases and bus peers.
     Map ambiguous package pins with overrides e.g. {"12":"GPIO5"}. Zephyr macros assume active high.
+    Supply an exact LED net (e.g. /LED) for a standalone Arduino, ESP32 Arduino or MicroPython
+    blink program. Only select a GPIO verified safe to drive.
     """
     result = schematic_pin_map(path, reference, variant)
     if "error" in result:
         return result
-    return firmware.generate(result["pins"], target, overrides or {})
+    return firmware.generate(result["pins"], target, overrides or {}, blink_net)
 
 
 @mcp.tool(annotations=READ)
