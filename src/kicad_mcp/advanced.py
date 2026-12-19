@@ -255,18 +255,23 @@ def register(s):
                                  diameter_mm: float = 1.0, pitch_mm: float = 2.54,
                                  edge_mm: float = 3.0, component_gap_mm: float = 5.0,
                                  clearance_mm: float = .2, allow_vias: bool = False,
-                                 apply: bool = False) -> dict:
-        """Plan one simultaneous bottom bed-of-nails contact per net, all except NC by default.
+                                 apply: bool = False, flying_probe: bool = True,
+                                 allow_top: bool = False, probe_gap_mm: float = 1.0,
+                                 probe_edge_mm: float = 1.0, probe_pitch_mm: float = 1.27) -> dict:
+        """Prefer bottom bed-of-nails, then bottom flying probes, then top recommendations.
 
         Reuse bottom TP pads, sample tracks and filled zones, optionally fan front tracks
         out through vias. Diameters 1, 1.5, 2, 2.5, 3 or 4 mm. XY in KiCad board coordinates.
-        Preview by default. Apply only complete plans after DRC. Review fixture dimensions
+        Set allow_top=true to include top placements only for remaining nets. Disable
+        flying_probe for strict fixture pitch below. Preview by default. Apply only
+        complete plans after DRC. Review fixture dimensions
         and signal integrity before enabling vias. No IPC certification.
         """
         from . import fixture
         return pe.edit(s.install(), board, apply, lambda path: fixture.place(
             s.install(), path, nets, diameter_mm, pitch_mm, edge_mm, component_gap_mm,
-            clearance_mm, allow_vias))
+            clearance_mm, allow_vias, flying_probe, allow_top, probe_gap_mm,
+            probe_edge_mm, probe_pitch_mm))
 
     @tool(s.EDIT)
     def generate_test_points(board: str, sites: list[dict] | None = None,

@@ -42,14 +42,37 @@ def test_front(tmp_path):
     old = p.read_bytes()
     r = s.place_bottom_test_points(str(p), apply=True)
     assert not r["applied"] and r["uncovered"][0]["net"] == "B"
+    assert r["top_suggestions"][0]["net"] == "B"
     assert p.read_bytes() == old
-    r = s.place_bottom_test_points(str(p), allow_vias=True, apply=True)
+    r = s.place_bottom_test_points(str(p), allow_vias=True, allow_top=True, apply=True)
     assert r.get("applied") and r["vias"] == 1, r
+    assert not r["top_flying"]
 
 
 def test_pitch_blocks_partial_write(tmp_path):
     p = make_board(tmp_path)
     old = p.read_bytes()
-    result = s.place_bottom_test_points(str(p), pitch_mm=40, apply=True)
+    result = s.place_bottom_test_points(str(p), pitch_mm=40, flying_probe=False, apply=True)
     assert result["coverage_percent"] == 50 and not result["publishable"]
     assert p.read_bytes() == old
+
+
+def test_flying_before_top(tmp_path):
+    p = make_board(tmp_path)
+    result = s.place_bottom_test_points(str(p), pitch_mm=40, allow_top=True, apply=True)
+    assert result["applied"] and result["bed_of_nails"] == result["bottom_flying"] == 1
+    assert result["top_flying"] == 0
+    assert all(site["side"] == "bottom" for site in result["sites"])
+
+
+def test_top_opt_in(tmp_path):
+    p = make_board(tmp_path, "F.Cu")
+    old = p.read_bytes()
+    result = s.place_bottom_test_points(str(p), allow_top=True)
+    assert result["top_flying"] == 1 and not result["applied"]
+    assert p.read_bytes() == old
+    result = s.place_bottom_test_points(str(p), allow_top=True, apply=True)
+    assert result.get("applied") and result["complete"], result
+    assert result["sites"][-1]["side"] == "top"
+    again = s.place_bottom_test_points(str(p), allow_top=True)
+    assert again["added"] == 0 and again["top_flying"] == 1
