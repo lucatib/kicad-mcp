@@ -57,7 +57,8 @@ def holes(path, net, pitch, diameter, drill, fence=None, offset=0):
         raise ToolInputError("Not enough shared plane area.")
     for t in pcb.GetTracks():
         if isinstance(t, api.PCB_VIA):
-            region = region.difference(g.Point(xy(t.GetPosition())).buffer((diameter+t.GetWidth()/1e6)/2+.2))
+            width = max(t.GetWidth(api.F_Cu), t.GetWidth(api.B_Cu))/1e6
+            region = region.difference(g.Point(xy(t.GetPosition())).buffer((diameter+width)/2+.2))
     if fence is None:
         x, y, r, b = region.bounds
         if region.is_empty or (1+(r-x)/pitch)*(1+(b-y)/pitch) > 50000:

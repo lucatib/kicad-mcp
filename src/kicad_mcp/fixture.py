@@ -96,7 +96,7 @@ def _stage(install, path, nets, diameter, pitch, edge, gap, clearance, vias,
     bodies = g.union_all(bodies)
     for t in pcb.GetTracks():
         if isinstance(t, api.PCB_VIA):
-            block(g.Point(lr.xy(t.GetPosition())).buffer(t.GetWidth()/2e6))
+            block(g.Point(lr.xy(t.GetPosition())).buffer(max(t.GetWidth(api.F_Cu), t.GetWidth(api.B_Cu))/2e6))
     for net, layer, line, width in lr.tracks(api, pcb, all_nets | {""}):
         if layer == layer_id or vias:
             block(line.buffer(width/2), net if layer == layer_id else (net, layer))
