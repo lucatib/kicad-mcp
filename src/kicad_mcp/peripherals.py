@@ -1,7 +1,7 @@
 """Infer a small set of external circuits and recognize them by netlist topology."""
 import re
 
-from . import firmware, module_ports, module_code
+from . import cortex, firmware, module_ports, module_code
 from .errors import ToolInputError
 
 
@@ -9,6 +9,11 @@ def infer(code):
     result = firmware.extract(code)
     parts = []
     unresolved = []
+    if re.search(r"(?m)^[ \t]*#define PIN_\w+\s+CM_PIN\(", code):
+        clean = re.sub(r"/\*.*?\*/|//[^\n]*", " ", code, flags=re.S)
+        if set(result["assignments"].values()) & {"GND", "VCC", "VDD", "VSS", "VIN", "VBUS", "VEE", "VAA", "VMOTOR"}:
+            raise ToolInputError("Refusing supply-like signal.")
+        return cortex.infer(clean.replace("\r\n", "\n"), result)
     code = re.sub(r"""/\*.*?\*/|//[^\n]*|"[^"\n]*"|'[^'\n]*'""", ' ', code, flags=re.S)
     code = re.sub(r"(?m)#(?!define\b).*$", "", code)
     code = re.sub(r'(?m)^\s*#(?!define\b).*$', '', code)
@@ -30,6 +35,11 @@ def infer(code):
                 modes.add("INPUT_PULLUP")
                 if re.fullmatch(r"(?:B|BTN|BUTTON)\d+", net):
                     tags.add("BUTTON")
+        vendor = cortex.vendor_mode(code, net)
+        if vendor and not modes:
+            modes.add(vendor)
+            # SDK boards number theirs: LED0, SW1
+            tags |= {re.sub(r"\d+$", "", t) for t in tags}
         if not modes and re.search(
                 rf"\bDHT\s+\w+\s*\(\s*{key}\s*,\s*DHT22\s*\)|"
                 rf"\bdht\.DHT22\(Pin\({key}\)\)", code, re.I):
@@ -162,6 +172,8 @@ def detect(data, reference, *, stm32=False):
 
 
 def generate(data, reference, target):
+    if target == "cortex_m":
+        return cortex.generate(data, reference)
     if target == "stm32":
         from .stm32 import diagnostics
         devices, skipped = detect(data, reference, stm32=True)
@@ -170,7 +182,7 @@ def generate(data, reference, target):
     if not devices:
         raise ToolInputError("No supported peripheral topology on GPIO pins.")
     if target not in ("esp32", "micropython"):
-        raise ToolInputError("Choose esp32 (Arduino core) or micropython.")
+        raise ToolInputError("Choose esp32, micropython, stm32 or cortex_m.")
     py = target == "micropython"
     names = {}
     definitions, setup, loop, sensors = [], [], [], []

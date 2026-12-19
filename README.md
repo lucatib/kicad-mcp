@@ -117,7 +117,7 @@ catalogue. These tools read saved files. Save any live edits first.
    assembly files are excluded. This cannot detect a systematic exporter bug.
 
 For firmware, `generate_firmware_pinout(path, "U1", "esp32")` returns text
-and skipped pins. Targets are arduino, esp32, micropython, stm32 and zephyr.
+and skipped pins. Targets are arduino, esp32, micropython, stm32, zephyr and cortex_m.
 Use overrides such as `{"12":"GPIO5"}` for ambiguous functions. Zephyr
 macros require the GPIO bindings header and assume active high. Verify
 function selection and board numbering before compiling.
@@ -136,6 +136,13 @@ The extractor handles simple literal PIN_NAME or NAME_PIN definitions, including
 the five generated formats. Use active declarations only. It does no preprocessing
 or expression evaluation. Numbers mean GPIO IDs. Net aliases are normalized to
 uppercase identifiers. Add external circuitry separately.
+
+`generate_peripheral_firmware(path, "U1", "cortex_m")` writes C diagnostics with
+startup code, drivers and linker script for STM32 F0, F1, F3, F4, F7, G0, G4
+and L4, nRF52, LPC17xx, KL25Z, SAMD21, RP2040, RP2350 and EFM32G.
+`create_firmware_schematic` turns that C, or the pin setup of a vendor's SDK,
+back into a sheet. See
+[Cortex-M in C](docs/firmware-peripherals.md#cortex-m-in-c).
 
 With `blink_net`, the returned `content` is a standalone Arduino sketch
 (arduino or esp32) or MicroPython main.py. Choose an exact net from

@@ -1,6 +1,7 @@
 # Firmware and external circuits
 
 For STM32Cube HAL C, see the [STM32F401RE GPIO example](../examples/stm32_gpio/README.md).
+For other Cortex-M microcontrollers, and for buses and sensors on STM32, see [Cortex-M in C](#cortex-m-in-c).
 The ESP32 examples below support a wider set of peripherals.
 
 Use the following MCP calls to generate a new standalone sheet and a diagnostic
@@ -115,3 +116,68 @@ mpy-cross -o main.mpy examples/firmware_modules/main.py
 ```
 
 The MicroPython board also needs the ssd1306 driver at runtime.
+
+## Cortex-M in C
+
+`target="cortex_m"` writes the diagnostics in portable C11 for every module in
+the table above, on any Cortex-M symbol whose pins have GPIO names.
+
+```python
+program = generate_peripheral_firmware("demo.kicad_sch", "U1", "cortex_m")
+program["content"]         # diagnostics.c
+program["board"]["files"]  # board.c and board.ld
+program["board"]["build"]  # the arm-none-eabi-gcc command
+```
+
+Passing `diagnostics.c` to `create_firmware_schematic` draws the same circuit
+again. The [example](../examples/cortex_m) is a complete project for a
+Nucleo-F401RE: `pio run` in that folder builds it without a framework.
+
+### Reading C written for a vendor SDK
+
+`create_firmware_schematic` reads these pin macros and matches them to the
+symbol by port and bit. It infers an LED or a button only from the calls below.
+A button needs its pull-up: a pulled-down one stays in `unresolved`. Buses and
+sensors are not inferred from vendor calls.
+
+| SDK | Pins | Output | Input with pull-up |
+| --- | --- | --- | --- |
+| STM32Cube HAL | `LED_Pin` with `LED_GPIO_Port` | `HAL_GPIO_WritePin`, `HAL_GPIO_TogglePin` | `GPIO_PULLUP` |
+| Nordic nrfx | `NRF_GPIO_PIN_MAP(0, 13)` | `nrf_gpio_cfg_output` | `nrf_gpio_cfg_input` |
+| NXP MCUXpresso | `LED_GPIO GPIOB` with `LED_GPIO_PIN 18U` | `GPIO_PinWrite`, `GPIO_PortToggle` | `GPIO_PinRead` (the pull-up is assumed) |
+| NXP LPCOpen | `LED_PORT 1` with `LED_PIN 18` | `Chip_GPIO_SetPinDIROutput` | `Chip_IOCON_PinMux` |
+| Microchip ASF4 | `PORT_PA17`, `GPIO(GPIO_PORTA, 17)` | `gpio_set_pin_direction` | `gpio_set_pin_pull_mode` |
+| Raspberry Pi Pico | `LED_PIN 25` | `gpio_set_dir` | `gpio_pull_up` |
+| Silicon Labs emlib | `LED_PORT gpioPortA` with `LED_PIN 5` | `GPIO_PinModeSet` | `GPIO_PinModeSet` |
+
+### Board adapters
+
+`board.c` holds the startup code, clock, GPIO and software I2C, SPI, UART and
+servo pulses. It needs no vendor SDK. None of it has run on real hardware.
+
+| Family | Clock | Fastest UART | Before flashing |
+| --- | --- | --- | --- |
+| STM32F0, F1, F3 | 8 MHz | 80000 | On F1 the JTAG pins become GPIO; SWD stays |
+| STM32F4, F7, G0, G4, L4 | 16 MHz | 160000 | |
+| nRF52 | 64 MHz | 640000 | P0.09 and P0.10 are NFC pins until UICR.NFCPINS frees them |
+| LPC17xx | 4 MHz | 40000 | |
+| Kinetis KL25Z | 20.97 MHz | 209700 | Keep the words at 0x400 in `board.ld`: others can lock the chip |
+| SAMD21 | 8 MHz | 80000 | Linked at address 0, which overwrites an Arduino bootloader |
+| RP2040, RP2350 | 12 MHz | 120000 | Needs a 12 MHz crystal |
+| EFM32G | 14 MHz | 140000 | |
+
+For other MCUs `board` is null. Implement the `cm_*` functions declared in
+`diagnostics.c` with the vendor SDK.
+
+- `cm_adc` works on the STM32F4 only and returns -1 elsewhere. Define your own
+  `cm_adc` to replace it; the same holds for `main`.
+- The servo is pulsed while `cm_sleep` runs, so one servo is supported and
+  the main loop must sleep.
+- Memory sizes in `board.ld` fit the smallest part of each family. Raise them.
+- Call `cm_ssd1306_init` once before `cm_ssd1306_page`.
+
+The tests build a complete image for each family with GCC ARM and check the
+data its boot ROM reads. In QEMU they run the STM32L4 and nRF52 GPIO code on
+emulated chips, and the buses, DHT22 and servo against simulated devices. Set
+`ARM_GCC` and `QEMU_ARM` to the two programs if they are not on PATH; without
+them these tests are skipped.

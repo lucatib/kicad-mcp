@@ -1883,9 +1883,10 @@ def create_firmware_schematic(output: str, mcu_lib_id: str, code: str,
         raise ToolInputError("Choose a new .kicad_sch path.")
     plan = peripherals.infer(code)
     index = symbol_index(dest.parent)
+    assignments = peripherals.cortex.resolve(plan["assignments"], index.pins(mcu_lib_id), mcu_lib_id)
     with tempfile.TemporaryDirectory(prefix="firmware-") as tmp:
         sheet = Path(tmp) / dest.name
-        result = generate_pinout_schematic(index, str(sheet), mcu_lib_id, plan["assignments"],
+        result = generate_pinout_schematic(index, str(sheet), mcu_lib_id, assignments,
                                            mcu_reference=reference)
         if result["unmatched_assignments"]:
             raise ToolInputError(f"Unknown MCU pins: {result['unmatched_assignments']}")
@@ -1907,8 +1908,10 @@ def create_firmware_schematic(output: str, mcu_lib_id: str, code: str,
 @tool_result
 def generate_peripheral_firmware(path: str, reference: str = "U1", target: str = "esp32",
                                  variant: str | None = None) -> dict:
-    """Generate ESP32 Arduino, micropython or stm32 (Cube HAL C) diagnostics from the KiCad netlist.
+    """Generate esp32, micropython, stm32 (Cube HAL C) or cortex_m (portable C) diagnostics.
 
+    cortex_m also returns board files for a complete bare-metal build (STM32F0/F1/F3/F4/F7/G0/G4/L4,
+    nRF52, LPC17xx, KL25Z, SAMD21, RP2040, RP2350, EFM32G). For other MCUs `board` is null: supply cm_*.
     stm32 supports LEDs and grounded buttons. Verify the MCU, clocks and pin polarity before flashing.
 
     Handle LEDs, buttons, DHT22, pots, SPI, UART, SSD1306, BH1750, SHT31 and actuator
@@ -1925,6 +1928,8 @@ def generate_peripheral_firmware(path: str, reference: str = "U1", target: str =
 @tool_result
 def extract_firmware_pinout(source: str) -> dict:
     """Read literal PIN_LED, LED_PIN or STM32CubeMX LED_Pin/LED_GPIO_Port declarations.
+
+    Also the pin macros of the Nordic, NXP, Microchip, Raspberry Pi and Silicon Labs SDKs.
 
     Review assignments and skipped_lines before passing assignments to create_pinout_schematic.
     No preprocessing or execution. Numeric values are GPIO IDs, including for Arduino.
@@ -3298,7 +3303,7 @@ def analyze_thermal(board: str, loads: list[dict], ambient_c: float = 25) -> dic
 def generate_firmware_pinout(path: str, reference: str, target: str,
                              overrides: dict[str, str] | None = None, variant: str | None = None,
                              blink_net: str | None = None) -> dict:
-    """Return arduino/esp32/micropython GPIO aliases or stm32/zephyr PA0-style aliases and bus peers.
+    """Return arduino/esp32/micropython, stm32/zephyr or cortex_m GPIO aliases and bus peers.
     Map ambiguous package pins with overrides e.g. {"12":"GPIO5"}. Zephyr macros assume active high.
     Supply an exact LED net (e.g. /LED) for a standalone Arduino, ESP32 Arduino or MicroPython
     blink program. Only select a GPIO verified safe to drive.

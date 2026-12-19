@@ -1,22 +1,26 @@
 """Pin aliases from explicit MCU functions. Physical package numbers are never GPIO IDs."""
 import re
 
+from . import cortex
 from .errors import ToolInputError
 
 
 def generate(pins, target, overrides, blink_net=None):
-    if target not in ("arduino", "esp32", "stm32", "micropython", "zephyr"):
-        raise ToolInputError("Choose arduino, esp32, stm32, micropython or zephyr.")
+    if target not in ("arduino", "esp32", "stm32", "micropython", "zephyr", "cortex_m"):
+        raise ToolInputError("Choose arduino, esp32, stm32, micropython, cortex_m or zephyr.")
     if overrides.keys() - {p["pin"] for p in pins}:
         raise ToolInputError("Override refers to an unknown pin.")
     lines, skipped, buses, used = [], [], [], set()
+    if target == "cortex_m":
+        lines.append(cortex.PRELUDE)
     led = None
     for p in pins:
         net = p["net"]
         alias = re.sub("[^A-Z0-9]+", "_", net.upper()).strip("_")
         function = str(overrides.get(p["pin"], p["name"])).upper()
-        # KiCad can qualify the function with the package pin, e.g. IO4_8.
-        if p["pin"] not in overrides and re.search(r"\d_", function):
+        # KiCad can qualify the function with the package pin, e.g. IO4_8 or P0[23]_9.
+        if p["pin"] not in overrides and re.search(r"[\d\]]_", function) and not (
+                target == "cortex_m" and cortex.pin(function)):
             function = function.removesuffix("_" + str(p["pin"]).upper())
         if re.search(r"(?:SPI|MOSI|MISO|SCK|SCL|SDA|I2C|UART|USART|(?:^|_)T[X]|(?:^|_)RX)", alias):
             buses.append(p)
@@ -25,7 +29,9 @@ def generate(pins, target, overrides, blink_net=None):
             continue
         port = re.fullmatch(r"P([A-K])([0-9]|1[0-5])", function)
         gpio = re.fullmatch(r"(?:GPIO_?|IO)([0-9]+)", function)
-        if target == "stm32" and port:
+        if target == "cortex_m" and cortex.pin(function):
+            code = cortex.define(alias, function, "GPIO")
+        elif target == "stm32" and port:
             code = (f"#define PIN_{alias}_PORT GPIO{port[1]}\n"
                     f"#define PIN_{alias}_MASK GPIO_PIN_{port[2]}")
         elif target == "zephyr" and port:
@@ -87,6 +93,7 @@ def extract(source: str) -> dict:
         assignments[pin] = name
         names[name] = pin
 
+    found = []
     for number, line in enumerate(source.splitlines(), 1):
         if line.lstrip().startswith("#") or ";" in line:
             line = line.split("//", 1)[0]
@@ -98,7 +105,14 @@ def extract(source: str) -> dict:
                 r"(\w+)\s*=\s*([^;#]+);?\s*(?:#.*)?", line)
         if not match:
             continue
-        key, value = match[1].upper(), match[2].strip()
+        found.append((number, match[1].upper(), cortex.notation(match[2].strip())))
+    pairs, beside = cortex.port_pairs(found)
+    for physical, name in pairs:
+        add(physical, name)
+    skipped.extend(beside["unknown"])
+    for number, key, value in found:
+        if number in beside["read"] or number in beside["unknown"]:
+            continue
         # CubeMX main.h uses e.g. LD2_Pin and LD2_GPIO_Port.
         if key.endswith("_GPIO_PORT"):
             name = key[:-10] + "_PORT"
@@ -124,9 +138,14 @@ def extract(source: str) -> dict:
             pair[half[2]] = (port or mask)[1]
         elif dt and name.endswith("_GPIOS"):
             add(f"P{dt[1].upper()}{dt[2]}", name[:-6])
+        elif value.startswith("CM_PIN("):
+            physical = cortex.literal(value)
+            if not physical:
+                raise ToolInputError(f"Malformed Cortex-M declaration on line {number}.")
+            add(physical, name)
         elif gpio:
             add("GPIO" + gpio[1], name)
-        elif re.fullmatch(r"P[A-K]([0-9]|1[0-5])", value):
+        elif cortex.pin(value):
             add(value, name)
         else:
             skipped.append(number)
@@ -136,5 +155,5 @@ def extract(source: str) -> dict:
         add("P" + pair["PORT"] + pair["MASK"], name)
     if not assignments:
         raise ToolInputError("No literal pin assignments found. Try #define PIN_LED 4.")
-    return {"assignments": assignments, "skipped_lines": skipped,
+    return {"assignments": assignments, "skipped_lines": sorted(skipped),
             "review": "Numbers mean GPIO IDs. Check board numbering and conditional definitions."}
