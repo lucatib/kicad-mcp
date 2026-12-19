@@ -69,6 +69,18 @@ Review the verification result, especially on dense sheets.
 - `via_stitching` and `via_fencing` use the intersection of saved F.Cu and B.Cu pours.
   `optimize_ground_plane` adds missing pours, refills and optionally stitches.
   `generate_test_points` places pads at free front-track midpoints or specified sites.
+  `place_bottom_test_points(board)` previews a single-sided bed of nails for every
+  named net except KiCad's unconnected-* names. Supply `nets` to restrict the set.
+  It prefers existing round bottom TP pads, then bottom traces and filled zones.
+  With `allow_vias=True`, front traces can feed bottom contacts through a
+  0.6/0.3 mm via and a short 0.25 mm trace. Review sensitive signals first.
+  Coordinates use KiCad board axes in mm, without mirroring. Defaults are 1 mm
+  pads, 2.54 mm pitch, 3 mm edge margin, 5 mm bottom component gap and 0.2 mm
+  copper clearance. Confirm these starting values with the fixture supplier.
+  The greedy search reports uncovered nets and geometric coverage separately
+  from DRC. It cannot certify probe travel, fixture supports or IPC compliance.
+  Refill zones and configure the TestPoint library before use. `apply=True`
+  writes only complete plans with no errors, opens or increased DRC counts.
   Preview first. Applying copper proposals requires zero DRC errors and no increase
   in open connections or violation type counts.
 - `check_emi_emc` flags geometric risks. `check_creepage_clearance` screens same-face

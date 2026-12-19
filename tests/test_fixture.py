@@ -1,0 +1,55 @@
+from pathlib import Path
+import pytest
+from kicad_mcp import server as s
+from kicad_mcp.board_edit import FootprintIndex
+
+pytestmark = pytest.mark.requires_kicad
+
+
+def make_board(tmp_path, second="B.Cu"):
+    library = FootprintIndex(s.install(), tmp_path).entries["TestPoint"].path.as_posix()
+    (tmp_path / "fp-lib-table").write_text(
+        f'(fp_lib_table (version 7)(lib (name "TestPoint")(type "KiCad")(uri "{library}")(options "")(descr "")))')
+    (tmp_path / "fixture.kicad_pro").write_text("{}")
+    src = Path(__file__).parent / "fixtures/drc_parity/proj.kicad_pcb"
+    board = tmp_path / "fixture.kicad_pcb"
+    text = src.read_text().rstrip()[:-1] + """
+    (net 1 "A")(net 2 "B")
+    (gr_rect (start 0 0)(end 50 40)(stroke(width 0.05)(type default))(fill no)(layer "Edge.Cuts"))
+    """
+    for i, layer in enumerate(["B.Cu", second], 1):
+        y = 10 + i*5
+        text += f'(segment(start 10 {y})(end 40 {y})(width 0.3)(layer "{layer}")(net {i}))'
+        for x in (10, 40):
+            text += f"""(footprint "Test" (layer "F.Cu")(at {x} {y})
+                (property "Reference" "J{x}{i}" (at 0 0)(layer "F.SilkS"))
+                (pad "1" thru_hole circle (at 0 0)(size 2 2)(drill 1)(layers "*.Cu" "*.Mask")(net {i} "{'AB'[i-1]}")))"""
+    board.write_text(text+")")
+    return board
+
+
+def test_bottom(tmp_path):
+    p = make_board(tmp_path)
+    r = s.place_bottom_test_points(str(p), apply=True)
+    assert r.get("applied"), r
+    assert r["covered"] == 2 and r["complete"]
+    again = s.place_bottom_test_points(str(p))
+    assert again["added"] == 0 and again["covered"] == 2
+
+
+def test_front(tmp_path):
+    p = make_board(tmp_path, "F.Cu")
+    old = p.read_bytes()
+    r = s.place_bottom_test_points(str(p), apply=True)
+    assert not r["applied"] and r["uncovered"][0]["net"] == "B"
+    assert p.read_bytes() == old
+    r = s.place_bottom_test_points(str(p), allow_vias=True, apply=True)
+    assert r.get("applied") and r["vias"] == 1, r
+
+
+def test_pitch_blocks_partial_write(tmp_path):
+    p = make_board(tmp_path)
+    old = p.read_bytes()
+    result = s.place_bottom_test_points(str(p), pitch_mm=40, apply=True)
+    assert result["coverage_percent"] == 50 and not result["publishable"]
+    assert p.read_bytes() == old

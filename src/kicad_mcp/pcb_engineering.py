@@ -30,8 +30,11 @@ def edit(install, board, apply, operation):
             raise ToolInputError("No valid DRC comparison.")
         result.update(applied=False, errors=after["counts_by_severity"].get("error", 0),
                       unconnected=after["unconnected_count"], violations=after["violations"][:10])
-        if (apply and not result["errors"] and result["unconnected"] <= before["unconnected_count"]
-                and not (Counter(after["counts_by_type"])-Counter(before["counts_by_type"]))):
+        passed = (not result["errors"] and result["unconnected"] <= before["unconnected_count"]
+                  and not (Counter(after["counts_by_type"])-Counter(before["counts_by_type"])))
+        if "publishable" in result:
+            result["publishable"] = bool(result["publishable"] and passed and not result["unconnected"])
+        if apply and passed and result.get("publishable", True):
             result.update(optimizer.publish(src, initial, path.read_bytes()))
         return result
 

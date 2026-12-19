@@ -251,6 +251,24 @@ def register(s):
             p, ground, layers or ["F.Cu", "B.Cu"], stitch_pitch_mm))
 
     @tool(s.EDIT)
+    def place_bottom_test_points(board: str, nets: list[str] | None = None,
+                                 diameter_mm: float = 1.0, pitch_mm: float = 2.54,
+                                 edge_mm: float = 3.0, component_gap_mm: float = 5.0,
+                                 clearance_mm: float = .2, allow_vias: bool = False,
+                                 apply: bool = False) -> dict:
+        """Plan one simultaneous bottom bed-of-nails contact per net, all except NC by default.
+
+        Reuse bottom TP pads, sample tracks and filled zones, optionally fan front tracks
+        out through vias. Diameters 1, 1.5, 2, 2.5, 3 or 4 mm. XY in KiCad board coordinates.
+        Preview by default. Apply only complete plans after DRC. Review fixture dimensions
+        and signal integrity before enabling vias. No IPC certification.
+        """
+        from . import fixture
+        return pe.edit(s.install(), board, apply, lambda path: fixture.place(
+            s.install(), path, nets, diameter_mm, pitch_mm, edge_mm, component_gap_mm,
+            clearance_mm, allow_vias))
+
+    @tool(s.EDIT)
     def generate_test_points(board: str, sites: list[dict] | None = None,
                              nets: list[str] | None = None, lib_id: str = "TestPoint:TestPoint_Pad_D1.0mm",
                              apply: bool = False) -> dict:

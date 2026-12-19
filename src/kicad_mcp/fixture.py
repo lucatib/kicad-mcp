@@ -1,0 +1,172 @@
+"""Single-sided simultaneous probe placement on a staged KiCad board."""
+from collections import defaultdict
+from math import ceil, dist
+
+import shapely as g
+
+from . import board_edit as be, copper, layout_review as lr, pcb_engineering as pe, pcb_file
+from .errors import ToolInputError
+
+
+def sample(line):
+    count = min(100, max(1, ceil(line.length / .5)))
+    for i in sorted(range(count), key=lambda k: abs(k + .5 - count / 2)):
+        yield line.interpolate((i + .5) / count, normalized=True)
+
+
+def place(install, path, nets, diameter, pitch, edge, gap, clearance, vias):
+    pe.positive(diameter, pitch, edge, gap, clearance)
+    if diameter not in (1, 1.5, 2, 2.5, 3, 4) or pitch < diameter + clearance:
+        raise ToolInputError("Choose a standard pad diameter and pitch >= diameter + clearance.")
+    api, pcb = pcb_file._pcbnew(), pcb_file.load(path)
+    back = api.B_Cu
+    all_nets = {str(n.GetNetname()) for n in pcb.GetNetsByNetcode().values()
+                if n.GetNetCode() > 0 and n.GetNetname()}
+    excluded = sorted(n for n in all_nets if n.startswith("unconnected-"))
+    targets = set(nets) if nets is not None else all_nets.difference(excluded)
+    if not targets or targets - all_nets:
+        raise ToolInputError(f"Empty selection or unknown nets: {sorted(targets - all_nets)}")
+    radius = diameter / 2
+    _, area = lr.layout(path)
+    inner = area.buffer(-edge)
+    obstacles, owners, bodies = [], [], []
+    candidates = defaultdict(list)
+    used = set()
+
+    def block(shape, net=None):
+        obstacles.append(shape)
+        owners.append(net)
+
+    for fp in pcb.GetFootprints():
+        ref = fp.GetReference()
+        used.add(ref)
+        pads = list(fp.Pads())
+        tp = ref.startswith("TP") and len(pads) == 1 and fp.IsFlipped()
+        if fp.IsFlipped() and not tp:
+            bodies.append(g.box(*be._box(fp)))
+        for pad in pads:
+            box = pad.GetBoundingBox()
+            shape = g.box(box.GetLeft()/1e6, box.GetTop()/1e6,
+                          box.GetRight()/1e6, box.GetBottom()/1e6)
+            if pad.IsOnLayer(back):
+                if (tp and pad.IsOnLayer(api.B_Mask) and not pad.IsOnLayer(api.B_Paste)
+                        and pad.GetAttribute() == api.PAD_ATTRIB_SMD
+                        and pad.GetShape(back) == api.PAD_SHAPE_CIRCLE
+                        and pad.GetSize(back).x >= diameter*1e6):
+                    candidates[pad.GetNetname()].append((0, g.Point(lr.xy(pad.GetPosition())), ref))
+                    block(shape, pad.GetNetname())
+                else:
+                    block(shape)
+            elif vias:
+                block(shape, "__top_pad__")
+    bodies = g.union_all(bodies)
+    for t in pcb.GetTracks():
+        if isinstance(t, api.PCB_VIA):
+            block(g.Point(lr.xy(t.GetPosition())).buffer(t.GetWidth()/2e6))
+    for net, layer, line, width in lr.tracks(api, pcb, all_nets | {""}):
+        if layer == back or vias:
+            block(line.buffer(width/2), net if layer == back else (net, layer))
+        if net in targets and (layer == back or (vias and layer == api.F_Cu)):
+            candidates[net].extend((1 if layer == back else 3, p, None) for p in sample(line))
+    for z in pcb.Zones():
+        if z.HasFilledPolysForLayer(back):
+            region = lr.polygon(api, z.GetFilledPolysList(back))
+            net = z.GetNetname()
+            if net in targets and not region.is_empty:
+                safe = region.intersection(inner).buffer(-radius)
+                if not safe.is_empty:
+                    candidates[net].append((2, safe.representative_point(), None))
+                    x, y, right, bottom = safe.bounds
+                    step = max(pitch, (right-x)/40, (bottom-y)/40)
+                    for i in range(ceil((right-x)/step)):
+                        for j in range(ceil((bottom-y)/step)):
+                            p = g.Point(x+(i+.5)*step, y+(j+.5)*step)
+                            if safe.covers(p):
+                                candidates[net].append((2, p, None))
+    tree = g.STRtree(obstacles)
+
+    def clear(shape, net, through=False):
+        for i in tree.query(shape, predicate="dwithin", distance=clearance):
+            owner = owners[i]
+            if owner == net or (isinstance(owner, tuple) and (not through or owner[0] == net)):
+                continue
+            if owner == "__top_pad__" and not through:
+                continue
+            return False
+        return True
+
+    sites, missing, routes, holes, reserved = [], [], [], [], []
+    next_id = 1
+    def choose(net):
+        for kind, source, ref in sorted(candidates[net], key=lambda c: c[0]):
+            if kind == 3:
+                if not inner.covers(source.buffer(.3)) or not clear(source.buffer(.3), net, True):
+                    continue
+                offsets = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+            else:
+                offsets = [(0, 0)]
+            for dx, dy in offsets:
+                point = g.Point(source.x+dx*(radius+.7), source.y+dy*(radius+.7))
+                disk = point.buffer(radius)
+                if not inner.covers(disk) or (not bodies.is_empty and disk.distance(bodies) < gap):
+                    continue
+                if any(dist((point.x, point.y), (s["x"], s["y"])) < pitch for s in sites):
+                    continue
+                shape = disk
+                if kind == 3:
+                    shape = disk.union(source.buffer(.3)).union(g.LineString([source, point]).buffer(.125))
+                if not clear(shape, net) or any(shape.distance(prev) < clearance for prev in reserved):
+                    continue
+                reserved.append(shape)
+                return kind, point, ref, source
+
+    order = sorted(targets, key=lambda n: (not any(k == 0 for k, _, _ in candidates[n]),
+                                            len(candidates[n]), n))
+    for net in order:
+        match = choose(net)
+        if not match:
+            missing.append(dict(net=net, reason="spacing or clearance" if candidates[net]
+                                else "no candidate copper"))
+            continue
+        kind, point, ref, source = match
+        if not ref:
+            while f"TP{next_id}" in used:
+                next_id += 1
+            ref = f"TP{next_id}"
+            used.add(ref)
+        site = dict(reference=ref, net=net, x=round(point.x, 6), y=round(point.y, 6),
+                    side="bottom", method=("existing", "track", "zone", "via")[kind])
+        if kind == 3:
+            site["via"] = [source.x, source.y]
+            routes.append(dict(net=net, layer="B.Cu", points=[site["via"], [point.x, point.y]], width=.25))
+            holes.append(dict(net=net, x=source.x, y=source.y, diameter=.6, drill=.3))
+        sites.append(site)
+
+    new = [s for s in sites if s["method"] != "existing"]
+    if new:
+        index = be.FootprintIndex(install, be.hierarchy.find_project_dir(path) or path.parent)
+        lib = f"TestPoint:TestPoint_Pad_D{diameter:.1f}mm"
+        for site in new:
+            fp = be._load_library_footprint(api, index, lib)
+            if fp is None:
+                raise ToolInputError(f"Missing library footprint {lib}.")
+            pcb.Add(fp)
+            fp.SetReference(site["reference"])
+            fp.Reference().SetVisible(False)
+            fp.Value().SetVisible(False)
+            fp.SetAttributes(fp.GetAttributes() | api.FP_BOARD_ONLY | api.FP_EXCLUDE_FROM_BOM
+                             | api.FP_EXCLUDE_FROM_POS_FILES)
+            fp.SetLayerAndFlip(back)
+            fp.SetPosition(be._pt(api, site["x"], site["y"]))
+            pad, = fp.Pads()
+            if not pad.IsOnLayer(api.B_Mask) or pad.IsOnLayer(api.B_Paste):
+                raise ToolInputError("Expected exposed bottom test pad without paste.")
+            pad.SetNet(pcb.FindNet(site["net"]))
+        be._save(api, pcb, path)
+        if holes:
+            copper.add_tracks_vias(path, routes, holes)
+    return dict(sites=sites, uncovered=missing, total=len(targets), covered=len(sites),
+                coverage_percent=100*len(sites)/len(targets), complete=not missing,
+                excluded_nc=sorted(set(excluded)-targets), added=len(new), vias=len(holes),
+                publishable=bool(new) and not missing,
+                diameter_mm=diameter, pitch_mm=pitch, edge_mm=edge, component_gap_mm=gap)
