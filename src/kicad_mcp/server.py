@@ -1857,6 +1857,57 @@ def check_datasheet_pins(
 # --- generation ----------------------------------------------------------
 
 
+@mcp.tool(annotations=ADD)
+@schematic_edit
+@tool_result
+def create_firmware_schematic(output: str, mcu_lib_id: str, code: str,
+                              reference: str = "U1") -> dict:
+    """Create a new standalone 3.3V schematic from literal PIN_NAME definitions and usage.
+
+    Infer LED outputs, pull-up buttons, potentiometers, DHT22 and Wire.begin(SDA,SCL)
+    headers. Review assumptions, unresolved nets and skipped_lines before building.
+    """
+    from . import peripherals
+    dest = Path(output).resolve()
+    if dest.suffix != ".kicad_sch" or dest.exists():
+        raise ToolInputError("Choose a new .kicad_sch path.")
+    plan = peripherals.infer(code)
+    index = symbol_index(dest.parent)
+    with tempfile.TemporaryDirectory(prefix="firmware-") as tmp:
+        sheet = Path(tmp) / dest.name
+        result = generate_pinout_schematic(index, str(sheet), mcu_lib_id, plan["assignments"],
+                                           mcu_reference=reference)
+        if result["unmatched_assignments"]:
+            raise ToolInputError(f"Unknown MCU pins: {result['unmatched_assignments']}")
+        editor = SchematicEditor.load(sheet)
+        external = []
+        for lib, value, pins in plan.pop("parts"):
+            part = editor.place_symbol(index, lib, pins, value=value)
+            if part["unmatched_assignments"]:
+                raise ToolInputError(f"Unknown pins on {lib}: {part['unmatched_assignments']}")
+            external.append(part)
+        editor.save()
+        content = sheet.read_bytes()
+        with dest.open("xb") as file:
+            file.write(content)
+    return {**result, **plan, "schematic": str(dest), "external": external}
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def generate_peripheral_firmware(path: str, reference: str = "U1", target: str = "esp32",
+                                 variant: str | None = None) -> dict:
+    """Generate ESP32 Arduino or micropython diagnostics from the KiCad netlist.
+
+    Blink series-resistor LEDs, poll grounded buttons, DHT22 and pots, scan one SDA/SCL bus.
+    """
+    from . import peripherals
+    data = _read_schematic_netlist(path, variant)
+    if "error" in data:
+        return data
+    return peripherals.generate(data, reference, target)
+
+
 @mcp.tool(annotations=READ)
 @tool_result
 def extract_firmware_pinout(source: str) -> dict:
