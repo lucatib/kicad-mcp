@@ -3215,11 +3215,14 @@ def verify_manufacturing_package(board: str, path: str, variant: str | None = No
 @mcp.tool(annotations=READ)
 @tool_result
 def auto_place_components(board: str, fixed: list[str] | None = None, grid_mm: float = 1,
-                          clearance_mm: float = 0.5) -> dict:
-    """Preview translations on an unrouted saved board. Locks and keepouts respected.
+                          clearance_mm: float = 0.5, rotate: bool = False,
+                          both_sides: bool = False) -> dict:
+    """Preview placements with optional quarter turns and two-face SMD balancing on an unrouted saved board. Locks and keepouts respected.
     Check complete and inspect before submitting placements to place_footprints. Run DRC afterwards.
     """
     from . import layout_review as lr
+    if rotate or both_sides:
+        return lr.oriented(board, fixed or [], grid_mm, clearance_mm, rotate, both_sides)
     return lr.propose(*lr.layout(board), fixed or [], grid_mm, clearance_mm)
 
 
@@ -3258,11 +3261,9 @@ def check_decoupling(board: str, supplies: list[str], ground: str = "GND", max_m
 @tool_result
 def check_differential_pairs(board: str, positive: str, negative: str, gap_mm: float,
                              tolerance_mm: float = 0.05, max_skew_mm: float = 0.5) -> dict:
-    """Measure straight track lengths, skew and same-layer parallel overlap within edge gap tolerance. Excludes vias."""
+    """Measure planar lengths with segmented arcs, parallel overlap and skew including estimated via spans."""
     from . import layout_review as lr
-    with pcb_file._LOCK:
-        rows = list(lr.tracks(pcb_file._pcbnew(), pcb_file.load(board), [positive, negative]))
-    return lr.pair(rows, positive, negative, gap_mm, tolerance_mm, max_skew_mm)
+    return lr.differential(board, positive, negative, gap_mm, tolerance_mm, max_skew_mm)
 
 
 @mcp.tool(annotations=READ)
@@ -3372,6 +3373,11 @@ def design_review(board: str, schematic: str | None = None, fab: str = "jlcpcb",
     if path:
         reports["cam"] = verify_manufacturing_package(board, path)
     return {"reports": reports, "execution_errors": [name for name, result in reports.items() if "error" in result]}
+
+
+from . import advanced
+
+advanced.register(sys.modules[__name__])
 
 
 def apply_access(transport: str, roots: list[str] | None = None, allow_script: bool | None = None,

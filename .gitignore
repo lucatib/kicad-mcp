@@ -19,3 +19,4 @@ tests/.altium_cache/
 .claude/
 
 .*.kicad_*.checkpoints/
+.kicad-snapshots/

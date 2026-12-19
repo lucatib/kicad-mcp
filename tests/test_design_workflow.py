@@ -119,3 +119,195 @@ def test_sourcing_and_review(monkeypatch):
     result = s.design_review("a.kicad_pcb", "a.kicad_sch", supplies=["VCC"])
     assert result["execution_errors"] == ["dfm"]
     assert "erc" in result["reports"] and "decoupling" in result["reports"]
+
+
+@pytest.mark.requires_kicad
+def test_advanced_board(board):
+    before = Path(board).read_bytes()
+    result = s.auto_design_optimize(board, iterations=2, place=False)
+    assert "history" in result, result
+    assert len(result["history"]) == 2 and not result["applied"]
+    assert not any("failure" in row for row in result["history"]), result
+    assert Path(board).read_bytes() == before
+    assert s.check_creepage_clearance(board, "DP", "DM", .25, .3)["review_required"]
+    assert s.thermal_map(board, {"U1": .1})["peak_c"] > 25
+    assert s.check_emi_emc(board, ["DP"], "B.Cu")["return_paths"]["gaps"]
+    pair = s.route_differential_pair(board, "DP", "DM", .2, .2, centerline=[[18, 30], [30, 30]])
+    assert len(pair.get("tracks", [])) == 2, pair
+    assert Path(board).read_bytes() == before
+
+
+@pytest.mark.requires_kicad
+def test_spec_and_erc(tmp_path):
+    specs = [dict(lib_id="Device:R", value="1k", reference="R1", assignments={"1": "IN"},
+                  footprint="Resistor_SMD:R_0603_1608Metric")]
+    out = s.design_from_requirements(str(tmp_path), "demo", specs, 50, 40)
+    assert "sync" in out, out
+    sch = out["schematic"]
+    before = Path(sch).read_bytes()
+    result = s.auto_fix_erc(sch, {"R1": ["2"]})
+    assert result.get("improved"), result
+    assert Path(sch).read_bytes() == before
+    assert s.auto_fix_erc(sch, {"R1": ["2"]}, True)["applied"]
+    assert "R1" in s.generate_documentation(sch)["markdown"]
+    assert s.auto_layout_schematic(sch)["moves"]
+
+
+
+@pytest.mark.requires_kicad
+def test_two_faces_and_panel(board, tmp_path):
+    result = s.auto_place_components(board, rotate=True, both_sides=True)
+    assert result.get("complete"), result
+    assert "angle" in result["placements"][0]
+    folder = tmp_path / "panel"
+    folder.mkdir()
+    fab.gerbers_and_drill(s.install(), Path(board), folder, extra_layers=("User.Comments", "Cmts.User"))
+    archive = tmp_path / "panel.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        for f in folder.iterdir():
+            z.write(f, "fabrication/panel/gerber/"+f.name)
+            z.writestr("fabrication/gerber/"+f.name, b"wrong")
+    assert s.verify_panel_package(board, str(archive))["ok"]
+
+
+def test_project_snapshot(tmp_path):
+    part = tmp_path / "local.pretty" / "demo.kicad_mod"
+    part.parent.mkdir()
+    part.write_bytes(b"old")
+    key = s.project_checkpoint(str(tmp_path))["checkpoint"]
+    part.write_bytes(b"new")
+    assert s.project_checkpoint(str(tmp_path), restore=key)["previous"] != key
+    assert part.read_bytes() == b"old"
+    assert key in s.project_checkpoint(str(tmp_path), listing=True)["checkpoints"]
+
+
+def test_limits():
+    assert s.calculate_component_values("divider", dict(vin=6, vout=3, r_bottom=10))["r_top_ohm"] == 10
+    assert s.calculate_component_values("filter", dict(hz=100, c_f=1e-6))["r_ohm"] == pytest.approx(1591.55, rel=.001)
+    assert not s.power_budget([dict(net="A", voltage_v=3, capacity_a=1, loads_a={"U1": .9})])["rails"][0]["ok"]
+    row = dict(net="A", voh_min=3, vih_min=2, vol_max=.4, vil_max=.8, drive_max=5,
+               abs_max=3.6, drive_min=0, abs_min=-.2)
+    assert not s.check_voltage_compatibility([row])["links"][0]["ok"]
+
+
+def test_step(tmp_path):
+    pytest.importorskip("OCP")
+    from OCP.STEPControl import STEPControl_Writer, STEPControl_AsIs
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from kicad_mcp import mechanical
+    writer = STEPControl_Writer()
+    writer.Transfer(BRepPrimAPI_MakeBox(2, 2, 2).Shape(), STEPControl_AsIs)
+    path = str(tmp_path / "test.step")
+    writer.Write(path)
+    assert "bounds_mm" in s.import_step_enclosure(path)
+    objects = {"A": mechanical.read(path), "B": mechanical.read(path, (1, 0, 0)),
+               "C": mechanical.read(path, (5, 0, 0))}
+    assert mechanical.collisions(objects)[0]["volume_mm3"] == pytest.approx(4)
+
+
+def test_optimizer_order():
+    from kicad_mcp.optimizer import better, HARD
+    row = dict.fromkeys(HARD, 0)
+    row.update(length_mm=10, vias=3, hpwl_mm=5, via_cost=0, types={})
+    assert better(dict(row, vias=2), row)
+    assert not better(dict(row, vias=0, errors=1), row)
+    assert not better(dict(row, length_mm=1, types={"short": 1}), row)
+
+
+
+@pytest.mark.requires_kicad
+@pytest.mark.parametrize("demo", ["ecc83/ecc83-pp", "pic_programmer/pic_programmer", "stickhub/StickHub"])
+def test_demo_review(demo, tmp_path):
+    import os
+    import shutil
+    root = os.environ.get("KICAD_MCP_KICAD_ROOT")
+    if not root:
+        pytest.skip("Set KICAD_MCP_KICAD_ROOT to run demo checks")
+    src = Path(root) / "share/kicad/demos" / (demo+".kicad_pcb")
+    if not src.is_file():
+        pytest.skip("Demo unavailable")
+    path = tmp_path / src.name
+    shutil.copyfile(src, path)
+    result = s.compare_placement(str(path), [])
+    assert result.get("before", {}).get("hpwl_mm", 0) > 0, result
+    assert path.read_bytes() == src.read_bytes()
+
+
+@pytest.mark.requires_kicad
+def test_copper_proposals(board):
+    from kicad_mcp import pcb_engineering as pe
+    p = Path(board)
+    text = p.read_text()
+    zone = text[text.index("(zone "):text.rindex(")")]
+    p.write_text(text[:text.rindex(")")] + zone.replace("B.Cu", "F.Cu") + ")")
+    result = s.via_stitching(board, pitch_mm=4)
+    assert result.get("count", 0) > 0, result
+    result = s.via_fencing(board, [[13, 19], [13, 30]], pitch_mm=2)
+    assert result.get("count", 0) > 0, result
+    assert pe.ground(p, "GND", ["F.Cu", "B.Cu"], None)["existing"]
+
+
+def test_circuit_heuristics(monkeypatch):
+    netlist = dict(components=[dict(reference="U1", value="STM32", footprint="QFP")],
+                   nets=[dict(name="/SDA", nodes=[dict(reference="U1", pin="1")])])
+    monkeypatch.setattr(s, "_read_schematic_netlist", lambda *args: netlist)
+    assert s.identify_circuit_blocks("x")["blocks"][0]["kind"] == "microcontroller"
+    assert s.validate_circuit("x", {"U1.1": "GND"})["issues"]
+    assert s.check_missing_components("x")["suspected"]
+    assert s.explain_circuit("x")["interfaces"] == ["/SDA"]
+    assert s.suggest_improvements("x")["suggestions"]
+    monkeypatch.setattr(s.parts, "search", lambda *a, **k: {"parts": [dict(package="QFP", voltage=3)]})
+    assert s.find_equivalent_parts("x", "QFP", {"voltage": 3})["candidates"]
+
+
+
+@pytest.mark.requires_kicad
+def test_points_and_routing(board):
+    before = Path(board).read_bytes()
+    result = s.generate_test_points(board, nets=["DP"])
+    assert "sites" in result, result
+    assert result["sites"][0]["net"] == "DP"
+    result = s.auto_fix_drc(board, iterations=2)
+    assert "best" in result and not result["applied"], result
+    assert Path(board).read_bytes() == before
+
+
+@pytest.mark.requires_kicad
+def test_via_arc_lengths(board):
+    p = Path(board)
+    p.write_text(p.read_text().rstrip()[:-1]+"""
+    (via (at 30 15) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))
+    (arc (start 30 15)(mid 31 16)(end 30 17)(width 0.2)(layer "B.Cu")(net 1))
+    )""")
+    result = s.check_differential_pairs(board, "DP", "DM", .2)
+    assert result["via_mm"]["DP"] == pytest.approx(1.6)
+    assert result["skew_mm"] == pytest.approx(1.6+3.14159, abs=.001)
+
+
+
+@pytest.mark.requires_kicad
+def test_fix_open_then_rollback(board):
+    path = Path(board)
+    text = path.read_text().split('(footprint "Test"')[0]
+    for ref, x in [("J1", 17), ("J2", 40)]:
+        text += f"""
+        (footprint "Test" (layer "F.Cu")(at {x} 23)
+            (property "Reference" "{ref}" (at 0 -3)(layer "F.SilkS"))
+            (pad "1" thru_hole circle (at 0 0)(size 2 2)(drill 1)(layers "*.Cu" "*.Mask")(net 1 "DP")))
+        """
+    path.write_text(text+")")
+    initial = path.read_bytes()
+    result = s.auto_fix_drc(board, iterations=2, apply=True)
+    assert result.get("applied"), result
+    assert result["baseline"]["open_connections"] == 1
+    assert result["best"]["open_connections"] == 0
+    assert initial != path.read_bytes()
+    assert s.restore_checkpoint(board, result["checkpoint"])["previous"]
+    assert path.read_bytes() == initial
+
+
+def test_dc_limits(monkeypatch):
+    monkeypatch.setattr(s, "_read_schematic_netlist", lambda *args: dict(nets=[], components=[]))
+    monkeypatch.setattr(s, "simulate_spice", lambda *args: {"operating_point": {"/out": 2.5}})
+    result = s.validate_circuit("demo.kicad_sch", dc_limits={"/OUT": [2, 3], "/BAD": [0, 1]})
+    assert result["dc"]["/OUT"]["ok"] and not result["dc"]["/BAD"]["ok"]

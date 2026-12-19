@@ -75,6 +75,9 @@ change, then reconnect the server.
 
 ## Saved-design workflow
 
+See the [advanced design guide](docs/advanced-design.md) for iterative optimization,
+DRC and ERC repair, two-sided placement, circuit checks, STEP and panel verification.
+
 Reinstall the project dependencies (including Shapely 2) and restart the
 server. Use `search_tools` with a keyword or category to browse the active
 catalogue. These tools read saved files. Save any live edits first.
@@ -89,17 +92,17 @@ catalogue. These tools read saved files. Save any live edits first.
    the current bytes if present and replaces that single file atomically.
 2. On an unrouted PCB, `auto_place_components(board, fixed=["J1"])`
    previews grid translations. It places connectors near edges, scores
-   shared nets and favours C-to-U proximity. It keeps existing rotations
+   shared nets and favours C-to-U proximity. By default it keeps existing rotations
    and sides, treats both faces as occupied, respects locks, board holes
    and placement keepouts, and ignores existing traces. Inspect `complete`,
    unplaced references, box clashes and half-perimeter wirelength.
    Use `compare_placement` for alternative lists of reference/x/y moves.
    Only apply reviewed moves with `place_footprints`, then run DRC.
-3. Refill zones and save. `analyze_return_paths` projects straight signal
+3. Refill zones and save. `analyze_return_paths` projects segmented signal
    tracks onto a specified ground fill. `check_decoupling` measures U-to-C
    pad distances for explicit supply nets. `check_differential_pairs`
-   reports planar skew and parallel edge spacing. Arcs are rejected and
-   vias excluded. `analyze_thermal` uses user-supplied watts, junction-to-
+   reports skew and parallel edge spacing with segmented arcs and
+   estimated via spans. `analyze_thermal` uses user-supplied watts, junction-to-
    ambient thermal resistance in K/W and temperature limits per reference.
    These are screening checks. Verify actual routing and thermal conditions.
 4. `design_review` combines DRC, outline, placement and DFM reports.

@@ -1,0 +1,84 @@
+# Iterative design with KiCad 10
+
+Work on a saved project in a dedicated directory. Close editors before applying changes.
+A server restart registers these tools. The mechanical tools need the optional
+dependency installed with `python -m pip install -e ".[mechanical]"`.
+
+## Optimization and repair
+
+1. Run `project_checkpoint(project)` on the directory. It stores content-addressed
+   copies of visible KiCad designs, rules, worksheets, local symbol and footprint
+   libraries, tables and STEP/WRL assets in `.kicad-snapshots`. External libraries,
+   hidden folders and backup folders are excluded. Keep the snapshot directory private.
+   Use `listing=true` to see IDs or `restore=<id>` to restore one. Each file is
+   replaced atomically. Interrupted restores can be repeated. Files created later remain.
+2. Run `auto_fix_erc(schematic)` to read ERC. Supply only intentionally unused pins
+   in `unused`, for example `{"U2":["3","7"]}`. A second ERC run must show a strict
+   reduction before `apply=true` will publish. Review driver and power issues manually.
+3. Preview `auto_design_optimize(board, iterations=4)`. The first trial refills zones.
+   Later trials vary grid and via penalties and optionally try placement on alternate
+   rounds. Use `place=false` for routed boards with constrained mechanics. The optimizer
+   works on temporary copies with local project files. Use the same basename for the
+   PCB, project and root schematic. Check `schematic_checked` in the metrics.
+4. Inspect the history. Failed trials have a failure reason. Candidates must avoid
+   increasing DRC error, warning, unconnected, parity, ERC, DFM or placement conflict
+   counts and individual DRC type counts. Counts are compared in that order except
+   warnings come last. Ties use track length in mm plus five per via, 10% of estimated
+   wirelength and an optional via cost penalty. The BOM is fixed during routing.
+   Rejected candidates leave the best copy intact. Inspect the resulting geometry
+   and reports, since equal counts can still represent different issues.
+5. Repeat with `apply=true` to save a winning PCB with a single-file recovery checkpoint.
+   Optional `export=true` requests manufacturing output after clean checks. Use
+   `auto_fix_drc` for DRC improvements alone, or `optimize_routing` for selected nets.
+   These tools refill and reroute. They never add exclusions or relax rules.
+
+## Schematic and circuit tools
+
+`design_from_requirements` starts a new project from structured component data.
+Give the directory, project name, dimensions in mm and a list like this one.
+
+```json
+[
+  {"reference":"R1","value":"1k","lib_id":"Device:R","footprint":"Resistor_SMD:R_0603_1608Metric","assignments":{"1":"VIN","2":"MID"}},
+  {"reference":"R2","value":"1k","lib_id":"Device:R","footprint":"Resistor_SMD:R_0603_1608Metric","assignments":{"1":"MID","2":"GND"}}
+]
+```
+
+Check unresolved parts and ERC before fabrication. `auto_layout_schematic` proposes
+a grid ordered by shared nets and delegates to the existing netlist-verified move tool.
+Review the verification result, especially on dense sheets.
+
+- `identify_circuit_blocks`, `explain_circuit` and `generate_documentation` infer roles
+  from part names and list wiring. `check_missing_components` and
+  `suggest_improvements` flag topology patterns such as missing I²C pull-ups.
+- `validate_circuit` checks explicit pin connections and optional DC node ranges with
+  ngspice. Verify the models and power sources before relying on operating points.
+- `calculate_component_values` accepts positive SI inputs for dividers, pull-ups, RC
+  timing and first-order filters. `power_budget` uses independent rails and
+  `check_voltage_compatibility` compares supplied worst-case logic and absolute limits.
+- `find_equivalent_parts` filters in-stock offers by package and supplied fields.
+  Verify pinout, tolerances and operating conditions against both datasheets.
+
+## Physical layout and verification
+
+- `auto_place_components` can try quarter turns and balance SMD footprints on two
+  faces. Through-hole parts reserve both sides. Inspect orientations and mechanical fit.
+- `route_differential_pair` offsets a supplied centerline or connects two pad pairs
+  on a single layer. It does not negotiate obstacles. `check_differential_pairs`
+  approximates arcs with chords and uses equal layer spacing for via spans.
+- `via_stitching` and `via_fencing` use the intersection of saved F.Cu and B.Cu pours.
+  `optimize_ground_plane` adds missing pours, refills and optionally stitches.
+  `generate_test_points` places pads at free front-track midpoints or specified sites.
+  Preview first. Applying copper proposals requires zero DRC errors and no increase
+  in open connections or violation type counts.
+- `check_emi_emc` flags geometric risks. `check_creepage_clearance` screens same-face
+  planar separation using pad bounds and saved copper. It does not model slots,
+  barriers, contamination, enclosure paths or insulation standards. Never use these
+  results as electrical safety or EMC certification.
+- `thermal_map` solves a homogeneous steady-state mesh with convection on both faces.
+  Inspect convergence. Calibrate conductivity and convection against the actual stack.
+- `import_step_enclosure` reads bounds and applies a translation in KiCad STEP coordinates.
+  `check_3d_collisions` intersects exported component solids and optionally a housing.
+  Missing models and surface-only files limit coverage. Check the reference list.
+- `verify_panel_package` compares a panel PCB to the panel branch of the fabrication
+  ZIP or a panel Gerber folder, including available V-score comment layers.

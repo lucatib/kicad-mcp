@@ -1,0 +1,312 @@
+"""Additional MCP operations, registered by server.py."""
+from pathlib import Path
+
+from . import optimizer, access, pcb_file, parts
+from .errors import ToolInputError
+
+
+def register(s):
+    def tool(hint):
+        def expose(fn):
+            wrapped = s.mcp.tool(annotations=hint)(s.tool_result(fn))
+            setattr(s, fn.__name__, wrapped)
+            return wrapped
+        return expose
+
+    def optimize(board, iterations, place, nets, apply, fab, via_cost, fixes=False):
+        if place and apply and access.POLICY.require_live_placement:
+            raise ToolInputError("Live placement is required. Preview only.")
+        return optimizer.optimize(s.install(), board, iterations, place, nets, apply, fab, via_cost, fixes)
+
+    @tool(s.EDIT)
+    def auto_design_optimize(board: str, iterations: int = 4, place: bool = True,
+                             apply: bool = False, fab: str = "jlcpcb", via_cost: float = 0,
+                             export: bool = False) -> dict:
+        """Trial zone refill then placement/routing on saved project copies. Compare DRC/ERC/DFM,
+        length, vias, per-via cost and HPWL. Close editors before apply. Export requires apply and clean checks.
+        """
+        if export and not apply:
+            raise ToolInputError("Export requires apply=true.")
+        result = optimize(board, iterations, place, None, apply, fab, via_cost)
+        if export:
+            best = result["best"]
+            if not any("failure" in row for row in result["history"]) and best["schematic_checked"] and not any(best[k] for k in optimizer.HARD):
+                result["export"] = s.export_manufacturing(board, panel=False)
+            else:
+                result["export_skipped"] = "Review outstanding checks or missing schematic."
+        return result
+
+    @tool(s.EDIT)
+    def auto_fix_drc(board: str, iterations: int = 3, apply: bool = False) -> dict:
+        """Try refilling and rerouting on copies. Publish only a DRC improvement. Never waive violations."""
+        return optimize(board, iterations, False, None, apply, "jlcpcb", 0, True)
+
+    @tool(s.EDIT)
+    def optimize_routing(board: str, nets: list[str] | None = None, iterations: int = 4,
+                         apply: bool = False) -> dict:
+        """Reroute selected nets or all with varying via penalties and grid. First trial refills zones."""
+        return optimize(board, iterations, False, nets, apply, "jlcpcb", 0)
+
+    @tool(s.EDIT)
+    def auto_fix_erc(schematic: str, unused: dict[str, list[str]] | None = None,
+                     apply: bool = False) -> dict:
+        """Run ERC. Trial no-connects only on intentionally unused pins e.g. {"U1":["5"]}.
+        Save only if reported violations strictly decrease without new ones.
+        """
+        index = s.symbol_index(s._project_dir_of(schematic, None))
+        with s.SCHEMATIC_EDIT_LOCK:
+            return optimizer.repair(s.install(), index, schematic, unused or {}, apply)
+
+
+    @tool(s.EDIT)
+    def project_checkpoint(project: str, restore: str | None = None, listing: bool = False) -> dict:
+        """Snapshot a project directory including local libraries and models. listing=true lists IDs.
+        Restore by ID after closing editors. New files are retained. External libraries excluded.
+        """
+        with s.SCHEMATIC_EDIT_LOCK, pcb_file._LOCK:
+            return optimizer.snapshot(project, restore, listing)
+
+    @tool(s.EDIT)
+    def auto_layout_schematic(path: str, columns: int = 4, spacing_mm: float = 45,
+                              apply: bool = False) -> dict:
+        """Arrange one sheet in a connectivity-ordered grid. KiCad verifies connectivity and ERC before save."""
+        if columns < 1 or spacing_mm <= 0:
+            raise ToolInputError("Positive column count and spacing required.")
+        data = circuit(path)
+        symbols = [sym for sym in s.Schematic.load(path).symbols() if not sym.reference.startswith("#")]
+        nets = {sym.reference: set() for sym in symbols}
+        for net in data["nets"]:
+            if 1 < len(net["nodes"]) <= 8:
+                for node in net["nodes"]:
+                    if node["reference"] in nets:
+                        nets[node["reference"]].add(net["name"])
+        moves, recent = [], set()
+        while symbols:
+            sym = max(symbols, key=lambda a: (len(nets[a.reference] & recent), len(nets[a.reference])))
+            symbols.remove(sym)
+            recent = nets[sym.reference]
+            row, col = divmod(len(moves), columns)
+            pos = [round((30+i*spacing_mm)/1.27)*1.27 for i in (col, row)]
+            moves.append(dict(reference=sym.reference, unit=sym.unit, to=pos))
+        if not moves:
+            return {"moves": []}
+        return {"moves": moves, "verification": s.move_symbols(path, moves, dry_run=not apply, picture=False)}
+
+    @tool(s.EDIT)
+    def design_from_requirements(directory: str, name: str, components: list[dict],
+                                 width_mm: float, height_mm: float, route: bool = False) -> dict:
+        """Build a new project from component specs with lib_id, reference, footprint, assignments
+        (pin to net), optional value and x/y. Optionally trial placement and routing. No overwrite.
+        """
+        if Path(name).name != name or name in {"", ".", ".."} or min(width_mm, height_mm) <= 0:
+            raise ToolInputError("Use a simple project name and positive board dimensions.")
+        if access.POLICY.require_live_placement and route:
+            raise ToolInputError("Use live placement after project creation.")
+        for ext in (".kicad_pro", ".kicad_pcb", ".kicad_sch"):
+            target = Path(directory)/(name+ext)
+            if target.exists() or target.is_symlink():
+                raise ToolInputError("Choose a new project name.")
+        if not components or any(not {"reference", "lib_id", "assignments", "footprint"} <= row.keys()
+                                 for row in components):
+            raise ToolInputError("Provide complete symbol, pin and footprint specifications.")
+        project = checked(s.create_project(directory, name, board_size=dict(width=width_mm, height=height_mm)))
+        for part in components:
+            spec = {k: v for k, v in part.items() if k in
+                    {"lib_id", "reference", "value", "footprint", "assignments", "x", "y"}}
+            checked(s.add_symbol_to_schematic(project["schematic"], **spec))
+        project["sync"] = checked(s.update_board_from_schematic(project["schematic"], project["board"]))
+        if route:
+            project["optimization"] = auto_design_optimize(project["board"], apply=True)
+        return project
+
+    def checked(data):
+        if "error" in data:
+            raise ToolInputError(str(data.get("message", data["error"])))
+        return data
+
+    def circuit(path):
+        return checked(s._read_schematic_netlist(path, None))
+
+
+    from . import engineering as eng
+
+    @tool(s.READ)
+    def identify_circuit_blocks(path: str) -> dict:
+        """Classify likely functional blocks from netlisted part names and libraries."""
+        return {"blocks": eng.inspect(circuit(path), {})["blocks"]}
+
+    @tool(s.READ)
+    def explain_circuit(path: str) -> dict:
+        """Trace likely block functions, interfaces and connected nets from the schematic."""
+        result = eng.inspect(circuit(path), {})
+        return {"interfaces": result["buses"], "explanation": [
+            f"{b['reference']} ({b['value']}) is a likely {b['kind']} connected to {', '.join(b['nets'])}."
+            for b in result["blocks"]]}
+
+    @tool(s.READ)
+    def validate_circuit(path: str, expected: dict[str, str] | None = None,
+                         dc_limits: dict[str, list[float]] | None = None) -> dict:
+        """Check pin-to-net assertions {"U1.1":"GND"} and optional SPICE .op limits {"/OUT":[3.1,3.5]}."""
+        report = eng.inspect(circuit(path), expected or {})
+        if dc_limits:
+            simulation = checked(s.simulate_spice(path, ".op"))
+            values = simulation.get("operating_point", {})
+            report["dc"] = {}
+            for name, (low, high) in dc_limits.items():
+                value = values.get(name.lower())
+                ok = value is not None and low <= value <= high
+                report["dc"][name] = dict(volts=value, ok=ok)
+                if not ok:
+                    report["issues"].append(f"DC node {name} missing or outside {low} to {high} V")
+        return report
+
+    @tool(s.READ)
+    def check_missing_components(path: str) -> dict:
+        """Flag possible missing bypass capacitors and bus pull-ups for review."""
+        return {"suspected": eng.inspect(circuit(path), {})["missing"]}
+
+    @tool(s.READ)
+    def suggest_improvements(path: str, board: str | None = None) -> dict:
+        """Suggest topology and board improvements based on the saved design."""
+        r = eng.inspect(circuit(path), {})
+        tips = r["missing"] + r["issues"]
+        if board:
+            report = checked(s.compare_placement(board, []))["before"]
+            tips += [f"Review overlap {a} / {b}" for a, b in report["collisions"]]
+            tips += [f"Move {ref} inside usable area" for ref in report["outside_or_keepout"]]
+        return {"suggestions": tips}
+
+    @tool(s.READ)
+    def generate_documentation(path: str) -> dict:
+        """Generate Markdown with likely functions, BOM, wiring and unresolved design questions."""
+        data = circuit(path)
+        result = eng.inspect(data, {})
+        lines = ["# " + Path(path).stem, "## Functional blocks"]
+        lines += [f"- {b['reference']} — {b['kind']}" for b in result["blocks"]]
+        lines.append("## Components")
+        lines += [f"- {p['reference']} {p['value']} {p['footprint']}" for p in data["components"]]
+        lines.append("## Wiring")
+        for net in data["nets"]:
+            lines.append("- "+net["name"]+" — "+", ".join(n["reference"]+"."+n["pin"] for n in net["nodes"]))
+        lines.append("## Review")
+        lines += ["- "+m for m in result["issues"]+result["missing"]]
+        return {"markdown": "\n".join(lines)}
+
+    @tool(s.READ)
+    def calculate_component_values(kind: str, values: dict[str, float]) -> dict:
+        """SI units. divider(vin,vout,r_bottom), pullup(vcc,vol,sink_a,rise_s,c_f),
+        filter(hz,c_f) first order or rc(tau_s,c_f)."""
+        return eng.calculate(kind, values)
+
+    @tool(s.READ)
+    def power_budget(rails: list[dict]) -> dict:
+        """Each independent load rail has net, voltage_v, capacity_a, loads_a by reference, margin fraction (0.2)."""
+        return eng.budget(rails)
+
+    @tool(s.READ)
+    def check_voltage_compatibility(links: list[dict]) -> dict:
+        """Per net compare voh_min, vol_max, drive_min, drive_max with vih_min, vil_max, abs_min, abs_max in V."""
+        return eng.voltage(links)
+
+    @tool(s.READ_WEB)
+    def find_equivalent_parts(query: str, package: str, requirements: dict, provider: str = "lcsc") -> dict:
+        """Search in-stock alternatives and match package and exact required fields. Verify pinouts before use."""
+        rows = parts.search(query, package=package, provider=provider, in_stock=True)["parts"]
+        def matches(row):
+            specs = {**row, **(row.get("specs") or {})}
+            return all(str(specs.get(k, "")).casefold() == str(v).casefold()
+                       for k, v in {**requirements, "package": package}.items())
+        return {"candidates": [p for p in rows if matches(p)], "requires_datasheet_review": True}
+
+
+    from . import pcb_engineering as pe
+
+    @tool(s.EDIT)
+    def route_differential_pair(board: str, positive: str, negative: str, width_mm: float, gap_mm: float,
+                                layer: str = "F.Cu", centerline: list[list[float]] | None = None,
+                                apply: bool = False) -> dict:
+        """Route matched offset traces along a guide or between two pad pairs on one layer. DRC gates apply."""
+        return pe.edit(s.install(), board, apply, lambda p: pe.route_pair(
+            p, positive, negative, layer, width_mm, gap_mm, centerline))
+
+    @tool(s.EDIT)
+    def via_stitching(board: str, ground: str = "GND", pitch_mm: float = 5, diameter_mm: float = .6,
+                      drill_mm: float = .3, apply: bool = False) -> dict:
+        """Grid vias in overlapping saved ground fills. Preview or apply after DRC."""
+        return pe.edit(s.install(), board, apply, lambda p: pe.holes(p, ground, pitch_mm, diameter_mm, drill_mm))
+
+    @tool(s.EDIT)
+    def via_fencing(board: str, points: list[list[float]], pitch_mm: float, offset_mm: float = 0,
+                    ground: str = "GND", diameter_mm: float = .6, drill_mm: float = .3,
+                    apply: bool = False) -> dict:
+        """Place a ground via fence along a polyline with signed offset in shared F/B fill."""
+        return pe.edit(s.install(), board, apply, lambda p: pe.holes(
+            p, ground, pitch_mm, diameter_mm, drill_mm, points, offset_mm))
+
+    @tool(s.EDIT)
+    def optimize_ground_plane(board: str, ground: str = "GND", layers: list[str] | None = None,
+                              stitch_pitch_mm: float | None = None, apply: bool = False) -> dict:
+        """Add missing ground pours, remove isolated new islands, refill and optionally stitch."""
+        return pe.edit(s.install(), board, apply, lambda p: pe.ground(
+            p, ground, layers or ["F.Cu", "B.Cu"], stitch_pitch_mm))
+
+    @tool(s.EDIT)
+    def generate_test_points(board: str, sites: list[dict] | None = None,
+                             nets: list[str] | None = None, lib_id: str = "TestPoint:TestPoint_Pad_D1.0mm",
+                             apply: bool = False) -> dict:
+        """Place test pads on long front tracks for nets or supply sites {reference,net,x,y}. DRC gates apply."""
+        if not sites and not nets:
+            raise ToolInputError("Specify sites or routed nets.")
+        return pe.edit(s.install(), board, apply, lambda p: pe.test_points(
+            s.install(), p, sites or pe.test_sites(p, nets), lib_id))
+
+    @tool(s.READ)
+    def check_emi_emc(board: str, nets: list[str], reference_layer: str, ground: str = "GND",
+                      max_length_mm: float = 50, max_vias: int = 2) -> dict:
+        """Screen return-plane interruptions, long traces and layer changes. No compliance determination."""
+        from . import layout_review as lr
+        result = lr.returns(board, nets, reference_layer, ground)
+        with pcb_file._LOCK:
+            api, pcb = pcb_file._pcbnew(), pcb_file.load(board)
+            flagged = []
+            for n in nets:
+                items = [t for t in pcb.GetTracks() if t.GetNetname() == n]
+                length = sum(t.GetLength()/1e6 for t in items if not isinstance(t, api.PCB_VIA))
+                vias = sum(isinstance(t, api.PCB_VIA) for t in items)
+                if vias > max_vias or length > max_length_mm:
+                    flagged.append(dict(net=n, vias=vias, length_mm=length))
+        return dict(return_paths=result, flagged=flagged)
+
+    @tool(s.READ)
+    def check_creepage_clearance(board: str, net_a: str, net_b: str, clearance_mm: float,
+                                 creepage_mm: float, layer: str = "F.Cu") -> dict:
+        """Same-face planar screening against supplied distances. No safety certification."""
+        return pe.clearance(board, net_a, net_b, layer, clearance_mm, creepage_mm)
+
+    @tool(s.READ)
+    def thermal_map(board: str, watts: dict[str, float], ambient_c: float = 25,
+                    cell_mm: float = 3, sheet_w_k: float = .01, convection_w_m2k: float = 10) -> dict:
+        """Steady 2D homogeneous PCB mesh from watts per reference. Both faces convect. Estimate only."""
+        return pe.thermal(board, watts, ambient_c, cell_mm, sheet_w_k, convection_w_m2k)
+
+
+    from . import mechanical
+
+    @tool(s.READ)
+    def import_step_enclosure(path: str, offset_mm: list[float] | None = None) -> dict:
+        """Load a STEP housing in memory in KiCad export coordinates and return its translated bounds."""
+        _, box = mechanical.read(path, offset_mm or [0, 0, 0])
+        return {"bounds_mm": box.Get(), "source": path}
+
+    @tool(s.READ)
+    def check_3d_collisions(board: str, references: list[str] | None = None, path: str | None = None,
+                            offset_mm: list[float] | None = None) -> dict:
+        """Intersect component STEP solids and optionally a housing (path, translation in mm).
+        One export per component. Check missing models before interpreting results.
+        """
+        return mechanical.check(s.install(), board, references, path, offset_mm or [0, 0, 0])
+
+    @tool(s.READ)
+    def verify_panel_package(board: str, path: str) -> dict:
+        """Compare panel PCB and fabrication ZIP panel/gerber files including V-score comments."""
+        return s.readback.verify(s.install(), board, path, None, panel=True)
