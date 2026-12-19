@@ -490,7 +490,7 @@ def place_footprints(board: str | Path, placements: list[dict], drag_tracks: boo
 
 
 def add_footprint(install, board: str | Path, lib_id: str, reference: str, x: float, y: float,
-                  angle: float = 0.0, value: str | None = None) -> dict:
+                  angle: float = 0.0, value: str | None = None, *, test_net: str | None = None) -> dict:
     """Put a footprint with no symbol on the board: a mounting hole, a fiducial, a logo."""
     with pcb_file._LOCK:
         pcbnew, pcb, path = _open(board)
@@ -506,6 +506,12 @@ def add_footprint(install, board: str | Path, lib_id: str, reference: str, x: fl
         fp.SetReference(reference)
         fp.SetValue(value if value is not None else lib_id.split(":", 1)[1])
         fp.SetAttributes(fp.GetAttributes() | pcbnew.FP_BOARD_ONLY | pcbnew.FP_EXCLUDE_FROM_BOM)
+        if test_net is not None:
+            pads = list(fp.Pads())
+            net = pcb.FindNet(test_net)
+            if not test_net or net is None or len(pads) != 1:
+                raise ToolInputError("Test points need a single pad and an exact board net.")
+            pads[0].SetNet(net)
         fp.SetOrientationDegrees(float(angle))
         fp.SetPosition(_pt(pcbnew, x, y))
         _save(pcbnew, pcb, path)

@@ -120,7 +120,9 @@ def check_dfm(install, board: str | Path, fab: str = "jlcpcb", overrides: dict |
             severities[t] = "warning"
         copy.with_suffix(".kicad_pro").write_text(json.dumps(data, indent=2), encoding="utf-8")
         drc = kcli.pcb_drc(install, copy, output=tmp / "dfm.json")
-        report = json.loads(Path(drc["report_file"]).read_text(encoding="utf-8")) if drc.get("report_file") else {}
+        if not drc.get("report_file"):
+            raise ToolInputError("Fabrication DRC did not produce a report.")
+        report = json.loads(Path(drc["report_file"]).read_text(encoding="utf-8"))
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     violations = []

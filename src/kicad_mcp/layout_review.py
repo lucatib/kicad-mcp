@@ -148,7 +148,17 @@ def tracks(api, pcb, nets):
         if t.GetNetname() not in nets or isinstance(t, api.PCB_VIA):
             continue
         if isinstance(t, api.PCB_ARC):
-            raise ToolInputError("Arc tracks on selected nets are unsupported.")
+            c = np.array(xy(t.GetCenter()))
+            a, mid, b = [np.array(xy(p))-c for p in (t.GetStart(), t.GetMid(), t.GetEnd())]
+            start, middle, end = [np.arctan2(v[1], v[0]) for v in (a, mid, b)]
+            sweep = (end-start) % (2*np.pi)
+            if (middle-start) % (2*np.pi) > sweep:
+                sweep -= 2*np.pi
+            angles = np.linspace(start, start+sweep, max(3, int(abs(sweep)*60)+2))
+            points = c + np.linalg.norm(a)*np.column_stack((np.cos(angles), np.sin(angles)))
+            for p, q in zip(points, points[1:]):
+                yield t.GetNetname(), t.GetLayer(), geo.LineString([p, q]), t.GetWidth()/1e6
+            continue
         if t.GetLength():
             yield (t.GetNetname(), t.GetLayer(), geo.LineString([xy(t.GetStart()), xy(t.GetEnd())]),
                    t.GetWidth()/1e6)
@@ -206,3 +216,73 @@ def pair(rows, positive, negative, gap, tolerance, skew):
     return {"length_mm": lengths, "coupled_mm": coupled, "skew_mm": delta,
             "minimum_parallel_gap_mm": min(distances, default=None), "skew_ok": delta <= skew,
             "uncoupled_mm": {n: lengths[n]-coupled[n] for n in lengths}}
+
+
+def oriented(board, fixed, grid, gap, rotate, both):
+    """Try alternative footprint orientations on independent native board objects."""
+    original, area = layout(board)
+    candidates = []
+    with pcb_file._LOCK:
+        for turn in ([0, 90, 180, 270] if rotate else [0]):
+            api, pcb, _ = board_edit._open(board)
+            faces, angles = {}, {}
+            load = [0., 0.]
+            for fp in sorted(pcb.GetFootprints(), key=lambda f: -original[f.GetReference()][1].area):
+                ref = fp.GetReference()
+                if not fp.IsLocked() and ref not in fixed:
+                    if both and not fp.HasThroughHolePads():
+                        fp.SetLayerAndFlip(api.B_Cu if load[0] > load[1] else api.F_Cu)
+                    fp.SetOrientationDegrees(fp.GetOrientationDegrees()+turn)
+                load[int(fp.IsFlipped())] += original[ref][1].area
+                faces[ref] = "both" if fp.HasThroughHolePads() else ("back" if fp.IsFlipped() else "front")
+                angles[ref] = fp.GetOrientationDegrees()
+            parts = components(pcb)
+            if both:
+                front = {r: v for r, v in parts.items() if faces[r] != "back"}
+                a = propose(front, area, set(fixed) & front.keys(), grid, gap)
+                back = {r: v for r, v in parts.items() if faces[r] == "back"}
+                moved = {m["reference"]: m for m in a["placements"]}
+                for r, (pos, box, _, pads) in front.items():
+                    if faces[r] == "both":
+                        m = moved.get(r, dict(x=pos[0], y=pos[1]))
+                        dx, dy = m["x"]-pos[0], m["y"]-pos[1]
+                        back[r] = ((m["x"], m["y"]), translate(box, dx, dy), True,
+                                   [(n, (x+dx, y+dy)) for n, (x, y) in pads])
+                b = propose(back, area, set(fixed) & back.keys(), grid, gap)
+                moves = a["placements"]+b["placements"]
+                failed = a["unplaced"]+b["unplaced"]
+            else:
+                plan = propose(parts, area, fixed, grid, gap)
+                moves, failed = plan["placements"], plan["unplaced"]
+            after = metrics(parts, area, moves, gap)
+            after["collisions"] = [(a, b) for a, b in after["collisions"]
+                                   if faces[a] == faces[b] or "both" in (faces[a], faces[b])]
+            for m in moves:
+                ref = m["reference"]
+                m["angle"] = angles[ref]
+                if faces[ref] != "both":
+                    m["side"] = faces[ref]
+            complete = not (failed or after["collisions"] or after["outside_or_keepout"])
+            candidates.append(dict(placements=moves, unplaced=failed, complete=complete,
+                                   before=metrics(original, area, [], gap), after=after))
+    return min(candidates, key=lambda p: (not p["complete"], len(p["unplaced"]), p["after"]["hpwl_mm"]))
+
+
+def differential(board, positive, negative, gap, tolerance, skew):
+    with pcb_file._LOCK:
+        api, pcb = pcb_file._pcbnew(), pcb_file.load(board)
+        nets = [positive, negative]
+        rows = list(tracks(api, pcb, nets))
+        result = pair(rows, positive, negative, gap, tolerance, skew)
+        vertical = dict.fromkeys(nets, 0.)
+        thickness = pcb.GetDesignSettings().GetBoardThickness()/1e6
+        layers = list(pcb.GetEnabledLayers().CuStack())
+        for via in pcb.GetTracks():
+            if isinstance(via, api.PCB_VIA) and via.GetNetname() in nets:
+                span = abs(layers.index(via.TopLayer())-layers.index(via.BottomLayer()))
+                vertical[via.GetNetname()] += thickness*span/(len(layers)-1)
+        total = {n: result["length_mm"][n]+vertical[n] for n in nets}
+        delta = abs(total[positive]-total[negative])
+        result.update(via_mm=vertical, total_mm=total, planar_skew_mm=result["skew_mm"],
+                      skew_mm=delta, skew_ok=delta <= skew)
+        return result

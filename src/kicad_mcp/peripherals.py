@@ -1,7 +1,7 @@
 """Infer a small set of external circuits and recognize them by netlist topology."""
 import re
 
-from . import firmware, module_ports, module_code
+from . import firmware
 from .errors import ToolInputError
 
 
@@ -9,12 +9,11 @@ def infer(code):
     result = firmware.extract(code)
     parts = []
     unresolved = []
-    code = re.sub(r"""/\*.*?\*/|//[^\n]*|"[^"\n]*"|'[^'\n]*'""", ' ', code, flags=re.S)
-    code = re.sub(r"(?m)#(?!define\b).*$", "", code)
+    code = re.sub(r'/\*.*?\*/|//[^\n]*|"[^"\n]*"', ' ', code, flags=re.S)
     code = re.sub(r'(?m)^\s*#(?!define\b).*$', '', code)
     bus = {}
     for gpio, net in result["assignments"].items():
-        if net in ("GND", "VCC", "VDD", "VSS", "VIN", "VBUS", "VEE", "VAA", "VMOTOR"):
+        if net in ("GND", "VCC", "VDD", "VSS", "VIN", "VBUS", "VEE", "VAA"):
             raise ToolInputError(f"Refusing supply-like signal {net}.")
         key = rf"(?:PIN_{net}|{net}_PIN)"
         tags = set(net.split("_"))
@@ -48,17 +47,16 @@ def infer(code):
                      rf"\bSoftI2C\(sda=Pin\({bus[a]}\),\s*scl=Pin\({bus[b]}\)", code, re.I)]
         if len(pairs) == 1:
             a, b = pairs[0]
-            parts.extend(module_ports.displays_and_sensors(code, a, b))
+            parts.append(("Connector_Generic:Conn_01x04", "I2C",
+                          {"1": "GND", "2": "+3V3", "3": a, "4": b}))
             for name in (a, b):
                 parts.append(("Device:R", "4.7k", {"1": name, "2": "+3V3"}))
                 del bus[name]
         unresolved.extend(bus)
-    module_ports.infer_ports(code, unresolved, parts)
     result.update(parts=parts, unresolved=unresolved,
                   assumptions="3.3 V, active-high LEDs (1k), grounded buttons, 10k pots, "
                               "DHT22 header with 10k pull-up, I2C header with 4.7k pull-ups. "
-                              "External +5V and VMOTOR supplies, 3.3V-compatible drivers, active-high "
-                              "relay unless specified. Verify polarity, addresses and connector order.")
+                              "Verify values and module pin order.")
     return result
 
 
@@ -142,7 +140,6 @@ def detect(data, reference):
             or not endpoints(buses[0]["net"]) & endpoints(buses[1]["net"])):
         skipped.extend(d["net"] for d in devices if d["kind"] in ("sda", "scl"))
         devices = [d for d in devices if d["kind"] not in ("sda", "scl")]
-    module_ports.detect_ports(data, reference, nets, nodes, devices, skipped)
     if len({d["gpio"] for d in devices}) != len(devices):
         raise ToolInputError("Multiple functions on the same GPIO.")
     return devices, skipped
@@ -210,7 +207,6 @@ def generate(data, reference, target):
                           "    Wire.beginTransmission(addr);",
                           '    if (Wire.endTransmission() == 0) Serial.println(addr, HEX);',
                           "  }", "}", 'else Serial.println("I2C init failed");'])
-    dependencies = module_code.emit(devices, names, py, definitions, setup, loop)
     if py:
         if sensors:
             definitions.insert(0, "import dht")
@@ -230,5 +226,5 @@ def generate(data, reference, target):
                  "}", "", "void loop() {", "  static bool state = false;", "  state = !state;",
                  *["  " + line for line in loop], "  delay(500);", "}"]
     return dict(filename="main.py" if py else "diagnostics.ino", content="\n".join(lines)+"\n",
-                devices=devices, skipped=skipped, module_dependencies=dependencies,
+                devices=devices, skipped=skipped,
                 review="Verify GPIO output, pull-up and ADC capabilities and I2C probing before use.")

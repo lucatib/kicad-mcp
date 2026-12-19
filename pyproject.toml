@@ -21,6 +21,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+mechanical = ["cadquery-ocp-novtk>=7.8,<8"]
 dev = ["pytest>=8.0", "pytest-xdist>=3.6"]
 # import_image and import_pdf_image; rapidocr-onnxruntime has no wheels for Python 3.13 and later
 image = ["opencv-python==5.1.0.95", "rapidocr-onnxruntime==1.4.4", "pypdfium2==5.15.2"]

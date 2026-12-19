@@ -14,7 +14,7 @@ def cam(name):
         Path(name).suffix.lower().startswith(".g") or name.lower().endswith(".drl"))
 
 
-def package(path):
+def package(path, panel=False):
     if path.is_dir():
         return {p.name: p.read_bytes() for p in path.iterdir()
                 if cam(p.name) and not p.is_symlink() and p.is_file()}
@@ -23,7 +23,7 @@ def package(path):
         budget = 256 << 20
         for item in z.infolist():
             p = Path(item.filename)
-            if not cam(p.name) or "panel" in p.parts[:-1]:
+            if not cam(p.name) or ("panel" in p.parts[:-1]) != panel:
                 continue
             budget -= item.file_size
             if p.name in files or budget < 0:
@@ -85,9 +85,10 @@ def inspect(files, expected):
             "copper_order": sorted(layers), "drills": drills, "job_size_mm": size, "linear_outline_mm": outline}
 
 
-def verify(install, board, path, variant):
+def verify(install, board, path, variant, panel=False):
     src = pcb_file.require_board_file(board)
-    files = package(Path(path).expanduser())
+    files = package(Path(path).expanduser(), panel)
     with tempfile.TemporaryDirectory() as tmp:
-        fab.gerbers_and_drill(install, src, Path(tmp), variant)
+        extra = ("User.Comments", "Cmts.User") if panel else ()
+        fab.gerbers_and_drill(install, src, Path(tmp), variant, extra_layers=extra)
         return inspect(files, package(Path(tmp)))
