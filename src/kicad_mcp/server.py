@@ -3397,7 +3397,12 @@ def main() -> None:
     opts = transport.parse(sys.argv[1:])
     apply_access(opts.transport, opts.roots, opts.allow_script,
                  require_live_placement=opts.require_live_placement)
-    transport.serve(mcp, opts)
+    public = mcp
+    if opts.compact:
+        import asyncio
+        from . import compact
+        public = asyncio.run(compact.build(mcp, kicad_status, run_kicad_script))
+    transport.serve(public, opts)
     # After a pcbnew plot the interpreter never finishes exiting (KiCad 10.0.8,
     # native threads left behind), which leaves orphan server processes.
     sys.stdout.flush()

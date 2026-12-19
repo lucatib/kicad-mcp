@@ -59,6 +59,7 @@ class Options:
     roots: list[str] = field(default_factory=list)
     allow_script: bool | None = None  # None: on for stdio without roots, else off
     require_live_placement: bool = False
+    compact: bool = False
 
 
 def is_loopback(host: str) -> bool:
@@ -73,6 +74,7 @@ def is_loopback(host: str) -> bool:
 def parse(argv: list[str], env: dict[str, str] | None = None) -> Options:
     env = os.environ if env is None else env
     p = argparse.ArgumentParser(prog="kicad-mcp", description="KiCad MCP server.")
+    p.add_argument("--compact", action="store_true", help="discover operation schemas on demand")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--stdio", dest="transport", action="store_const", const="stdio")
     mode.add_argument("--http", dest="transport", action="store_const", const="http",
@@ -113,6 +115,7 @@ def parse(argv: list[str], env: dict[str, str] | None = None) -> Options:
         p.error(f"unknown transport {transport!r}: use stdio, http or sse")
     opts = Options(transport, a.host, a.port, "/" + a.path.strip("/"), a.token)
     roots = a.root if a.root is not None else [r for r in env.get("KICAD_MCP_ROOTS", "").split(os.pathsep) if r]
+    opts.compact = a.compact
     opts.roots = roots
     opts.require_live_placement = a.require_live_placement
     opts.allow_script = a.allow_script

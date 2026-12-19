@@ -150,6 +150,26 @@ minimum orders and same-currency quotes, excluding freight and assembly fees.
 
 ## Client configuration
 
+### Compact tool catalog
+
+For a smaller initial context, append `--compact` to the server arguments
+and reconnect the client. For example, use
+`args = ["-m", "kicad_mcp", "--compact"]` with the project Python.
+Omit the flag for the full named catalog.
+
+Search with `search_tools(query="placement")` (ten results per page), then
+pass an exact operation name as the query for its description, input schema
+and channel. For example, call `kicad_read` with
+`{"operation":"list_nets","arguments":{"board":"demo.kicad_pcb"}}`.
+For a result marked `direct`, call the named tool with its arguments directly.
+
+Compact mode groups client permissions by channel. A client approval for a
+channel may cover every operation in that group. Use the full catalog if you
+rely on per-tool restrictions. Local reads, writes and network operations
+have separate channels. Python execution stays a separate tool and respects
+`--no-script`. Server path restrictions still apply.
+
+
 ```json
 {
   "mcpServers": {
