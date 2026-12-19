@@ -1,5 +1,8 @@
 # Firmware and external circuits
 
+For STM32Cube HAL C, see the [STM32F401RE GPIO example](../examples/stm32_gpio/README.md).
+The ESP32 examples below support a wider set of peripherals.
+
 Use the following MCP calls to generate a new standalone sheet and a diagnostic
 program. Pass source text with active declarations only. The parser does not run
 a preprocessor or execute the code.

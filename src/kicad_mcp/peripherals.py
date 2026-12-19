@@ -20,6 +20,16 @@ def infer(code):
         tags = set(net.split("_"))
         mode = re.findall(rf"\b(?:pinMode|Pin)\s*\(\s*{key}\s*,\s*([^)]*)\)", code, re.I)
         modes = {re.sub(r"\s|Pin\.", "", m) for m in mode}
+        if re.fullmatch(r"P[A-K]\d+", gpio):
+            port_pin = rf"(?:{net}_GPIO_Port\s*,\s*{net}_Pin|PIN_{net}_PORT\s*,\s*PIN_{net}_MASK)\b"
+            if re.search(rf"\bHAL_GPIO_(?:Toggle|Write)Pin\s*\(\s*{port_pin}", code, re.I):
+                modes.add("OUTPUT")
+                if re.fullmatch(r"(?:LD|LED)\d+", net):
+                    tags.add("LED")
+            if re.search(rf"\bHAL_GPIO_ReadPin\s*\(\s*{port_pin}", code, re.I):
+                modes.add("INPUT_PULLUP")
+                if re.fullmatch(r"(?:B|BTN|BUTTON)\d+", net):
+                    tags.add("BUTTON")
         if not modes and re.search(
                 rf"\bDHT\s+\w+\s*\(\s*{key}\s*,\s*DHT22\s*\)|"
                 rf"\bdht\.DHT22\(Pin\({key}\)\)", code, re.I):
@@ -62,7 +72,7 @@ def infer(code):
     return result
 
 
-def detect(data, reference):
+def detect(data, reference, *, stm32=False):
     parts = {c["reference"]: c["library"] + ":" + c["part"] for c in data["components"]}
     sensors = {c["reference"] for c in data["components"] if c.get("value") == "DHT22"
                and parts[c["reference"]] == "Connector_Generic:Conn_01x04"}
@@ -96,10 +106,12 @@ def detect(data, reference):
         node = next(p for p in nodes[name] if p["reference"] == ref and p["pin"] == pin)
         function = node["function"].upper()
         match = re.fullmatch(r"(?:GPIO_?|IO)(\d+)(?:_" + re.escape(pin) + ")?", function)
+        if stm32:
+            match = re.fullmatch(r"(P[A-K](?:[0-9]|1[0-5]))(?:_" + re.escape(pin) + ")?", function)
         if not match:
             skipped.append(name)
             continue
-        item = dict(gpio=int(match[1]), net=name)
+        item = dict(gpio=match[1] if stm32 else int(match[1]), net=name)
         peers = [p for p in nodes[name] if p["reference"] != ref]
         sensor = [p["reference"] for p in peers if p["reference"] in sensors and p["pin"] == "2"]
         if sensor:
@@ -142,13 +154,18 @@ def detect(data, reference):
             or not endpoints(buses[0]["net"]) & endpoints(buses[1]["net"])):
         skipped.extend(d["net"] for d in devices if d["kind"] in ("sda", "scl"))
         devices = [d for d in devices if d["kind"] not in ("sda", "scl")]
-    module_ports.detect_ports(data, reference, nets, nodes, devices, skipped)
+    if not stm32:
+        module_ports.detect_ports(data, reference, nets, nodes, devices, skipped)
     if len({d["gpio"] for d in devices}) != len(devices):
         raise ToolInputError("Multiple functions on the same GPIO.")
     return devices, skipped
 
 
 def generate(data, reference, target):
+    if target == "stm32":
+        from .stm32 import diagnostics
+        devices, skipped = detect(data, reference, stm32=True)
+        return diagnostics(data, reference, devices, skipped)
     devices, skipped = detect(data, reference)
     if not devices:
         raise ToolInputError("No supported peripheral topology on GPIO pins.")

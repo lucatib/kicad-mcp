@@ -99,7 +99,12 @@ def extract(source: str) -> dict:
         if not match:
             continue
         key, value = match[1].upper(), match[2].strip()
-        if key.startswith("PIN_"):
+        # CubeMX main.h uses e.g. LD2_Pin and LD2_GPIO_Port.
+        if key.endswith("_GPIO_PORT"):
+            name = key[:-10] + "_PORT"
+        elif key.endswith("_PIN") and value.startswith("GPIO_PIN_"):
+            name = key[:-4] + "_MASK"
+        elif key.startswith("PIN_"):
             name = key[4:]
         elif key.endswith("_PIN"):
             name = key[:-4]

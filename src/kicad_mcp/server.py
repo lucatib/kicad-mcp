@@ -1898,7 +1898,9 @@ def create_firmware_schematic(output: str, mcu_lib_id: str, code: str,
 @tool_result
 def generate_peripheral_firmware(path: str, reference: str = "U1", target: str = "esp32",
                                  variant: str | None = None) -> dict:
-    """Generate ESP32 Arduino or micropython diagnostics from the KiCad netlist.
+    """Generate ESP32 Arduino, micropython or stm32 (Cube HAL C) diagnostics from the KiCad netlist.
+
+    stm32 supports LEDs and grounded buttons. Verify the MCU, clocks and pin polarity before flashing.
 
     Handle LEDs, buttons, DHT22, pots, SPI, UART, SSD1306, BH1750, SHT31 and actuator
     headers. Relay, H-bridge and servo functions require explicit activation.
@@ -1913,7 +1915,7 @@ def generate_peripheral_firmware(path: str, reference: str = "U1", target: str =
 @mcp.tool(annotations=READ)
 @tool_result
 def extract_firmware_pinout(source: str) -> dict:
-    """Read literal PIN_LED or LED_PIN declarations from C/C++ or Python source text.
+    """Read literal PIN_LED, LED_PIN or STM32CubeMX LED_Pin/LED_GPIO_Port declarations.
 
     Review assignments and skipped_lines before passing assignments to create_pinout_schematic.
     No preprocessing or execution. Numeric values are GPIO IDs, including for Arduino.
