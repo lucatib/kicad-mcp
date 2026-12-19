@@ -908,7 +908,8 @@ def export_manufacturing(board: str, output_dir: str | None = None, fab_house: s
                          schematic_pdf: bool = True, make_zip: bool = True, revision: str | None = None,
                          step: bool = False, ipc2581: bool = False, odb: bool = False,
                          interactive_bom: bool = True,
-                         rotation_offsets: dict[str, float] | None = None) -> dict:
+                         rotation_offsets: dict[str, float] | None = None,
+                         fixture: bool | dict[str, float] | None = None) -> dict:
     """Make the complete production file set of a .kicad_pcb -- PCB, panel and assembly -- ready to send. Works with KiCad closed.
 
     The default is a complete production set, beside the board:
@@ -929,6 +930,11 @@ def export_manufacturing(board: str, output_dir: str | None = None, fab_house: s
                                kikit_panel.json is beside the board (or `panel`
                                gives one: a path or a preset dict; False skips;
                                stdio servers only: a preset can run Python)
+      fabrication/fixture/     when the board has test points: <board>_punti_test.csv
+                               (net, position, side, access, nail size), <board>_copertura_test.csv
+                               (nets per method), <board>_mappa_fixture.pdf (bed of
+                               nails and flying probe drawings), <board>.d356
+                               (IPC-D-356 netlist); False skips
       <board>_rev<N>_fabrication.zip  the whole fabrication/ tree, to send
     plus the schematic PDF and a BOM copy beside the board (schematics never go
     into fabrication/). The panel board itself goes to panel/.
@@ -945,6 +951,8 @@ def export_manufacturing(board: str, output_dir: str | None = None, fab_house: s
     BOM and CPL to assembly/ (part numbers from LCSC / MPN fields;
     `rotation_offsets` {"SOT-23*": 180} or a "JLCPCB Rotation Offset" field
     corrects rotations). `step`, `ipc2581`, `odb` add fabrication/mechanical/.
+    `fixture` takes the fixture maker's limits in mm, named as in
+    place_bottom_test_points: {"pitch_mm": 1.91, "edge_mm": 5, ...}.
     `variant` builds one design variant. Generated folders are replaced.
     """
     unsaved = _unsaved_changes(board)
@@ -959,7 +967,8 @@ def export_manufacturing(board: str, output_dir: str | None = None, fab_house: s
                                      language=language, assembly=assembly, assembly_pdfs=assembly_pdfs,
                                      panel=panel, schematic_pdf=schematic_pdf, make_zip=make_zip,
                                      revision=revision, step=step, ipc2581=ipc2581, odb=odb,
-                                     interactive_bom=interactive_bom, rotation_offsets=rotation_offsets)
+                                     interactive_bom=interactive_bom, rotation_offsets=rotation_offsets,
+                                     fixture=fixture)
     if unchecked and isinstance(result, dict):
         result["warning"] = UNREACHABLE_EDITOR
     return result

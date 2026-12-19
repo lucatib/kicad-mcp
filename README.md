@@ -306,6 +306,9 @@ fabrication/
                  place), <board>_piazzamento.pdf (placement drawing, top and
                  bottom), <board>_top_bottom_2D_3D.pdf, <board>_ibom.html
                  (interactive BOM: click a line, see its parts on the board)
+  fixture/       when the board has test points: <board>_punti_test.csv,
+                 <board>_copertura_test.csv, <board>_mappa_fixture.pdf,
+                 <board>.d356 (IPC-D-356 netlist)
   panel/gerber/  the panel's Gerbers and drill, when kikit_panel.json is there
   mechanical/    STEP, IPC-2581, ODB++ on request
 panel/<board>_panel.kicad_pcb   the KiKit panel, V-score lines on User.Comments
@@ -318,6 +321,14 @@ finds errors, unless they were accepted with `accept_drc_violations`; accepted
 violations are kept in `<board>.kicad_mcp.json`. With `fab="jlcpcb"` or
 `fab="pcbway"` it adds that fab's BOM and CPL columns, rotation corrections
 included. `language="en"` gives English file names and drawing titles.
+
+`fixture/` is for the test house. The point list gives net, position (same axes
+as the pick and place file), side, pad diameter, and whether a bottom nail or a
+flying probe reaches each point, with the largest standard nail (100, 75 or
+50 mil) its nearest neighbour leaves room for. The coverage file lists the nets
+each method reaches. A board without test points gets no `fixture/` folder; nets
+left without a reachable point are named in `warnings`. Pass the fixture maker's
+limits as `fixture={"pitch_mm": 1.91, "edge_mm": 5}`; `fixture=False` skips it.
 
 ### Parts, stock and prices
 

@@ -85,6 +85,10 @@ Review the verification result, especially on dense sheets.
   copper clearance. Flying probes use `probe_edge_mm=1`, `probe_gap_mm=1`
   and `probe_pitch_mm=1.27` with a pitch floor of pad diameter plus clearance.
   Confirm these starting values with the fixture supplier.
+  `export_manufacturing` then writes the fixture files to `fabrication/fixture/`.
+  It reads the saved test points again with the default limits, so pass the limits
+  you placed with as `fixture={"pitch_mm": ...}` when they differ. Only test points
+  count as contacts, not component pins.
   The greedy search reports uncovered nets and geometric coverage separately
   from DRC. It cannot certify probe travel, fixture supports or IPC compliance.
   Refill zones and configure the TestPoint library before use. `apply=True`

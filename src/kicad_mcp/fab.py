@@ -478,6 +478,8 @@ def write_cpl(rows: list[dict], out: Path, fab: str) -> Path:
 #   fabrication/assembly/<board>_top_bottom_2D_3D.pdf  2D copper/silk and 3D views
 #   fabrication/panel/gerber/                  the KiKit panel's Gerbers and drill, with
 #                                              User.Comments (V-score lines)
+#   fabrication/fixture/                       when the board has test points: point list, net
+#                                              coverage, drawings, IPC-D-356 netlist
 #   panel/<board>_panel.kicad_pcb              the panel board (a project file, not a deliverable)
 #   <board>_rev<N>_fabrication.zip             the whole fabrication/ tree
 #
@@ -685,7 +687,8 @@ def manufacturing_package(install, board: str | Path, output_dir: str | Path | N
                           panel: bool | str | dict | None = None, schematic_pdf: bool = True,
                           make_zip: bool = True, revision: str | None = None,
                           step: bool = False, ipc2581: bool = False, odb: bool = False, interactive_bom: bool = True,
-                          rotation_offsets: dict[str, float] | None = None) -> dict:
+                          rotation_offsets: dict[str, float] | None = None,
+                          fixture: bool | dict | None = None) -> dict:
     """The production file set, gated by DRC; see the module notes."""
     from . import assembly_doc  # noqa: PLC0415
     if fab not in (None, *FABS):
@@ -772,6 +775,32 @@ def manufacturing_package(install, board: str | Path, output_dir: str | Path | N
                 out["files"]["interactive_bom"] = made["output_file"]
             except Exception as exc:  # noqa: BLE001 - an extra, never worth failing the package
                 out["warnings"].append(f"Interactive BOM not made: {exc}")
+
+    # fixture/
+    fixture_dir = fab_dir / "fixture"
+    if fixture_dir.exists():
+        shutil.rmtree(fixture_dir)
+    if fixture is not False:
+        from . import fixture_maps  # noqa: PLC0415
+        try:
+            made = fixture_maps.make(install, src, fixture_dir, language, fixture)
+            if made is None and fixture is not None:
+                raise ToolInputError("The board has no test points.",
+                                     remedy="Place them with place_bottom_test_points first.")
+        except ToolInputError as exc:
+            if fixture is not None:
+                raise
+            out["warnings"].append(f"Fixture files not made: {exc.message}")
+            made = None
+        if made:
+            files, out["fixture"] = made
+            out["files"].update(files)
+            bare = out["fixture"]["flying_probe"]["uncovered"]
+            if bare:
+                out["warnings"].append(f"{len(bare)} net(s) without a reachable test point: "
+                                       + ", ".join(bare[:20]))
+            if "netlist_error" in out["fixture"]:
+                out["warnings"].append("IPC-D-356 netlist failed: " + out["fixture"]["netlist_error"])
 
     # panel/
     preset = None
