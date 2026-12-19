@@ -1864,8 +1864,9 @@ def create_firmware_schematic(output: str, mcu_lib_id: str, code: str,
                               reference: str = "U1") -> dict:
     """Create a new standalone 3.3V schematic from literal PIN_NAME definitions and usage.
 
-    Infer LED outputs, pull-up buttons, potentiometers, DHT22 and Wire.begin(SDA,SCL)
-    headers. Review assumptions, unresolved nets and skipped_lines before building.
+    Infer LEDs, buttons, potentiometers, DHT22, SPI, UART, I2C (SSD1306, BH1750, SHT31),
+    relay modules, two-input motor drivers and servos. Review assumptions, connector
+    order, unresolved nets and skipped_lines before building.
     """
     from . import peripherals
     dest = Path(output).resolve()
@@ -1899,7 +1900,8 @@ def generate_peripheral_firmware(path: str, reference: str = "U1", target: str =
                                  variant: str | None = None) -> dict:
     """Generate ESP32 Arduino or micropython diagnostics from the KiCad netlist.
 
-    Blink series-resistor LEDs, poll grounded buttons, DHT22 and pots, scan one SDA/SCL bus.
+    Handle LEDs, buttons, DHT22, pots, SPI, UART, SSD1306, BH1750, SHT31 and actuator
+    headers. Relay, H-bridge and servo functions require explicit activation.
     """
     from . import peripherals
     data = _read_schematic_netlist(path, variant)
