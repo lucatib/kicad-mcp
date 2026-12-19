@@ -73,6 +73,59 @@ builds are not supported.
 To update, run `git pull`. Run `pip install -e .` again when dependencies
 change, then reconnect the server.
 
+## Saved-design workflow
+
+Reinstall the project dependencies (including Shapely 2) and restart the
+server. Use `search_tools` with a keyword or category to browse the active
+catalogue. These tools read saved files. Save any live edits first.
+
+1. Call `create_checkpoint(path)` before editing a file. Each distinct
+   file version is stored once in a hidden sibling directory named
+   `.<filename>.checkpoints`. Keep that directory private. Repeat for
+   each sheet, PCB, project and rules file you want to protect.
+   `list_checkpoints` returns the IDs, `compare_checkpoints(path, first, second)`
+   returns a bounded text diff (omit second for the current file).
+   Close the editor before `restore_checkpoint(path, checkpoint)`. It saves
+   the current bytes if present and replaces that single file atomically.
+2. On an unrouted PCB, `auto_place_components(board, fixed=["J1"])`
+   previews grid translations. It places connectors near edges, scores
+   shared nets and favours C-to-U proximity. It keeps existing rotations
+   and sides, treats both faces as occupied, respects locks, board holes
+   and placement keepouts, and ignores existing traces. Inspect `complete`,
+   unplaced references, box clashes and half-perimeter wirelength.
+   Use `compare_placement` for alternative lists of reference/x/y moves.
+   Only apply reviewed moves with `place_footprints`, then run DRC.
+3. Refill zones and save. `analyze_return_paths` projects straight signal
+   tracks onto a specified ground fill. `check_decoupling` measures U-to-C
+   pad distances for explicit supply nets. `check_differential_pairs`
+   reports planar skew and parallel edge spacing. Arcs are rejected and
+   vias excluded. `analyze_thermal` uses user-supplied watts, junction-to-
+   ambient thermal resistance in K/W and temperature limits per reference.
+   These are screening checks. Verify actual routing and thermal conditions.
+4. `design_review` combines DRC, outline, placement and DFM reports.
+   Supply the matching schematic for ERC and parity, supplies for capacitor
+   checks and a CAM archive path for readback. Inspect each report even if
+   `execution_errors` is empty.
+5. After `export_manufacturing`, use `verify_manufacturing_package(board, path)`
+   with its ZIP or gerber directory and the same variant. It reads copper
+   order, linear profile dimensions and drill counts, and compares CAM files
+   to a fresh export excluding timestamps. Use the same KiCad version.
+   Curved profiles retain the file comparison and job size. Panel and
+   assembly files are excluded. This cannot detect a systematic exporter bug.
+
+For firmware, `generate_firmware_pinout(path, "U1", "esp32")` returns text
+and skipped pins. Targets are arduino, esp32, micropython, stm32 and zephyr.
+Use overrides such as `{"12":"GPIO5"}` for ambiguous functions. Zephyr
+macros require the GPIO bindings header and assume active high. Verify
+function selection and board numbering before compiling.
+
+For sourcing, pass priced rows from `price_bom` to `optimize_bom`.
+An optional query and package on each row trigger a distributor search.
+Review candidate specifications, then pass compatible offers with
+`approved: true` in the row's offers array. Savings use available stock,
+minimum orders and same-currency quotes, excluding freight and assembly fees.
+
+
 ## Client configuration
 
 ```json

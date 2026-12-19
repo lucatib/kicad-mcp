@@ -29,7 +29,7 @@ from mcp.server.mcpserver import Image, MCPServer
 from mcp.types import ToolAnnotations
 
 from . import freshness  # first: its snapshot of src/ is the code this process loads
-from . import access
+from . import access, checkpoints, firmware, readback
 from . import cli as kcli
 from .altium import importer as _altium_importer
 from .orcad import importer as _orcad_importer
@@ -3092,7 +3092,7 @@ def new_board_prompt(description: str, directory: str, name: str = "board") -> s
         "2. search_symbols / search_parts to choose real parts (JLCPCB basic parts when possible); "
         "add_symbol_to_schematic with nets; add_hierarchical_sheet for distinct blocks; annotate_schematic.\n"
         "3. assign_lcsc_parts (check proposals, then apply), run_erc until clean.\n"
-        "4. set_board_outline, update_board_from_schematic, place_footprints, set_net_classes "
+        "4. set_board_outline, update_board_from_schematic, auto_place_components for a preview, place_footprints, set_net_classes "
         "(trace_current for power widths), add_zone for ground, route_board, fill_zones.\n"
         "5. run_drc with schematic_parity, check_dfm, price_bom. Report what was built and what is left."
     )
@@ -3109,6 +3109,202 @@ def cost_bom_prompt(schematic: str, boards: int = 10) -> str:
         "Give a table: line, part, unit price, extended, stock, notes; then the total and per-board cost. "
         "Write fields to the schematic only after the user agrees."
     )
+
+
+@mcp.tool(annotations=ADD)
+@tool_result
+def create_checkpoint(path: str) -> dict:
+    """Snapshot one saved .kicad_pcb, .kicad_sch, .kicad_pro or .kicad_dru beside the file."""
+    return checkpoints.save(path)
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def list_checkpoints(path: str) -> dict:
+    """List unique saved versions of one file, newest first."""
+    return checkpoints.listing(path)
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def compare_checkpoints(path: str, first: str, second: str | None = None) -> dict:
+    """Compare two checkpoint IDs or one ID against the saved file."""
+    return checkpoints.compare(path, first, second)
+
+
+@mcp.tool(annotations=EDIT)
+@tool_result
+def restore_checkpoint(path: str, checkpoint: str) -> dict:
+    """Restore one file atomically, snapshotting current bytes first. Close the editor first."""
+    return checkpoints.restore(path, checkpoint)
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def verify_manufacturing_package(board: str, path: str, variant: str | None = None) -> dict:
+    """Compare single-board CAM in an export_manufacturing ZIP or gerber directory to fresh KiCad output.
+    Reports X2 copper order, Excellon holes/slots and job dimensions. Excludes panel and assembly.
+    """
+    return readback.verify(install(), board, path, variant)
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def auto_place_components(board: str, fixed: list[str] | None = None, grid_mm: float = 1,
+                          clearance_mm: float = 0.5) -> dict:
+    """Preview translations on an unrouted saved board. Locks and keepouts respected.
+    Check complete and inspect before submitting placements to place_footprints. Run DRC afterwards.
+    """
+    from . import layout_review as lr
+    return lr.propose(*lr.layout(board), fixed or [], grid_mm, clearance_mm)
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def compare_placement(board: str, placements: list[dict], clearance_mm: float = 0.5) -> dict:
+    """Compare saved vs proposed reference,x,y moves by pad half-perimeter wirelength and box conflicts."""
+    from . import layout_review as lr
+    if not 0 <= clearance_mm < float("inf"):
+        raise ToolInputError("Choose a nonnegative clearance.")
+    parts, area = lr.layout(board)
+    return {"before": lr.metrics(parts, area, [], clearance_mm),
+            "after": lr.metrics(parts, area, placements, clearance_mm)}
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def analyze_return_paths(board: str, nets: list[str], reference_layer: str, ground: str = "GND") -> dict:
+    """Project straight signal centerlines on another layer's saved ground fill. Reports uncovered spans.
+    Does not model vias, plane connectivity or electromagnetic fields.
+    """
+    from .layout_review import returns
+    return returns(board, nets, reference_layer, ground)
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def check_decoupling(board: str, supplies: list[str], ground: str = "GND", max_mm: float = 3) -> dict:
+    """Nearest C* pad tied to each U* supply, requiring a ground pad on that capacitor. Straight distance only."""
+    from . import layout_review as lr
+    with pcb_file._LOCK:
+        return lr.decoupling(lr.components(pcb_file.load(board)), supplies, ground, max_mm)
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def check_differential_pairs(board: str, positive: str, negative: str, gap_mm: float,
+                             tolerance_mm: float = 0.05, max_skew_mm: float = 0.5) -> dict:
+    """Measure straight track lengths, skew and same-layer parallel overlap within edge gap tolerance. Excludes vias."""
+    from . import layout_review as lr
+    with pcb_file._LOCK:
+        rows = list(lr.tracks(pcb_file._pcbnew(), pcb_file.load(board), [positive, negative]))
+    return lr.pair(rows, positive, negative, gap_mm, tolerance_mm, max_skew_mm)
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def analyze_thermal(board: str, loads: list[dict], ambient_c: float = 25) -> dict:
+    """Estimate steady junction C for each {reference, watts, theta_ja, max_c}. Independent lumped models."""
+    import math
+    refs = {fp["reference"] for fp in pcb_file.footprints(board)}
+    rows = []
+    for load in loads:
+        ref, w, theta, maximum = (load[k] for k in ("reference", "watts", "theta_ja", "max_c"))
+        if ref not in refs or w < 0 or theta <= 0 or not all(map(math.isfinite, (w, theta, maximum, ambient_c))):
+            raise ToolInputError("Check reference, watts and thermal parameters.")
+        temp = ambient_c + w * theta
+        rows.append(dict(reference=ref, junction_c=temp, margin_c=maximum-temp, watts=w))
+    return {"hottest_first": sorted(rows, key=lambda row: -row["junction_c"])}
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def generate_firmware_pinout(path: str, reference: str, target: str,
+                             overrides: dict[str, str] | None = None, variant: str | None = None) -> dict:
+    """Return arduino/esp32/micropython GPIO aliases or stm32/zephyr PA0-style aliases and bus peers.
+    Map ambiguous package pins with overrides e.g. {"12":"GPIO5"}. Zephyr macros assume active high.
+    """
+    result = schematic_pin_map(path, reference, variant)
+    if "error" in result:
+        return result
+    return firmware.generate(result["pins"], target, overrides or {})
+
+
+@mcp.tool(annotations=READ)
+async def search_tools(query: str = "", category: str = "") -> dict:
+    """Search active MCP tool names and documentation. Empty query lists categories and tools."""
+    groups = {
+        "production": "manufacturing gerber dfm bom parts offers lcsc assembly",
+        "review": "check analyze review drc erc audit validate verify compare diff thermal impedance length",
+        "schematic": "schematic symbol pins pinout label sheet wire annotate",
+        "pcb": "board pcb footprint zone track layer rout placement place via copper",
+        "project": "project checkpoint import export",
+    }
+    hits = []
+    for tool in await mcp.list_tools():
+        terms = tool.name.split("_")
+        group = next((g for g, words in groups.items() if any(
+            (t == w or (w != "check" and t.startswith(w))) for w in words.split() for t in terms)), "general")
+        doc = tool.description or ""
+        if category and group != category.lower():
+            continue
+        if all(word in (tool.name+" "+doc).lower() for word in query.lower().split()):
+            hits.append({"name": tool.name, "category": group, "summary": doc.splitlines()[0] if doc else ""})
+    return {"categories": [*groups, "general"], "tools": hits}
+
+
+@mcp.tool(annotations=READ_WEB)
+@tool_result
+def optimize_bom(lines: list[dict], provider: str = 'lcsc') -> dict:
+    """Rank approved offers by in-stock extended cost. Each price_bom row needs offers from search_parts
+    with approved=true, matching currency, stock, moq, part_number and price_breaks or unit_price.
+    Optional query and package per line fetch additional candidates for review only. No substitutions.
+    """
+    import math
+    results, savings = [], {}
+    for line in lines:
+        currency, qty = line["currency"], line["quantity"]
+        if qty <= 0:
+            raise ToolInputError("Positive quantity required.")
+        choices = []
+        candidates = []
+        if line.get("query"):
+            candidates = parts.search(line["query"], provider=provider, package=line.get("package"),
+                                      in_stock=True)["parts"]
+        for offer in line.get("offers", []):
+            if offer.get("approved") is not True or offer.get("currency") != currency:
+                continue
+            buy = max(qty, offer.get("moq") or 1)
+            if (offer.get("stock") or 0) < buy:
+                continue
+            price = offer.get("unit_price")
+            if price is None:
+                price = parts.unit_price(offer, buy)
+            if price is not None and math.isfinite(price) and price >= 0:
+                choices.append(dict(part_number=offer["part_number"], buy=buy, extended=round(price*buy, 4)))
+        choices.sort(key=lambda c: c["extended"])
+        baseline = line.get("extended")
+        saving = max(0, baseline-choices[0]["extended"]) if choices and baseline is not None else 0
+        savings[currency] = round(savings.get(currency, 0)+saving, 4)
+        results.append(dict(references=line["references"], currency=currency, ranked=choices, saving=saving,
+                            needs_review=candidates))
+    return {"lines": results, "potential_savings": savings}
+
+
+@mcp.tool(annotations=OUTPUT)
+@tool_result
+def design_review(board: str, schematic: str | None = None, fab: str = "jlcpcb",
+                  supplies: list[str] | None = None, path: str | None = None) -> dict:
+    """Collect saved PCB DRC, outline, placement, DFM and optional ERC, decoupling and CAM ZIP (path)."""
+    reports = {"drc": run_drc(board, schematic_parity=bool(schematic)), "dfm": check_dfm(board, fab),
+               "outline": validate_board_outline(board), "placement": compare_placement(board, [])}
+    if schematic:
+        reports["erc"] = run_erc(schematic)
+    if supplies:
+        reports["decoupling"] = check_decoupling(board, supplies)
+    if path:
+        reports["cam"] = verify_manufacturing_package(board, path)
+    return {"reports": reports, "execution_errors": [name for name, result in reports.items() if "error" in result]}
 
 
 def apply_access(transport: str, roots: list[str] | None = None, allow_script: bool | None = None,

@@ -17,3 +17,5 @@ tests/.altium_cache/
 *.kicad_prl
 
 .claude/
+
+.*.kicad_*.checkpoints/
