@@ -98,3 +98,26 @@ def test_incomplete_ports():
     result = peripherals.infer(CODE.replace("#define PIN_MISO 13", "").replace("pinMode(PIN_MOTOR_IN2, OUTPUT);", ""))
     assert {"SCK", "CS", "MOSI", "MOTOR_IN1", "MOTOR_IN2"} <= set(result["unresolved"])
     assert not any(v in {"SPI", "H_BRIDGE"} for _, v, _ in result["parts"])
+
+
+@pytest.mark.requires_kicad
+def test_esp32_s3_example(tmp_path):
+    from pathlib import Path
+
+    example = Path(__file__).resolve().parents[1] / "examples" / "firmware_modules"
+    sheet = tmp_path / "modules.kicad_sch"
+    sheet.write_bytes((example / sheet.name).read_bytes())
+    assert s.kcli.erc_violation_count(s.install(), sheet) == 0
+    data = s._read_schematic_netlist(str(sheet), None)
+    pins = {n["name"]: {p["reference"] + "." + p["pin"] for p in n["nodes"]}
+            for n in data["nets"]}
+    assert {"C1.1", "C2.1", "J11.2", "U1.3", "R8.1", "R9.1"} <= pins["+3V3"]
+    assert {"C1.2", "C2.2", "C3.2", "J11.1", "J12.1", "R10.2", "SW1.2", "SW2.2"} <= pins["GND"]
+    assert pins["/EN"] == {"U1.45", "R8.2", "C3.1", "SW1.1"}
+    assert pins["/BOOT"] == {"U1.4", "R9.2", "SW2.1"}
+    assert pins["/STRAP46"] == {"U1.44", "R10.1"}
+    assert pins["/U0_TX"] == {"U1.39", "J12.2"}
+    assert pins["/U0_RX"] == {"U1.40", "J12.3"}
+    for target, path in [("esp32", "diagnostics/diagnostics.ino"), ("micropython", "main.py")]:
+        result = peripherals.generate(data, "U1", target)
+        assert result["content"] == (example / path).read_text(encoding="utf-8")

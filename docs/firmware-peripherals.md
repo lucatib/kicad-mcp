@@ -87,7 +87,28 @@ The example assumes external +5V and VMOTOR supplies and common ground. Verify
 module pin order, input levels, current limits, servo travel, driver stop
 behavior and relay polarity before connecting actuators. Supply separate drivers
 for the motor and relay. No loads are switched automatically. The connector
-models omit the driver internals. This is a peripheral wiring example. The
-KiCad ERC report includes 28 disconnected pins, an undriven EN input and an
-external power rail without a declared source. Complete the base board design
-and check ERC again before fabrication.
+models omit the driver internals.
+
+The checked-in schematic adds the following base circuits to the inferred
+peripheral connections. Firmware alone cannot reconstruct these circuits.
+
+- J11 accepts a regulated 3.3 V supply on pin 2 with ground on pin 1.
+  C1 and C2 provide 10 µF and 100 nF decoupling. Size the supply for both
+  the module and its peripherals. J9 supplies the separate 5 V actuator rail
+  and J10 supplies VMOTOR. All three inputs use pin 1 for ground.
+- R8 (10 kΩ) and C3 (1 µF) delay EN at startup. SW1 pulls EN low to reset.
+- R9 pulls GPIO0 high and R10 holds GPIO46 low. Hold SW2 (BOOT), tap SW1
+  and release SW2 to enter the serial downloader.
+- J12 connects a 3.3 V UART adapter. Connect pin 1 to ground, pin 2 to the
+  adapter RX and pin 3 to the adapter TX. This is independent of J5.
+
+See the [Espressif design checklist](https://docs.espressif.com/projects/esp-hardware-design-guidelines/en/latest/esp32s3/schematic-checklist.html).
+The example passed KiCad 10 ERC. To repeat the compilation checks from the
+repository root, install the listed libraries and run
+
+```sh
+arduino-cli compile --fqbn esp32:esp32:esp32s3 examples/firmware_modules/diagnostics
+mpy-cross -o main.mpy examples/firmware_modules/main.py
+```
+
+The MicroPython board also needs the ssd1306 driver at runtime.
