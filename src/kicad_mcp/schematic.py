@@ -10,6 +10,8 @@ Everything here is read-only. Generation lives in `generator.py`.
 from __future__ import annotations
 
 import hashlib
+import os
+import tempfile
 import threading
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -112,6 +114,31 @@ def current_digest(path: str | Path) -> str | None:
         return None
 
 
+def _replace_text(path: Path, text: str) -> None:
+    """Write `text` to a temporary file beside `path`, then swap it in.
+
+    A crash or a full disk mid-write leaves the old file whole, never a
+    truncated schematic. A symlink is followed, so the link stays a link.
+    Line endings are the platform's, as Path.write_text writes them.
+    """
+    target = Path(os.path.realpath(path))
+    if not target.exists():
+        # nothing to lose, and the umask's usual mode rather than mkstemp's 0600
+        target.write_text(text, encoding="utf-8")
+        return
+    fd, name = tempfile.mkstemp(dir=target.parent, prefix=f".{target.name}.", suffix=".tmp")
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        temp.chmod(target.stat().st_mode)
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 def write_checked(path: str | Path, text: str, loaded: str | None) -> None:
     """Write `path` only if it still holds what was read (`loaded`, a text_digest).
 
@@ -122,7 +149,7 @@ def write_checked(path: str | Path, text: str, loaded: str | None) -> None:
         if loaded is not None and current_digest(path) != loaded:
             raise StaleSchematicError(f"{Path(path).name} changed on disk after this edit read it "
                                       "(saved in KiCad or by another edit); nothing was written.")
-        Path(path).write_text(text, encoding="utf-8")
+        _replace_text(Path(path), text)
         writes = tool_writes.get()
         if writes is not None and loaded is not None and text_digest(text) != loaded:
             writes.add(Path(path).resolve())

@@ -34,6 +34,35 @@ def test_write_checked(tmp_path):
     write_checked(tmp_path / "new.kicad_sch", "fresh", None)  # a new file has nothing to compare
 
 
+def test_a_failed_write_leaves_the_schematic_whole(tmp_path, monkeypatch):
+    p = tmp_path / "a.kicad_sch"
+    p.write_text("one", encoding="utf-8")
+
+    def full_disk(src, dst):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(schematic.os, "replace", full_disk)
+    with pytest.raises(OSError):
+        write_checked(p, "two" * 1000, text_digest("one"))
+    assert p.read_text(encoding="utf-8") == "one"
+    assert [f.name for f in tmp_path.iterdir()] == ["a.kicad_sch"]  # no temporary file left behind
+
+
+def test_write_keeps_line_endings_and_writes_through_a_link(tmp_path):
+    p = tmp_path / "a.kicad_sch"
+    p.write_text("one\n", encoding="utf-8")
+    write_checked(p, "two\nthree\n", text_digest("one\n"))
+    expected = "two\nthree\n".encode().replace(b"\n", schematic.os.linesep.encode())
+    assert p.read_bytes() == expected
+    link = tmp_path / "link.kicad_sch"
+    try:
+        link.symlink_to(p)
+    except OSError:
+        return  # symlinks need privileges on Windows
+    write_checked(link, "four\n", text_digest("two\nthree\n"))
+    assert link.is_symlink() and p.read_text(encoding="utf-8") == "four\n"
+
+
 def test_editor_refuses_to_save_over_a_change_on_disk(sch):
     editor = SchematicEditor.load(sch)
     saved_in_kicad = SCH.replace("A4", "A3")
