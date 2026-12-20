@@ -1,4 +1,5 @@
 """Additional MCP operations, registered by server.py."""
+import tempfile
 from pathlib import Path
 
 from . import optimizer, access, pcb_file, parts
@@ -112,14 +113,54 @@ def register(s):
         if not components or any(not {"reference", "lib_id", "assignments", "footprint"} <= row.keys()
                                  for row in components):
             raise ToolInputError("Provide complete symbol, pin and footprint specifications.")
+        root = Path(directory).resolve()
+        root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            project = build_project(tmp, name, components, width_mm, height_mm, route)
+            # Publish only the design and its undo history, never CLI scratch files.
+            files = [Path(p) for p in project["files"]]
+            files.extend(Path(tmp).glob(".*.checkpoints/*"))
+            created, folders = [], []
+            try:
+                for source in files:
+                    target = root / source.relative_to(tmp)
+                    if target.parent.is_symlink():
+                        raise ToolInputError("Refusing to publish through a linked folder.")
+                    if not target.parent.exists():
+                        target.parent.mkdir()
+                        folders.append(target.parent)
+                    with target.open("xb") as stream:
+                        created.append(target)
+                        stream.write(source.read_bytes())
+            except Exception:
+                for target in reversed(created):
+                    target.unlink(missing_ok=True)
+                for folder in folders:
+                    folder.rmdir()
+                raise
+
+            def relocate(value):
+                if isinstance(value, dict):
+                    return {k: relocate(v) for k, v in value.items()}
+                if isinstance(value, list):
+                    return [relocate(v) for v in value]
+                if isinstance(value, str) and value.startswith(tmp):
+                    return str(root) + value[len(tmp):]
+                return value
+
+            return relocate(project)
+
+    def build_project(directory, name, components, width_mm, height_mm, route):
         project = checked(s.create_project(directory, name, board_size=dict(width=width_mm, height=height_mm)))
         for part in components:
             spec = {k: v for k, v in part.items() if k in
                     {"lib_id", "reference", "value", "footprint", "assignments", "x", "y"}}
-            checked(s.add_symbol_to_schematic(project["schematic"], **spec))
+            added = checked(s.add_symbol_to_schematic(project["schematic"], **spec))
+            if added.get("unmatched_assignments"):
+                raise ToolInputError(f"Unknown pins on {part['reference']}: {added['unmatched_assignments']}")
         project["sync"] = checked(s.update_board_from_schematic(project["schematic"], project["board"]))
         if route:
-            project["optimization"] = auto_design_optimize(project["board"], apply=True)
+            project["optimization"] = checked(auto_design_optimize(project["board"], apply=True))
         return project
 
     def checked(data):
