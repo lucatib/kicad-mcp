@@ -35,11 +35,29 @@ def identified(pcb):
         yield ref, fp
 
 
+class Components(dict):
+    """Placement tuples plus the actual occupied polygons on each face."""
+
+    def __init__(self):
+        super().__init__()
+        self.faces = {}
+
+
 def components(pcb):
-    parts = {}
+    api = pcb_file._pcbnew()
+    parts = Components()
     for ref, fp in identified(pcb):
         locked = fp.IsLocked() or ref != fp.GetReference()
-        parts[ref] = (xy(fp.GetPosition()), geo.box(*board_edit._box(fp)), locked,
+        fp.BuildCourtyardCaches()
+        faces = {}
+        for back, layer in enumerate((api.F_CrtYd, api.B_CrtYd)):
+            shape = polygon(api, fp.GetCourtyard(layer))
+            if not shape.is_empty:
+                faces[back] = shape
+        if not faces:
+            faces[fp.IsFlipped()] = geo.box(*board_edit._box(fp))
+        parts.faces[ref] = faces
+        parts[ref] = (xy(fp.GetPosition()), geo.union_all(list(faces.values())), locked,
                       [(p.GetNetname(), xy(p.GetPosition())) for p in fp.Pads() if p.GetNetname()])
     return parts
 
@@ -72,15 +90,22 @@ def metrics(parts, area, moves, gap):
             raise ToolInputError(f"Invalid move or locked footprint: {ref}")
         offsets[ref] = dx, dy
     boxes, nets, outside = {}, defaultdict(list), []
+    faces = getattr(parts, "faces", {})
     for ref, (_, box, _, pads) in parts.items():
         dx, dy = offsets.get(ref, (0, 0))
-        boxes[ref] = translate(box, dx, dy)
-        if not area.covers(boxes[ref].buffer(gap)):
+        boxes[ref] = {side: translate(shape, dx, dy)
+                      for side, shape in faces.get(ref, {0: box}).items()}
+        if not area.covers(translate(box, dx, dy).buffer(gap)):
             outside.append(ref)
         for net, (x, y) in pads:
             nets[net].append((x + dx, y + dy))
-    clashes = [(a, b) for a, b in combinations(boxes, 2)
-               if boxes[a].intersects(boxes[b]) or boxes[a].distance(boxes[b]) < gap]
+    def clash(a, b):
+        for side in a.keys() & b.keys():
+            if a[side].relate_pattern(b[side], "T********") or (gap and a[side].distance(b[side]) < gap):
+                return True
+        return False
+
+    clashes = [(a, b) for a, b in combinations(boxes, 2) if clash(boxes[a], boxes[b])]
     length = sum(max(axis) - min(axis) for points in nets.values() for axis in zip(*points))
     return {"hpwl_mm": round(length, 4), "collisions": clashes, "outside_or_keepout": outside}
 
@@ -267,8 +292,6 @@ def oriented(board, fixed, grid, gap, rotate, both):
                 plan = propose(parts, area, fixed, grid, gap)
                 moves, failed = plan["placements"], plan["unplaced"]
             after = metrics(parts, area, moves, gap)
-            after["collisions"] = [(a, b) for a, b in after["collisions"]
-                                   if faces[a] == faces[b] or "both" in (faces[a], faces[b])]
             for m in moves:
                 ref = m["reference"]
                 m["angle"] = angles[ref]
