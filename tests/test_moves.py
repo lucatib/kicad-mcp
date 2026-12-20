@@ -296,6 +296,23 @@ def test_swap_two_parts_in_one_call(install, index, tmp_path):
     assert res["written"], {k: v for k, v in res.items() if not k.startswith("audit")}
 
 
+def test_swap_two_units_in_one_call(install, index, tmp_path):
+    path = blank(install, tmp_path / "units.kicad_sch")
+    for unit, at in enumerate((A, C), 1):
+        editor = SchematicEditor.load(path)
+        editor.place_symbol(index, "Valve:ECC83", {"A": f"OUT{unit}"}, reference="V2",
+                            value="ECC83", unit=unit, at=at)
+        editor.save()
+    before = netlist(install, path)
+    assert {n["name"] for n in before["nets"]} >= {"/OUT1", "/OUT2"}
+    result = moves.move_and_verify(install, index, path, [
+        {"reference": "V2", "unit": 1, "to": list(C)},
+        {"reference": "V2", "unit": 2, "to": list(A)}])
+    assert result["written"] and result["verification"].startswith("passed")
+    assert {p.unit: (p.x, p.y) for p in SchematicEditor.load(path).placements(index, "V2")} == {1: C, 2: A}
+    assert netlist(install, path)["nets"] == before["nets"]
+
+
 def test_swap_onto_a_branch_point_of_another_net_is_refused(install, index, amplikt88):
     # V2A's anode pin is itself a branch of LTP_A1: that drawing stays, and
     # V2B's anode (LTP_A2) would land on it.

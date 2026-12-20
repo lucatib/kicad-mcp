@@ -125,6 +125,19 @@ def test_import_image_add_mode(install, base, tmp_path):
     assert _sheets(base) == ["photo.kicad_sch"]
 
 
+def test_import_pdf_image_add_mode(install, base, tmp_path):
+    from PIL import Image
+
+    from kicad_mcp.image import importer
+    from test_image_import import READING
+
+    scan = tmp_path / "scan.pdf"
+    Image.new("RGB", (800, 600), "white").save(scan, resolution=300)
+    report = importer.convert_pdf_image(install, scan, circuit=READING, mode="add", project=str(base))
+    assert (report["mode_used"], report["target_reason"]) == ("add", "asked")
+    assert report["aligned"] and _sheets(base) == ["scan.kicad_sch"]
+
+
 def test_auto_without_open_project_makes_new(install, base, tmp_path):
     from kicad_mcp.pdf import importer
     pdf, _ = _page(tmp_path)

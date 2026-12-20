@@ -1,6 +1,34 @@
 # import_altium Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+## Verification · 2026-12-20
+
+[x] records the delivered outcome or current equivalent. [-] marks an
+obsolete intermediate step. Original instructions below are historical.
+No original red test runs or exact commit sequence are asserted.
+
+Tasks 1–9 correspond in order to c6a6883, 30470e1, d7f2444, 7c15ce0,
+f143a65, aa613f7, 6114d36, 6b96c5c and ef94cae. See the matching
+tests/test_altium_*.py modules. Parity reference parsing is covered by
+test_parity_refs_parsed. The annotated v0.2.0 tag points to 1705df5 and
+exists on origin. No new release was made.
+
+Task 7 was a one-off experiment. On an eDP import, dumps(parse(text))
+changed the text length from 1,679,959 to 1,690,809 characters. KiCad
+10.0.9 loaded both boards. Separate DRC runs reported 1,217 and 1,218
+violations respectively (26 vs 27 hole clearances), both with 32
+unconnected items. This does not establish causality or a clean DRC.
+No pcb upgrade comparison was made. board.py retains targeted text edits.
+
+Task 9 visual check via kicad-cli sch export pdf, pages 1–2. eDP shows
+two root sheet boxes followed by the dense IT6251 drawing and reset note.
+Sampler shows the channel hierarchy and ADC drawing with boxed notes.
+No systematic text scaling issue was apparent. PT_TO_MM was left alone.
+
+Full run started at 142d2cf before the three new tests were collected.
+`pytest -n 4 -m "" -q -rs` included slow tests, with 1,353 passed and
+56 skipped outside these five plans. A separate run on the updated
+checkout (1b98879) passed all five TestVerifiedTool cases and all
+three new tests.
 
 **Goal:** A `import_altium` MCP tool that turns loose Altium `.SchDoc`/`.PcbDoc` files into a KiCad project whose schematic and board are linked by path, with Altium's designators untouched and every disagreement reported.
 
@@ -78,7 +106,7 @@
 
 Framing in `FileHeader`: a 3-byte little-endian length plus 1 flag byte, then the payload. Flag 0 means `|K=V|…` latin-1 text, NUL-terminated. Any other flag is a binary record.
 
-- [ ] **Step 1: Write failing tests** against `parse_record_stream`/`parse_ascii_records` with bytes built in the test (no OLE writer needed). The OLE path is covered by the fixture-based tests in Task 2. Cover these tests:
+- [x] **Step 1: Write tests** against `parse_record_stream`/`parse_ascii_records` with bytes built in the test (no OLE writer needed). The OLE path is covered by the fixture-based tests in Task 2. Cover these tests:
   - `test_frames_text_records`: two records, indices 0 and 1.
   - `test_binary_record_counted`: flag 1 is skipped and counted.
   - `test_keys_case_insensitive`: `Location.X=5` and `LOCATION.X` read the same.
@@ -86,10 +114,10 @@ Framing in `FileHeader`: a 3-byte little-endian length plus 1 flag byte, then th
   - `test_utf8_key_wins`: `TEXT=caf?` and `%UTF8%TEXT=café` give `café`.
   - `test_ascii_schdoc`: a 3-line ASCII file parses like OLE.
   - `test_not_altium_file`: a `.SchDoc` holding PNG bytes raises `AltiumFormatError`.
-- [ ] **Step 2:** `pytest tests/test_altium_records.py -q`. Expected: FAIL (module missing).
-- [ ] **Step 3:** Implement `records.py`.
-- [ ] **Step 4:** `pytest tests/test_altium_records.py -q`. Expected: PASS.
-- [ ] **Step 5:** Commit: `Add Altium record reader for SchDoc and PcbDoc`.
+- [-] **Step 2:** `pytest tests/test_altium_records.py -q`. Expected: FAIL (module missing).
+- [x] **Step 3:** Implement `records.py`.
+- [x] **Step 4:** `pytest tests/test_altium_records.py -q`. Expected: PASS.
+- [x] **Step 5:** Commit: `Add Altium record reader for SchDoc and PcbDoc`.
 
 ### Task 2: Sheet model
 
@@ -120,17 +148,17 @@ Rules:
 - **Title.** Sheet-level parameters (record 41 with no owner): `Title`, `Revision`, `Date`, `DocumentNumber`, `CompanyName`, `SheetNumber`, `SheetTotal`. A value of `*` means unset.
 - **Unsupported.** Kinds counted by name: `IEEE_SYMBOL`(3), `PIECHART`(9), `COMPILE_MASK`(211), `HARNESS_*`(215-218), `BLANKET`(225), `HYPERLINK`(226), `PARAMETER_SET`(43, directives).
 
-- [ ] **Step 1: Write failing tests**, against the downloaded fixture `altium_fixture("eDP/power.SchDoc")` (Task 3 provides `tests/altium_fixtures.py`; do Task 3's fixture step first if executing out of order):
+- [x] **Step 1: Write tests**, against the downloaded fixture `altium_fixture("eDP/power.SchDoc")` (Task 3 provides `tests/altium_fixtures.py`; do Task 3's fixture step first if executing out of order):
   - `test_power_sheet_parts`: 30 parts; `C13P` has uid `RKDRJMCU`, libref `Cap Semi`, footprint `CAPC2012N`-like non-empty.
   - `test_pins_attach_to_owner`: `C13P` has 2 pins, numbers `{"1","2"}`.
   - `test_multipart_separate_records`: in `it6251_core`, `U10C` appears as two `Part`s with part_id 1 and 2 and uids `PLEULKAG`, `GRKVCHXY`.
   - `test_sheet_symbols_and_entries`: Sampler root has 12 sheet symbols, 8 with file `Input_channel.SchDoc`; `UMAXLLEH` has 31 entries.
   - `test_unsupported_counted`: Sampler root counts `PARAMETER_SET`; nothing is lost silently, since the counts per kind add up.
   - `test_ascii_ticket1303_loads`: `overview.SchDoc` loads as ASCII with 1 sheet symbol.
-- [ ] **Step 2:** Run; expected FAIL.
-- [ ] **Step 3:** Implement `model.py`.
-- [ ] **Step 4:** Run; expected PASS.
-- [ ] **Step 5:** Commit: `Model Altium schematic sheets: parts, pins, wiring, sheets`.
+- [-] **Step 2:** Run; expected FAIL.
+- [x] **Step 3:** Implement `model.py`.
+- [x] **Step 4:** Run; expected PASS.
+- [x] **Step 5:** Commit: `Model Altium schematic sheets: parts, pins, wiring, sheets`.
 
 ### Task 3: Test fixtures and PcbDoc components
 
@@ -152,13 +180,13 @@ Rules:
     - `BoardPart(source_designator, id_path: tuple[str, ...], sheet_path: str, x_mm, y_mm, rotation, pattern, footprint_library)`. `id_path` holds `SOURCEUNIQUEID` split on `\`, empties dropped.
     - `read_board_parts(path) -> list[BoardPart]`. Position: `X`/`Y` are in 1/10000 mil, so `mm = v * 0.0254 / 10000`; Y stays Altium-up here.
 
-- [ ] **Step 1:** Write the failing tests:
+- [x] **Step 1:** Write tests:
   - `test_edp_board_parts`: 112 rows have a non-empty id path; C10P's `id_path == ("GHHNYTHT",)`, `sheet_path == "power"`.
   - `test_sampler_channel_paths` (download, marked `slow`): 8 rows with `source_designator == "C10"`, all with `id_path[-1] == "JSBUTAQD"`, and 8 distinct `id_path[0]`.
-- [ ] **Step 2:** Run; expected FAIL.
-- [ ] **Step 3:** Implement. Register the `slow` marker in `pyproject.toml`.
-- [ ] **Step 4:** Run; expected PASS.
-- [ ] **Step 5:** Commit: `Read Altium board components; fetch Altium test fixtures once`.
+- [-] **Step 2:** Run; expected FAIL.
+- [x] **Step 3:** Implement. Register the `slow` marker in `pyproject.toml`.
+- [x] **Step 4:** Run; expected PASS.
+- [x] **Step 5:** Commit: `Read Altium board components; fetch Altium test fixtures once`.
 
 ### Task 4: Design: hierarchy, UUIDs, references
 
@@ -187,7 +215,7 @@ Rules:
 - **Cycles.** A cycle raises `ToolInputError`.
 - **Mode.** It is chosen as in spec 6.5. A `.PrjPcb` `HierarchyMode=` maps `0` flat, `1` global, `2` hierarchical, and `3` (automatic) or absent applies the automatic rule.
 
-- [ ] **Step 1: Write failing tests:**
+- [x] **Step 1: Write tests:**
   - `test_uuid_matches_kicad`: `altium_kiid("GHHNYTHT") == "0a04476f-831d-59cf-a134-9523a5894990"`, and `altium_kiid("\\IMJRJHOQ") == "cb8c9dff-72b7-5ec6-8c1f-0963372f7ffe"`.
   - `test_flat_design_synthesizes_root`: eDP's two sheets give `flat=True`, 2 children ordered `it6251_core`, `power` (from board order), and an `inferred` entry.
   - `test_hierarchy_sampler`: the root is `Sampler`; there are 12 children; 8 share `Input_channel`; child uuid `== altium_kiid("GBVAIBAE")` for that sheet symbol.
@@ -196,8 +224,8 @@ Rules:
   - `test_child_file_matched_case_insensitively`
   - `test_channel_suffix_inferred_without_board`: Sampler with no board gives the `Input_channel` C10 instances `C10A`…`C10H`, and an inferred entry.
   - `test_mode_automatic`: Sampler → `hierarchical`; ticket1303 → per its records.
-- [ ] **Step 2:** Run; FAIL. **Step 3:** Implement. **Step 4:** PASS.
-- [ ] **Step 5:** Commit: `Build the Altium sheet hierarchy and KiCad paths from UniqueIds`.
+- [x] **Steps 2–4:** Implementation and current tests.
+- [x] **Step 5:** Commit: `Build the Altium sheet hierarchy and KiCad paths from UniqueIds`.
 
 ### Task 5: Symbols
 
@@ -227,13 +255,13 @@ Rules:
 - **Fonts.** A text size in mm is `size_pt * 0.3528 * 0.72`. That is cap-height ≈ 72% of the em; tune by comparing the eDP PDF in Task 8's visual check. Record the factor as a module constant `PT_TO_MM`.
 - **Fields.** The designator becomes `Reference`, Comment becomes `Value`, `Footprint` comes from Task 7, the Altium footprint goes to `Altium_Footprint` (hidden), and other parameters become fields, hidden unless visible in Altium.
 
-- [ ] **Step 1: Write failing tests** (pure, no KiCad):
+- [x] **Step 1: Write tests** (pure, no KiCad):
   - `test_pin_endpoint_and_angle`: for each orientation, the endpoint and angle match the rule above.
   - `test_identical_parts_share_symbol`: two `Cap Semi` parts at different positions give an equal `symbol_key`.
   - `test_rotated_component_pins_hit_wire_ends`: in eDP `power`, every pin endpoint of every part (after flip) coincides within 1e-6 mm with a wire vertex, a junction, a power port, a label, or another pin, or else carries no net on the board. Pin it on the count of pins touching wire vertices: ≥ 95 % of the pins with a board net.
   - `test_multi_unit_symbol`: `U10C` gives one lib symbol with sub-symbols `_1_1` and `_2_1`.
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS.
-- [ ] **Step 5:** Commit: `Rebuild Altium parts as KiCad symbols from their placed graphics`.
+- [x] **Steps 2–4:** Implementation and current tests.
+- [x] **Step 5:** Commit: `Rebuild Altium parts as KiCad symbols from their placed graphics`.
 
 ### Task 6: Sheets
 
@@ -257,13 +285,13 @@ Mapping is spec 6.5. Specifics:
 - **Images.** A linked image whose file is missing goes to `not_converted` as `{"record":"IMAGE","file":…}`. An embedded one from `Storage` becomes `(image (at) (scale) (data …))` base64.
 - **Root of a flat design.** It holds only sheet symbols laid out in a row.
 
-- [ ] **Step 1: Write failing tests** (`requires_kicad`, since they load the output with `kicad-cli`):
+- [x] **Step 1: Write tests** (`requires_kicad`, since they load the output with `kicad-cli`):
   - `test_edp_sheets_load`: `kicad-cli sch export netlist` on the written root exits 0.
   - `test_notes_survive`: every Altium text/textframe/note string of Sampler root (`~1` → `\n`) appears verbatim in the written file.
   - `test_ports_become_hierarchical_labels`: in Sampler `Input_channel.kicad_sch`, the hierarchical label names equal the root sheet's pin names for `TJKXBNXR`.
   - `test_power_ports_are_power_symbols`: eDP `power.kicad_sch` has `power:GND` symbols, and the netlist has a `GND` net.
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS.
-- [ ] **Step 5:** Commit: `Write Altium sheets as KiCad schematics: wiring, ports, notes, pages`.
+- [x] **Steps 2–4:** Implementation and current tests.
+- [x] **Step 5:** Commit: `Write Altium sheets as KiCad schematics: wiring, ports, notes, pages`.
 
 ### Task 7: Board rewrite
 
@@ -283,14 +311,14 @@ Mapping is spec 6.5. Specifics:
 
   Use `sexpr.parse` for reading. For writing, regenerate with `sexpr.dumps`, but only if a round-trip of an untouched imported board is byte-stable under `kicad-cli pcb upgrade`. Otherwise do targeted text substitution as the spike did. Check that first (Step 1). *[builder call]*
 
-- [ ] **Step 1:** Test `test_roundtrip_choice` (`requires_kicad`): run `import_board` on eDP, then `sexpr.dumps(sexpr.parse(text))`. `kicad-cli pcb drc` on the result loads; record which writing strategy is used.
-- [ ] **Step 2: Failing tests:**
+- [x] **Step 1:** One-off check (originally called `test_roundtrip_choice`) (`requires_kicad`): run `import_board` on eDP, then `sexpr.dumps(sexpr.parse(text))`. `kicad-cli pcb drc` on the result loads; record which writing strategy is used.
+- [x] **Step 2: Tests:**
   - `test_join_edp`: 112 joined, every C*/R*/U* matched.
   - `test_paths_rewritten_flat`: C10P path `== "/" + flat_uuid("power") + "/" + altium_kiid("GHHNYTHT")`.
   - `test_join_sampler_channels` (slow): 280 channel footprints are joined to 8 distinct paths per part.
   - `test_rename_nets_whole_token`: renaming `SDA` leaves `SDA2` alone.
-- [ ] **Step 3:** Implement. **Step 4:** PASS.
-- [ ] **Step 5:** Commit: `Rewrite imported Altium boards to link footprints by Altium id`.
+- [x] **Step 3:** Implement. **Step 4:** PASS.
+- [x] **Step 5:** Commit: `Rewrite imported Altium boards to link footprints by Altium id`.
 
 ### Task 8: Verify
 
@@ -306,13 +334,13 @@ Mapping is spec 6.5. Specifics:
     - Counting: `missing` counts `missing_footprint`, `extra` counts `extra_footprint`, `duplicates` counts `duplicate_footprints`.
     - `unexplained` holds entries whose items name no ref in `known_refs`. The ref is parsed from item descriptions such as `Footprint C10C` and `Pad 1 [...] of C10C`.
 
-- [ ] **Step 1: Failing tests** (pure):
+- [x] **Step 1: Tests** (pure):
   - `test_equal_partitions_match_despite_names`
   - `test_split_net_is_topology_difference`
   - `test_excluded_refs_removed_first`
   - `test_parity_parses_refs` (feed a captured snippet of the spike's drc.json: 3 entries).
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS.
-- [ ] **Step 5:** Commit: `Compare Altium board and converted schematic nets; parse parity`.
+- [x] **Steps 2–4:** Implementation and current tests.
+- [x] **Step 5:** Commit: `Compare Altium board and converted schematic nets; parse parity`.
 
 ### Task 9: Importer, tool, docs, release
 
@@ -339,7 +367,7 @@ Order:
 10. Run parity and ERC (`cli.erc_violation_count`).
 11. Compute `aligned`. Write the report. Return the capped summary.
 
-- [ ] **Step 1: Failing tests:**
+- [x] **Step 1: Tests:**
   - `test_existing_output_refused` (unit; a fake board is not needed): a non-empty dir gives an `error` with a `remedy`, and the dir is unchanged.
   - `test_two_boards_refused` (unit)
   - `test_edp_end_to_end` (`requires_kicad`):
@@ -355,6 +383,6 @@ Order:
   - `test_schematics_only` (`requires_kicad`): issue16903 imports; `counts.footprints == 0`; `not_converted` lists the harness records.
   - `test_board_only` (`requires_kicad`): the eDP board alone imports; every footprint is `board_only`; no exception.
   - `test_server_tool_registered`: `"import_altium"` is among the server's tools.
-- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. Also run the full suite: `pytest -q -m "not slow"` and `pytest -q -m slow`.
-- [ ] **Step 5:** Visual check: `kicad-cli sch export pdf` on eDP and Sampler output. Inspect pages 1-2 against expectations (symbols readable, notes in place); adjust `PT_TO_MM` if text visibly over- or undersized.
-- [ ] **Step 6:** Commit `Add import_altium tool: aligned KiCad project from loose Altium files`, then commit `Release 0.2.0`; tag `v0.2.0`; push `main` and the tag.
+- [x] **Steps 2–4:** Implementation and current tests. Also run the full suite: `pytest -q -m "not slow"` and `pytest -q -m slow`.
+- [x] **Step 5:** Visual check: `kicad-cli sch export pdf` on eDP and Sampler output. Inspect pages 1-2 against expectations (symbols readable, notes in place); adjust `PT_TO_MM` if text visibly over- or undersized.
+- [x] **Step 6:** Commit `Add import_altium tool: aligned KiCad project from loose Altium files`, then commit `Release 0.2.0`; tag `v0.2.0`; push `main` and the tag.

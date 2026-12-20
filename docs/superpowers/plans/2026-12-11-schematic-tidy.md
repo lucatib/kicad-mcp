@@ -1,6 +1,28 @@
 # Schematic tidy tools Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+## Verification · 2026-12-20
+
+[x] records the delivered outcome or current equivalent. [-] marks an
+obsolete intermediate step. Original instructions below are historical.
+No original red test runs or exact commit sequence are asserted.
+
+Tasks 1–7 landed in f47feb4, c9d250a, eaa1cc0, a9adc0d, d037d55,
+0586f80 and 6846f5a. See tidy.py, tidy_view.py, wiring.py, moves.py,
+server.py, README and tests/test_{tidy,redraw,moves,tool_annotations}.py.
+
+Added test_junction_is_not_a_crossing and test_swap_two_units_in_one_call.
+The latter uses two ECC83 units with independent labelled pins and checks
+both positions and netlist after writing. The proposed amplikt88 swap
+would put an anode on the other net's branch. The existing
+test_swap_onto_a_branch_point_of_another_net_is_refused checks refusal
+and unchanged bytes for that case. The expected success below applies
+only to the independent units.
+
+Full run started at 142d2cf before the three new tests were collected.
+`pytest -n 4 -m "" -q -rs` included slow tests, with 1,353 passed and
+56 skipped outside these five plans. A separate run on the updated
+checkout (1b98879) passed all five TestVerifiedTool cases and all
+three new tests.
 
 **Goal:** Three schematic tools — `schematic_audit`, `redraw_nets`, `move_symbols` — that find and fix ugly spots on a drawn sheet without changing its connectivity or its overall layout.
 
@@ -57,7 +79,7 @@
   - `class SheetGeometry` with `wires: list[Wire]`, `net_points: dict[str, set[Point]]` (pins, labels, power-symbol pins per net), `pins: dict[tuple[str, str], tuple[Point, Dir]]` (ref, pin → point, outward), `power_nets: set[str]`, `global_nets: set[str]`; `SheetGeometry.load(editor, index, netlist) -> SheetGeometry`.
   - `audit(geom: SheetGeometry, region: tuple[float,float,float,float] | None = None, max_items: int = 50, detour: float = 1.5, long_run: float = 50.0, label_reach: float = 40.0) -> dict` with keys `totals` (`crossings`, `wire_length_mm`, `local_labels`, `label_joined_nets`), `crossings` (`[{nets: [a, b], at: [x, y]}]`), `long_wires` (`[{net, length_mm, tree_mm, detour, runs}]`), `label_joins` (`[{net, labels, reach_mm}]`), `far_parts` (`[{reference, distance_mm}]`).
 
-- [ ] **Step 1: Write the failing tests** (generated sheets as in `test_wiring.py`, reuse its `sch`/`_place`/`_label` helpers by importing them)
+- [x] **Step 1: Write tests** (generated sheets as in `test_wiring.py`, reuse its `sch`/`_place`/`_label` helpers by importing them)
 
 ```python
 def test_crossing_of_two_nets_is_counted(install, index, sch): ...
@@ -74,10 +96,10 @@ def test_amplikt88_driver(install, index, amplikt88):
     assert "/LTP_K" in [j["net"] for j in res["label_joins"]]
 ```
 
-- [ ] **Step 2: Run** `.venv/Scripts/python.exe -m pytest tests/test_tidy.py -q` — Expected: FAIL (`tidy` has no `audit`).
-- [ ] **Step 3: Implement `SheetGeometry.load` and `audit` in `src/kicad_mcp/tidy.py`.** Net of each wire: flood from netlist pin points through wires by the connectivity rule (same as `wiring._collect_drawn`'s flood; move that flood into `tidy.flood(points, wires, junctions) -> list[wire]` and make `wiring` call it). `tree_mm` = rectilinear MST length over the net's connection points (Prim on Manhattan distance). Crossing = interior point of two orthogonal wires of different nets with no junction there.
-- [ ] **Step 4: Run** the same command plus `tests/test_wiring.py tests/test_router.py` — Expected: PASS.
-- [ ] **Step 5: Commit** `git add src/kicad_mcp/tidy.py src/kicad_mcp/wiring.py tests/test_tidy.py tests/fixtures/amplikt88 && git commit -m "tidy: sheet geometry and audit"`
+- [-] **Step 2: Run** `.venv/Scripts/python.exe -m pytest tests/test_tidy.py -q` — Expected: FAIL (`tidy` has no `audit`).
+- [x] **Step 3: Implement `SheetGeometry.load` and `audit` in `src/kicad_mcp/tidy.py`.** Net of each wire: flood from netlist pin points through wires by the connectivity rule (same as `wiring._collect_drawn`'s flood; move that flood into `tidy.flood(points, wires, junctions) -> list[wire]` and make `wiring` call it). `tree_mm` = rectilinear MST length over the net's connection points (Prim on Manhattan distance). Crossing = interior point of two orthogonal wires of different nets with no junction there.
+- [x] **Step 4: Run** the same command plus `tests/test_wiring.py tests/test_router.py` — Expected: PASS.
+- [x] **Step 5: Commit** `git add src/kicad_mcp/tidy.py src/kicad_mcp/wiring.py tests/test_tidy.py tests/fixtures/amplikt88 && git commit -m "tidy: sheet geometry and audit"`
 
 ### Task 2: Sheet picture and the schematic_audit tool
 
@@ -90,7 +112,7 @@ def test_amplikt88_driver(install, index, amplikt88):
 - Consumes: `SheetGeometry`, `audit()` (Task 1); `editor._placed_unit`, `editor._local_points`, `editor._bounds` for symbol bodies.
 - Produces: `sheet_image(geom, editor, index, box: tuple[float,float,float,float] | None, marks: list[dict]) -> bytes` (PNG; marks `{"at": [x,y], "kind": "crossing"}` drawn as red circles, `{"runs": [[a,b],...], "kind": "long"}` drawn in orange); MCP tool `schematic_audit(path, region=None, max_items=50, picture=True, project_dir=None)` returning `[dict, Image]` (or the dict alone when `picture=False`).
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write tests**
 
 ```python
 def test_picture_is_a_png_of_the_region(...):
@@ -104,10 +126,10 @@ def test_tool_reads_and_never_writes(amplikt88):
     assert (amplikt88 / "amplikt88.kicad_sch").read_bytes() == before
 ```
 
-- [ ] **Step 2: Run** `pytest tests/test_tidy.py tests/test_tool_annotations.py -q` — Expected: FAIL.
-- [ ] **Step 3: Implement** `sheet_image` with Pillow (wires grey, symbol bodies as outlines, labels as text, marks on top; 10 px/mm, region padded 5 mm) and register `schematic_audit` with `@mcp.tool(annotations=READ)` `@tool_result`, returning `Image(data=png, format="png")` as `view_pcb_net` does.
-- [ ] **Step 4: Run** the same command — Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -m "schematic_audit tool with picture"`
+- [-] **Step 2: Run** `pytest tests/test_tidy.py tests/test_tool_annotations.py -q` — Expected: FAIL.
+- [x] **Step 3: Implement** `sheet_image` with Pillow (wires grey, symbol bodies as outlines, labels as text, marks on top; 10 px/mm, region padded 5 mm) and register `schematic_audit` with `@mcp.tool(annotations=READ)` `@tool_result`, returning `Image(data=png, format="png")` as `view_pcb_net` does.
+- [x] **Step 4: Run** the same command — Expected: PASS.
+- [x] **Step 5: Commit** `git commit -m "schematic_audit tool with picture"`
 
 ### Task 3: Shared verification and redraw_nets
 
@@ -123,7 +145,7 @@ def test_tool_reads_and_never_writes(amplikt88):
   - `redraw_and_verify(install, index, path, nets, dry_run=False) -> dict` adding `audit_before`/`audit_after` (totals).
   - MCP tool `redraw_nets(path, nets, dry_run=False, picture=True, project_dir=None)`, `@mcp.tool(annotations=EDIT)` `@schematic_edit` `@tool_result`; with `picture`, before/after PNGs of the box around the net(s).
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write tests**
 
 ```python
 def test_detour_is_shortened_and_others_untouched(install, index, sch):
@@ -144,10 +166,10 @@ def test_amplikt88_ltp_a1_loses_its_crossing(install, index, amplikt88):
     assert res["audit_after"]["crossings"] <= res["audit_before"]["crossings"]
 ```
 
-- [ ] **Step 2: Run** `pytest tests/test_redraw.py tests/test_wiring.py -q` — Expected: FAIL.
-- [ ] **Step 3: Implement.** A net qualifies if it is in the netlist under `/NAME`, has no power symbol, and every pin is on this sheet. Remove its wires (from `tidy.SheetGeometry`), its junctions, and its local labels except the first in file order; keep global/hierarchical labels and treat their anchor points as extra pins of the tree (enterable from any side). Route with `route_tree`; re-place the kept local label with `_label_spot` (or none if the net has a global label).
-- [ ] **Step 4: Run** the same command — Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -m "redraw_nets: redraw a drawn net, shared verify step"`
+- [-] **Step 2: Run** `pytest tests/test_redraw.py tests/test_wiring.py -q` — Expected: FAIL.
+- [x] **Step 3: Implement.** A net qualifies if it is in the netlist under `/NAME`, has no power symbol, and every pin is on this sheet. Remove its wires (from `tidy.SheetGeometry`), its junctions, and its local labels except the first in file order; keep global/hierarchical labels and treat their anchor points as extra pins of the tree (enterable from any side). Route with `route_tree`; re-place the kept local label with `_label_spot` (or none if the net has a global label).
+- [x] **Step 4: Run** the same command — Expected: PASS.
+- [x] **Step 5: Commit** `git commit -m "redraw_nets: redraw a drawn net, shared verify step"`
 
 ### Task 4: Move planning — carried and broken wiring
 
@@ -162,7 +184,7 @@ def test_amplikt88_ltp_a1_loses_its_crossing(install, index, amplikt88):
   - `Plan = dataclass(symbols: list[SExpr], carried: list[SExpr], broken: list[Cut])`, `Cut = dataclass(net: str, pin: tuple[str, str], removed: list[SExpr], island_point: Point)` — `island_point` is where the cut run met the rest of the drawing.
   - `plan_moves(editor, index, geom, moves: list[Move]) -> Plan`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write tests**
 
 ```python
 def test_gnd_symbol_on_a_moved_foot_is_carried(...):
@@ -175,10 +197,10 @@ def test_wire_into_a_drawn_bus_is_cut_at_the_branch(...):
 def test_bad_move_spec_is_refused(): with pytest.raises(ToolInputError): Move.from_dict({"reference": "R1"})
 ```
 
-- [ ] **Step 2: Run** `pytest tests/test_moves.py -q` — Expected: FAIL.
-- [ ] **Step 3: Implement `plan_moves`.** Moved pins = all pin points of the moved units. Carried = wires/junctions/labels/power symbols/no-connects/PWR_FLAGs whose whole connected piece (flood from a moved pin, stopping at any non-moved pin) touches only moved pins. Otherwise walk from the moved pin along its run to the first point with ≥ 3 connections or a non-moved pin: that walk is `removed`, its end is `island_point`.
-- [ ] **Step 4: Run** the same command — Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -m "moves: plan carried and broken wiring"`
+- [-] **Step 2: Run** `pytest tests/test_moves.py -q` — Expected: FAIL.
+- [x] **Step 3: Implement `plan_moves`.** Moved pins = all pin points of the moved units. Carried = wires/junctions/labels/power symbols/no-connects/PWR_FLAGs whose whole connected piece (flood from a moved pin, stopping at any non-moved pin) touches only moved pins. Otherwise walk from the moved pin along its run to the first point with ≥ 3 connections or a non-moved pin: that walk is `removed`, its end is `island_point`.
+- [x] **Step 4: Run** the same command — Expected: PASS.
+- [x] **Step 5: Commit** `git commit -m "moves: plan carried and broken wiring"`
 
 ### Task 5: Apply moves — transform and landing check
 
@@ -190,7 +212,7 @@ def test_bad_move_spec_is_refused(): with pytest.raises(ToolInputError): Move.fr
 - Consumes: `Plan`, `Move` (Task 4); `PlacedSymbol.to_canvas`, `editor.placement_warnings`.
 - Produces: `apply_moves(editor, index, plan: Plan, moves: list[Move]) -> dict` — transforms symbols (at, angle, mirror), their fields and the carried items with the same rigid transform about each move's symbol origin (group moves with `by` share one translation; `to` is the symbol origin, snapped to GRID); removes `plan.broken[*].removed`; raises `ToolInputError` (nothing changed in the tree) when a moved pin lands on another net's wire, pin or label, or a body overlaps another part.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write tests**
 
 ```python
 def test_translate_moves_symbol_fields_and_carried(...):
@@ -201,10 +223,10 @@ def test_landing_on_other_net_is_refused(...):
     assert sch.read_bytes() == before
 ```
 
-- [ ] **Step 2: Run** `pytest tests/test_moves.py -q` — Expected: FAIL.
-- [ ] **Step 3: Implement `apply_moves`.** Fields: offset from the symbol origin transformed with the symbol; field angle normalised to 0 or 90 so text never reads upside down.
-- [ ] **Step 4: Run** the same command — Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -m "moves: transform parts and check where they land"`
+- [-] **Step 2: Run** `pytest tests/test_moves.py -q` — Expected: FAIL.
+- [x] **Step 3: Implement `apply_moves`.** Fields: offset from the symbol origin transformed with the symbol; field angle normalised to 0 or 90 so text never reads upside down.
+- [x] **Step 4: Run** the same command — Expected: PASS.
+- [x] **Step 5: Commit** `git commit -m "moves: transform parts and check where they land"`
 
 ### Task 6: Reconnect, verify, and the move_symbols tool
 
@@ -216,7 +238,7 @@ def test_landing_on_other_net_is_refused(...):
 - Consumes: `plan_moves`, `apply_moves`; `wiring._grid`, `router.route_islands`, `segments`, `wiring.verify_and_write` (Task 3); `SchematicBuilder.add_power_symbol(index, lib_id, target, direction)`, `add_label`, `add_global_label`, `add_junction`; `tidy.audit` totals; `tidy_view.sheet_image`.
 - Produces: `move_and_verify(install, index, path, moves: list[dict], dry_run=False) -> dict` with `moved`, `carried`, `removed_wires`, `added_wires`, `fallbacks` (`[{net, pin, kind: "label"|"global_label"}]`), `power_symbols_added`, `audit_before`, `audit_after`, `verification`, `written`; MCP tool `move_symbols(path, moves, dry_run=False, picture=True, project_dir=None)`, EDIT, `@schematic_edit`, before/after PNGs of the box around the moved parts.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write tests**
 
 ```python
 def test_moved_part_rejoins_its_bus_with_a_junction(...):
@@ -237,16 +259,16 @@ def test_swap_two_units_in_one_call(install, index, amplikt88):
     assert res["verification"].startswith("passed")
 ```
 
-- [ ] **Step 2: Run** `pytest tests/test_moves.py tests/test_tool_annotations.py -q` — Expected: FAIL.
-- [ ] **Step 3: Implement.** For each `Cut`: power net → `add_power_symbol` with the lib_id of a power symbol already on that net, direction = pin outward. Signal net → `route_islands(grid, [goal cells of the drawing piece containing island_point], [moved pin cell], exits, avoid)`; junction where degree ≥ 3 (as `wiring._route_drawn`). No path → label of the net's kind (`global_label` if the net is in `geom.global_nets`, else local) on the moved pin. Then `verify_and_write`.
-- [ ] **Step 4: Run** the same command plus `tests/test_wiring.py tests/test_router.py` — Expected: PASS.
-- [ ] **Step 5: Commit** `git commit -m "move_symbols: reconnect, verify, tool"`
+- [-] **Step 2: Run** `pytest tests/test_moves.py tests/test_tool_annotations.py -q` — Expected: FAIL.
+- [x] **Step 3: Implement.** For each `Cut`: power net → `add_power_symbol` with the lib_id of a power symbol already on that net, direction = pin outward. Signal net → `route_islands(grid, [goal cells of the drawing piece containing island_point], [moved pin cell], exits, avoid)`; junction where degree ≥ 3 (as `wiring._route_drawn`). No path → label of the net's kind (`global_label` if the net is in `geom.global_nets`, else local) on the moved pin. Then `verify_and_write`.
+- [x] **Step 4: Run** the same command plus `tests/test_wiring.py tests/test_router.py` — Expected: PASS.
+- [x] **Step 5: Commit** `git commit -m "move_symbols: reconnect, verify, tool"`
 
 ### Task 7: Docs and full run
 
 **Files:**
 - Modify: `README.md` (tool list: the three tools, one line each), `src/kicad_mcp/server.py` instructions string if it lists schematic tools.
 
-- [ ] **Step 1:** Add the README lines and, in the server's instructions, one sentence: tidy a drawn sheet with `schematic_audit`, then `redraw_nets` / `move_symbols`.
-- [ ] **Step 2: Run the full suite** `.venv/Scripts/python.exe -m pytest -q` — Expected: all pass except the two known `test_finishing` diff failures.
-- [ ] **Step 3: Commit** `git commit -m "Docs: schematic tidy tools"` (no push: the user decides when).
+- [x] **Step 1:** Add the README lines and, in the server's instructions, one sentence: tidy a drawn sheet with `schematic_audit`, then `redraw_nets` / `move_symbols`.
+- [x] **Step 2: Run the full suite** `.venv/Scripts/python.exe -m pytest -q` — Expected: all pass except the two known `test_finishing` diff failures.
+- [x] **Step 3: Commit** `git commit -m "Docs: schematic tidy tools"` (no push: the user decides when).

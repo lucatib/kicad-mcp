@@ -1,6 +1,23 @@
 # route_nets Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+## Verification · 2026-12-20
+
+Tasks 1–3 landed in 9559543, c3eae57 and e511160. See router.py,
+wiring.py, server.py and tests/test_{router,wiring}.py for grid constraints,
+connectivity, ERC, dry runs and refusal without writing. Since 5912bd3 a
+partly drawn net can be extended to its existing drawing. The original
+blanket skip rule below is obsolete.
+
+Task 4 checked with KiCad 10.0.9. Exported the written schematic from
+test_routes_verifies_and_writes with kicad-cli sch export pdf and inspected
+the single page. The LED wire runs horizontally from J1 to the MCU, with
+its label visible. README lists route_nets under schematic edits.
+
+Full run started at 142d2cf before the three new tests were collected.
+`pytest -n 4 -m "" -q -rs` included slow tests, with 1,353 passed and
+56 skipped outside these five plans. A separate run on the updated
+checkout (1b98879) passed all five TestVerifiedTool cases and all
+three new tests.
 
 **Goal:** An MCP tool, run last, that replaces label-connected signal nets with drawn wires and never makes the sheet worse.
 

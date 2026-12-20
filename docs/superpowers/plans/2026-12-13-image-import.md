@@ -1,6 +1,24 @@
 # Image Import Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+## Verification · 2026-12-20
+
+[x] records the delivered outcome or current equivalent. [-] marks an
+obsolete intermediate step. Original instructions below are historical.
+No original red test runs or exact commit sequence are asserted.
+
+Tasks 1–6 shipped together in 9c6f61a. See pdf/project.py, image/
+(_deps, raster, ocr, trace, reading, importer), server.py, README and
+tests/test_{pdf,image}_import.py. Runtime and OCR changes followed in
+406cae3 and 96ba625. The three packages are now the image extra in
+pyproject.toml. The old editable install command alone is insufficient.
+The pre-extraction baseline and intermediate test counts were not
+recreated. Current PDF and raster tests exercise the shared writer.
+
+Full run started at 142d2cf before the three new tests were collected.
+`pytest -n 4 -m "" -q -rs` included slow tests, with 1,353 passed and
+56 skipped outside these five plans. A separate run on the updated
+checkout (1b98879) passed all five TestVerifiedTool cases and all
+three new tests.
 
 **Goal:** Two new MCP tools, `import_image` and `import_pdf_image`, that rebuild a KiCad project from a raster schematic (picture or scanned PDF), tracing it first and falling back to the calling AI's reading.
 
@@ -42,9 +60,9 @@
 - Produces: `write_project(install, circuits: list[recognise.Circuit], *, source: Path, out: Path, name: str, net_scope: str, overwrite: bool, skipped: list[dict], extra: dict | None = None, expected: dict[str, set[tuple[str, str]]] | None = None) -> dict` — writes sheets, library, sym-lib-table, `.kicad_pro`, runs the netlist check against `expected` (default: `recognise.netlist(...)` of the circuits, as today) and ERC, writes `import_report.json`, returns the report. `extra` keys are merged into the report before writing.
 - Produces: `out_dir(src: Path, output_dir, project_name, overwrite) -> tuple[str, Path]` — the name sanitising and not-empty check now in `convert`.
 
-- [ ] **Step 1:** Run `.venv\Scripts\python -m pytest tests/test_pdf_import.py -n0 -m ""` and record the result as the baseline (KiCad tests may skip).
-- [ ] **Step 2:** Move the code into `project.py` with the signatures above; `convert` calls `out_dir`, reads, then `write_project(...)`. No behaviour change.
-- [ ] **Step 3:** Re-run the command from Step 1. Expected: same passes and skips as the baseline.
+- [-] **Step 1:** Run `.venv\Scripts\python -m pytest tests/test_pdf_import.py -n0 -m ""` and record the result as the baseline (KiCad tests may skip).
+- [x] **Step 2:** Move the code into `project.py` with the signatures above; `convert` calls `out_dir`, reads, then `write_project(...)`. No behaviour change.
+- [-] **Step 3:** Re-run the command from Step 1. Expected: same passes and skips as the baseline.
 
 ### Task 2: Raster loading
 
@@ -61,7 +79,7 @@
 - Produces: `prepare(gray: np.ndarray, number: int, mm_per_px: float) -> Raster`: invert if mean < 128, deskew (angle from `cv2.HoughLinesP` on the thresholded image, median of near-horizontal/vertical line angles, rotate if `0.1 < |angle| < 10` degrees), `cv2.adaptiveThreshold` (Gaussian, block ≈ 1/40 of the short side rounded to odd, C=15) to `ink`.
 - Produces in tests: helpers `regulator_pdf_path(tmp_path) -> Path` (writes `test_pdf_import.regulator().pdf()`, imported with `from test_pdf_import import regulator`) and `regulator_png(tmp_path, dpi=300) -> Path` (renders that PDF with `pypdfium2` at `dpi` to grayscale PNG, saved with `dpi=(dpi, dpi)`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write tests**
 
 ```python
 def test_image_dpi_sets_the_scale(tmp_path):
@@ -85,9 +103,9 @@ def test_pdf_pages_render_at_the_dpi(tmp_path):
         raster.render_pdf(pdf, [2], 150)
 ```
 
-- [ ] **Step 2:** Add the three packages to `pyproject.toml`, `.venv\Scripts\python -m pip install -e .`; run the tests. Expected: FAIL (`kicad_mcp.image` missing).
-- [ ] **Step 3:** Implement `_deps.py` and `raster.py` with the interfaces above.
-- [ ] **Step 4:** Run `.venv\Scripts\python -m pytest tests/test_image_import.py -n0`. Expected: 4 passed.
+- [-] **Step 2:** Add the three packages to `pyproject.toml`, `.venv\Scripts\python -m pip install -e .`; run the tests. Expected: FAIL (`kicad_mcp.image` missing).
+- [x] **Step 3:** Implement `_deps.py` and `raster.py` with the interfaces above.
+- [x] **Step 4:** Run `.venv\Scripts\python -m pytest tests/test_image_import.py -n0`. Expected: 4 passed.
 
 ### Task 3: OCR to Text
 
@@ -99,7 +117,7 @@ def test_pdf_pages_render_at_the_dpi(tmp_path):
 - Consumes: `Raster` (Task 2).
 - Produces: `read_text(r: Raster) -> tuple[list[reader.Text], np.ndarray]` — texts in mm (y down) and a bool mask (same shape as `r.ink`) of the text boxes. Runs RapidOCR on `r.gray` and on it rotated 90° clockwise (for vertical text, `angle=90`); keeps results with score ≥ 0.6; a vertical box found in both passes is kept from the pass whose box is taller than wide in the original. `Text.size` = box height × mm_per_px / 0.72 (em from cap height, the inverse of `Frame.size`); `stops` evenly spread; `x, y` = start of the baseline (bottom-left of the box for angle 0). The engine is created once per process (`functools.cache`).
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write test**
 
 ```python
 def test_text_is_read_in_place(tmp_path):
@@ -114,9 +132,9 @@ def test_text_is_read_in_place(tmp_path):
     assert mask.any() and mask.shape == r.ink.shape
 ```
 
-- [ ] **Step 2:** Run it. Expected: FAIL (`ocr` missing).
-- [ ] **Step 3:** Implement `read_text`.
-- [ ] **Step 4:** Run it. Expected: PASS. If a single-character pin number ("1", "2") is missed, lower the score cut-off for texts of 1–3 characters to 0.4 rather than changing the test.
+- [-] **Step 2:** Run it. Expected: FAIL (`ocr` missing).
+- [x] **Step 3:** Implement `read_text`.
+- [x] **Step 4:** Run it. Expected: PASS. If a single-character pin number ("1", "2") is missed, lower the score cut-off for texts of 1–3 characters to 0.4 rather than changing the test.
 
 ### Task 4: Trace strokes and assemble the Page
 
@@ -133,7 +151,7 @@ def test_text_is_read_in_place(tmp_path):
   4. Ends within 0.3 mm of another stroke's end or of a straight run are moved onto it.
 - Produces: `page_of(r: Raster) -> reader.Page`: `texts, mask = read_text(r)`; ink under `mask` erased **except** pixels belonging to runs longer than 3 mm (wires through labels); `strokes(...)`; `Page(r.number, w_mm, h_mm, strokes, texts, images=0)`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write tests**
 
 ```python
 def test_lines_boxes_and_dots_are_traced():
@@ -160,9 +178,9 @@ def test_the_traced_page_reads_like_the_vector_one(tmp_path):
     assert nets(c) == nets(v)
 ```
 
-- [ ] **Step 2:** Run them. Expected: FAIL (`trace` missing).
-- [ ] **Step 3:** Implement `strokes` and `page_of`.
-- [ ] **Step 4:** Run `.venv\Scripts\python -m pytest tests/test_image_import.py -n0`. Expected: all passed. `test_the_traced_page_reads_like_the_vector_one` is the acceptance test for tracing: tune tolerances in `trace.py`, not the test.
+- [-] **Step 2:** Run them. Expected: FAIL (`trace` missing).
+- [x] **Step 3:** Implement `strokes` and `page_of`.
+- [x] **Step 4:** Run `.venv\Scripts\python -m pytest tests/test_image_import.py -n0`. Expected: all passed. `test_the_traced_page_reads_like_the_vector_one` is the acceptance test for tracing: tune tolerances in `trace.py`, not the test.
 
 ### Task 5: The AI-reading fallback as a Circuit
 
@@ -176,7 +194,7 @@ def test_the_traced_page_reads_like_the_vector_one(tmp_path):
 - Produces: `to_circuit(number: int, parts: list[dict]) -> recognise.Circuit` with `grid=2.54`, `origin=(0,0)`, page sized to fit: parts in reading order on a grid of columns 8 grid steps apart, rows by part height; each part a rectangle `Stroke` (closed) 4 steps wide, pins split left (first half) and right, 1 step apart vertically starting 1 step below the top, `Pin(at=outside end 2 steps out, inner=on the body, number, name)`; a `NetName` at every pin's `at`: kind `"power"` if `recognise.GROUND` matches or the name matches `^[+-]?\d+V\d*$|^V(CC|DD|EE|SS|BAT|IN)` (case-insensitive), else `"label"`, angle 180 on the left side, 0 on the right; `kind="R"/"C"/"L"` from the ref prefix else `"box"`. A part with no pins goes in `warnings` as `{"kind": "no_pins", "ref": ...}` and is still placed.
 - Produces: `expected_nets(parts_by_page: dict[int, list[dict]]) -> dict[str, set[tuple[str, str]]]` — net name → {(ref, number)} straight from the JSON, the truth the written project is checked against.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write tests**
 
 ```python
 READING = {"pages": [{"page": 1, "parts": [
@@ -204,9 +222,9 @@ def test_a_bad_reading_is_refused():
         reading.parse({"pages": [{"page": 1, "parts": [{"ref": "R1", "pins": [{"number": "1"}]}]}]})
 ```
 
-- [ ] **Step 2:** Run them. Expected: FAIL (`reading` missing).
-- [ ] **Step 3:** Implement `reading.py`.
-- [ ] **Step 4:** Run them. Expected: PASS.
+- [-] **Step 2:** Run them. Expected: FAIL (`reading` missing).
+- [x] **Step 3:** Implement `reading.py`.
+- [x] **Step 4:** Run them. Expected: PASS.
 
 ### Task 6: Importers and tools
 
@@ -223,7 +241,7 @@ def test_a_bad_reading_is_refused():
 - Both: for each page, if `circuit` covers it → `to_circuit`; else `recognise.recognise(page_of(raster))`, and a page goes to `needs` when that raises `NotASchematic` or no net of its `recognise.netlist` has pins of two different parts. If `needs` is non-empty, nothing is written: return `[{"needs_reading": {"pages": [...], "schema": SCHEMA, "how": "Read each page image and call this tool again with the same arguments and circuit=<filled schema>."}, "pages_traced": [...]}, *Image(png)]`, images downscaled to ≤ 2000 px. Otherwise `write_project(..., extra={"reading": "trace" | "ai" | "mixed", "skew_deg": {...}}, expected=<netlist of traced pages ∪ expected_nets of AI pages>)`.
 - Tools: `import_image(source, output_dir=None, project_name=None, overwrite=False, net_scope="global", circuit: dict | None = None) -> dict | list[dict | Image]` and `import_pdf_image(source, output_dir=None, project_name=None, overwrite=False, pages=None, net_scope="global", dpi=300, circuit: dict | None = None)`, `@mcp.tool(annotations=EDIT) @tool_result`, docstrings in `import_pdf`'s style stating: what is accepted, trace then fallback, the two-call flow, `reading`, and that `aligned` for AI pages checks the writing against the `circuit` given.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write tests**
 
 ```python
 def test_tools_are_registered():
@@ -266,7 +284,7 @@ def test_a_reading_writes_a_project(install, tmp_path):
     assert report["reading"] == "ai" and report["aligned"], report["netlist_check"]
 ```
 
-- [ ] **Step 2:** Run `.venv\Scripts\python -m pytest tests/test_image_import.py -n0 -m ""`. Expected: the new tests FAIL.
-- [ ] **Step 3:** Implement `importer.py`, the two tools and the README lines.
-- [ ] **Step 4:** Run `.venv\Scripts\python -m pytest tests/test_image_import.py tests/test_pdf_import.py -n0 -m ""`. Expected: all passed (KiCad-dependent ones skip only if KiCad is absent).
-- [ ] **Step 5:** Run the full default suite `.venv\Scripts\python -m pytest`. Expected: no new failures against `main`.
+- [-] **Step 2:** Run `.venv\Scripts\python -m pytest tests/test_image_import.py -n0 -m ""`. Expected: the new tests FAIL.
+- [x] **Step 3:** Implement `importer.py`, the two tools and the README lines.
+- [x] **Step 4:** Run `.venv\Scripts\python -m pytest tests/test_image_import.py tests/test_pdf_import.py -n0 -m ""`. Expected: all passed (KiCad-dependent ones skip only if KiCad is absent).
+- [x] **Step 5:** Run the full default suite `.venv\Scripts\python -m pytest`. Expected: no new failures against `main`.

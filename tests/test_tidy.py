@@ -7,7 +7,7 @@ import pytest
 from kicad_mcp import tidy
 from kicad_mcp.editor import SchematicEditor
 
-from tidy_fixtures import amplikt88, audit_sheet, index, install, netlist  # noqa: F401 - fixtures
+from tidy_fixtures import amplikt88, audit_sheet, draw, index, install, netlist  # noqa: F401 - fixtures
 
 pytestmark = pytest.mark.requires_kicad
 
@@ -28,6 +28,11 @@ def test_crossing_of_two_nets_is_counted(install, index, sheet):
     assert res["totals"]["crossings"] == 1
     assert set(res["crossings"][0]["nets"]) == {"/A", "/B"}
     assert res["crossings"][0]["at"] == [63.5, 63.5]
+
+
+def test_junction_is_not_a_crossing(install, index, sheet):
+    draw(sheet, junctions=[(63.5, 63.5)])
+    assert _audit(install, index, sheet)["totals"]["crossings"] == 0
 
 
 def test_crossing_outside_the_region_is_left_out_but_counted(install, index, sheet):
