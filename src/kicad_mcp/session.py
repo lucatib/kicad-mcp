@@ -33,6 +33,8 @@ _UNREACHABLE_MARKERS = (
 
 def translate(exc: Exception) -> Exception:
     """Map a kipy exception onto an error that names the remedy."""
+    if isinstance(exc, FileNotFoundError) and exc.filename:
+        return exc
     text = str(exc).lower()
     if any(m in text for m in _NO_HANDLER_MARKERS):
         return NoEditorOpenError(
