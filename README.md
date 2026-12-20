@@ -518,7 +518,11 @@ it is `up_to_date`. To use another copy, set `KICAD_MCP_FREEROUTING` to a
   an open board, because KiCad would save its project settings over the change.
 - **Alerts on screen.** A failed board edit, or a board file written while
   KiCad has it open, is announced on the PC (message box on Windows, alert on
-  macOS, `notify-send` on Linux). Dry runs are silent. Set
+  macOS). On Linux, install Zenity or KDialog for a persistent dialog.
+  While it stays open, further edits to the same schematic sheets do not
+  open another dialog. The fallback `notify-send` requests no expiry, but
+  the desktop controls dismissal and only the 20-second grouping applies
+  to schematic edits. Dry runs are silent. Set
   `KICAD_MCP_NOTIFY=0` to switch alerts off.
 - **Open the PCB editor from the project manager.** KiCad's API serves only open
   editors, and a standalone `pcbnew` is a different process.

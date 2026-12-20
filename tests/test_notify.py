@@ -44,9 +44,40 @@ def test_macos_passes_the_text_as_arguments(monkeypatch, spawned):
 
 def test_linux_uses_notify_send(monkeypatch, spawned):
     monkeypatch.setattr(notify.sys, "platform", "linux")
-    monkeypatch.setattr(notify.shutil, "which", lambda name: "/usr/bin/notify-send")
+    monkeypatch.setattr(notify.shutil, "which", lambda name: name if name == "notify-send" else None)
     assert notify.show("Title", "Body") is True
-    assert spawned[0][0][-2:] == ["Title", "Body"]
+    assert spawned[0][0] == ["notify-send", "-u", "critical", "-t", "0", "Title", "Body"]
+
+
+def test_linux_falls_back_on_spawn_failure(monkeypatch, spawned):
+    monkeypatch.setattr(notify.sys, "platform", "linux")
+    monkeypatch.setattr(notify.shutil, "which", lambda name: name)
+
+    def launch(args, **kwargs):
+        spawned.append(args[0])
+        if args[0] != "notify-send":
+            raise OSError
+        return Alert()
+
+    monkeypatch.setattr(notify.subprocess, "Popen", launch)
+    assert notify.show("Title", "Body")
+    assert spawned == ["zenity", "kdialog", "notify-send"]
+
+
+@pytest.mark.parametrize("helper", ["zenity", "kdialog"])
+def test_linux_dialog_suppresses_repeats_until_closed(monkeypatch, series, helper):
+    monkeypatch.setattr(notify.sys, "platform", "linux")
+    monkeypatch.setattr(notify.shutil, "which", lambda name: name if name == helper else None)
+    edit, flush, alerts = series
+    edit()
+    flush()
+    edit()
+    flush()
+    assert len(alerts) == 1
+    alerts[0][1].open = False
+    edit()
+    flush()
+    assert len(alerts) == 2
 
 
 def test_linux_without_notify_send_reports_not_shown(monkeypatch, spawned):

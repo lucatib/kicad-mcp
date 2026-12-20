@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from collections.abc import Iterator
 from pathlib import Path
 
 SCHEMATIC_TITLE = "KiCad MCP: reload the schematic"
@@ -112,19 +113,25 @@ _MESSAGE_BOX = ("import ctypes, sys; "
 _OSASCRIPT = ("on run argv", "display alert (item 1 of argv) message (item 2 of argv)", "end run")
 
 
-def _command(title: str, message: str) -> list[str] | None:
+def _commands(title: str, message: str) -> Iterator[list[str]]:
     if sys.platform == "win32":
-        return [sys.executable, "-c", _MESSAGE_BOX, title, message]
-    if sys.platform == "darwin":
+        yield [sys.executable, "-c", _MESSAGE_BOX, title, message]
+    elif sys.platform == "darwin":
         script = [part for line in _OSASCRIPT for part in ("-e", line)]
-        return ["osascript", *script, title, message]
-    tool = shutil.which("notify-send")
-    return [tool, "-u", "critical", title, message] if tool else None
+        yield ["osascript", *script, title, message]
+    else:
+        # Keep a process alive until dismissal so _Series can suppress repeats.
+        if tool := shutil.which("zenity"):
+            yield [tool, "--warning", "--no-markup", "--title", title, "--text", message]
+        if tool := shutil.which("kdialog"):
+            yield [tool, "--title", title, "--sorry", message]
+        if tool := shutil.which("notify-send"):
+            yield [tool, "-u", "critical", "-t", "0", title, message]
 
 
 def available() -> bool:
     """Can an alert be shown: there is a way to, and KICAD_MCP_NOTIFY=0 has not switched alerts off."""
-    return os.environ.get("KICAD_MCP_NOTIFY") != "0" and _command("", "") is not None
+    return os.environ.get("KICAD_MCP_NOTIFY") != "0" and next(_commands("", ""), None) is not None
 
 
 def show(title: str, message: str) -> bool:
@@ -134,13 +141,14 @@ def show(title: str, message: str) -> bool:
 
 
 def _launch(title: str, message: str) -> subprocess.Popen | None:
-    """The alert's process, which on Windows and macOS lives as long as the alert is on screen."""
-    if not available():
+    """Try installed helpers in order without waiting for dismissal."""
+    if os.environ.get("KICAD_MCP_NOTIFY") == "0":
         return None
-    command = _command(title, message)
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
-    try:
-        return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL, creationflags=flags)
-    except OSError:
-        return None
+    for command in _commands(title, message):
+        try:
+            return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, creationflags=flags)
+        except OSError:
+            continue
+    return None
