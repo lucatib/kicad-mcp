@@ -68,11 +68,48 @@ def ensure_wx_app() -> None:
                 config = wx.FileConfig("kicad-mcp", "kicad-mcp", str(root / "wx.ini"), "",
                                        wx.CONFIG_USE_LOCAL_FILE)
                 wx.ConfigBase.Set(config)
+        # An App brings message boxes of its own: these go after it.
+        app.SetAssertMode(wx.APP_ASSERT_LOG)
+        wx.Log.SetActiveTarget(wx.LogStderr())
         _WX_APP = app
 
 
+_QUIET = False
+_THREAD_LOG = threading.local()
+
+
+def quiet_wx() -> None:
+    """Send wx's messages and failed asserts to stderr instead of message boxes.
+
+    pcbnew shows a modal box for a font the board uses and this PC lacks, or
+    when an assert fails. With no editor window the call never returns, holding
+    the GIL. Only an App can log asserts; elsewhere than on Windows making one
+    needs a display or the main thread, so there asserts are silenced instead.
+    """
+    global _QUIET
+    with _LOCK:
+        try:
+            import wx  # noqa: PLC0415 - ships with KiCad's Python
+        except Exception:  # noqa: BLE001 - no wx, no boxes
+            return
+        if not _QUIET:
+            wx.Log.SetActiveTarget(wx.LogStderr())
+            wx.DisableAsserts()
+            if os.name == "nt":
+                try:
+                    ensure_wx_app()
+                except Exception:  # noqa: BLE001 - a restricted session can refuse it: boards must still open
+                    pass
+            _QUIET = True
+        # wx keeps what other threads log until the main one is idle, which the server's never is.
+        if not hasattr(_THREAD_LOG, "target") and not wx.IsMainThread():
+            _THREAD_LOG.target = wx.LogStderr()
+            wx.Log.SetThreadActiveTarget(_THREAD_LOG.target)
+
+
 def guard_pcbnew(pcbnew):
-    """Guard unsafe calls and initialize wx only when a script starts plotting."""
+    """Guard unsafe calls, keep message boxes away, and give plotting its wx.App."""
+    quiet_wx()
     for name, (message, remedy) in _CRASHING.items():
         original = getattr(pcbnew, name, None)
         if original is None or getattr(original, "_kicad_mcp_guard", False):

@@ -32,12 +32,16 @@ def test_the_guarded_call_raises_and_names_run_drc():
     assert "run_drc" in err.value.remedy
 
 
-def test_guarding_pcbnew_does_not_start_wx(monkeypatch):
-    def unexpected():
-        pytest.fail("guarding pcbnew must not create a wx.App")
+def test_guarding_pcbnew_survives_a_wx_that_cannot_start(monkeypatch):
+    """A restricted session may refuse wx its App or its config file: boards must still open."""
+    def refused():
+        raise PermissionError("no access")
 
-    monkeypatch.setattr(pcb_file, "ensure_wx_app", unexpected)
-    pcb_file.guard_pcbnew(_fake_pcbnew())
+    monkeypatch.setattr(pcb_file, "_QUIET", False)
+    monkeypatch.setattr(pcb_file, "ensure_wx_app", refused)
+    fake = pcb_file.guard_pcbnew(_fake_pcbnew())
+    with pytest.raises(ToolInputError):
+        fake.WriteDRCReport()
 
 
 def test_guarding_twice_keeps_one_guard():
