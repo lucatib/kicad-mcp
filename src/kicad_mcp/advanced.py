@@ -1,4 +1,5 @@
 """Additional MCP operations, registered by server.py."""
+import math
 import tempfile
 from pathlib import Path
 
@@ -74,10 +75,25 @@ def register(s):
     def auto_layout_schematic(path: str, columns: int = 4, spacing_mm: float = 45,
                               apply: bool = False) -> dict:
         """Arrange one sheet in a connectivity-ordered grid. KiCad verifies connectivity and ERC before save."""
-        if columns < 1 or spacing_mm <= 0:
+        if columns < 1 or not math.isfinite(spacing_mm) or spacing_mm <= 0:
             raise ToolInputError("Positive column count and spacing required.")
         data = circuit(path)
         symbols = [sym for sym in s.Schematic.load(path).symbols() if not sym.reference.startswith("#")]
+        if not symbols:
+            return dict(moves=[], applied=False, reason="No movable symbols on this sheet.")
+        editor = optimizer.SchematicEditor.load(path)
+        left, top, right, bottom = editor.drawing_area()
+        bottom = min(bottom, editor.title_block()[1])
+        columns = min(columns, len(symbols))
+        rows = math.ceil(len(symbols) / columns)
+        grid = 1.27
+        # Reserve a margin around each origin, and snap inward at page boundaries.
+        x0, y0 = (math.ceil((v+10)/grid) for v in (left, top))
+        dx = min(round(spacing_mm/grid), (math.floor((right-10)/grid)-x0)//max(columns-1, 1))
+        dy = min(round(spacing_mm/grid), (math.floor((bottom-10)/grid)-y0)//max(rows-1, 1))
+        if min(dx, dy) < 1:
+            return dict(moves=[], applied=False, reason="Grid cannot fit in the sheet drawing area.")
+        index = s.symbol_index(s._project_dir_of(path, None))
         nets = {sym.reference: set() for sym in symbols}
         for net in data["nets"]:
             if 1 < len(net["nodes"]) <= 8:
@@ -90,11 +106,17 @@ def register(s):
             symbols.remove(sym)
             recent = nets[sym.reference]
             row, col = divmod(len(moves), columns)
-            pos = [round((30+i*spacing_mm)/1.27)*1.27 for i in (col, row)]
+            pos = [(x0+col*dx)*grid, (y0+row*dy)*grid]
+            if getattr(sym, "lib_id", None):
+                warnings = editor.placement_warnings(index, sym.lib_id, *pos, sym.unit, sym.angle)
+                if warnings:
+                    return dict(moves=[], applied=False, reason=f"{sym.reference}: {warnings[0]}")
             moves.append(dict(reference=sym.reference, unit=sym.unit, to=pos))
-        if not moves:
-            return {"moves": []}
-        return {"moves": moves, "verification": s.move_symbols(path, moves, dry_run=not apply, picture=False)}
+        check = s.move_symbols(path, moves, dry_run=not apply, picture=False)
+        result = dict(moves=moves, verification=check, applied=bool(check.get("written")))
+        if "error" in check or not check.get("verification", "").startswith("passed"):
+            result["reason"] = check.get("verification") or check.get("message") or check.get("error")
+        return result
 
     @tool(s.EDIT)
     def design_from_requirements(directory: str, name: str, components: list[dict],

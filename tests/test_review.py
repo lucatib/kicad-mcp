@@ -1,5 +1,4 @@
 """Regression cases for design tools operating on saved projects."""
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -34,12 +33,13 @@ def test_opposite_faces_and_courtyards(tmp_path):
     assert [set(pair) for pair in result["after"]["collisions"]] == [{"A1", "A2"}]
 
 
+@pytest.mark.requires_kicad
 def test_sheet_grid_and_refusal(tmp_path, monkeypatch):
     p = tmp_path / "demo.kicad_sch"
     p.write_text('(kicad_sch (paper "A4"))')
     symbols = [SimpleNamespace(reference=f"R{i}", unit=1) for i in range(60)]
     monkeypatch.setattr(s, "_read_schematic_netlist", lambda *_: {"nets": []})
-    monkeypatch.setattr(s.Schematic, "load", lambda *_: SimpleNamespace(symbols=lambda: symbols))
+    monkeypatch.setattr(s.Schematic, "symbols", lambda *_: symbols)
     monkeypatch.setattr(s, "move_symbols", lambda *a, **k: {"written": False, "verification": "failed: ERC"})
     result = s.auto_layout_schematic(str(p), apply=True)
     assert len(result["moves"]) == 60
