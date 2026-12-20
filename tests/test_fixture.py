@@ -84,3 +84,19 @@ def test_probe_courtyards(tmp_path):
     a, b = result["sites"]
     assert abs(a["x"] - b["x"]) >= 1.4
     assert not result["errors"]
+
+
+def test_probe_via_respects_project_minima(tmp_path):
+    import json
+    from kicad_mcp import pcb_file
+
+    path = make_board(tmp_path, "F.Cu")
+    rules = dict(min_via_diameter=.92, min_through_hole_diameter=.46, min_track_width=.28)
+    path.with_suffix(".kicad_pro").write_text(json.dumps({"board": {"design_settings": {"rules": rules}}}))
+    result = s.place_bottom_test_points(str(path), allow_vias=True, apply=True)
+    assert result["applied"] and result["vias"] == 1 and not result["errors"], result
+    pcb = pcb_file.load(path)
+    api = pcb_file._pcbnew()
+    via, = [t for t in pcb.GetTracks() if isinstance(t, api.PCB_VIA)]
+    assert via.GetWidth(api.F_Cu) >= 920000 and via.GetDrillValue() >= 460000
+    assert all(t.GetWidth() >= 280000 for t in pcb.GetTracks() if not isinstance(t, api.PCB_VIA))

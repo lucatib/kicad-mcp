@@ -137,3 +137,14 @@ def test_guided_header_pair(tmp_path):
     out = server.route_differential_pair(str(path), "A", "B", .2, .2,
                                          centerline=[[7, 9.27], [20, 5], [33, 9.27]], apply=True)
     assert out["applied"] and out["unconnected"] == 0, out
+
+
+def test_outline_recess(tmp_path):
+    path = write(tmp_path, ENDS)
+    outline = ("(gr_poly (pts(xy 0 0)(xy 17 0)(xy 17 13)(xy 23 13)"
+               "(xy 23 0)(xy 40 0)(xy 40 20)(xy 0 20))")
+    path.write_text(path.read_text().replace("(gr_rect (start 0 0) (end 40 20)", outline))
+    result = board_edit.route(path, grid=.5, nets=["A"])
+    assert result["applied"] and result["length_mm"] > 30
+    report = cli.pcb_drc(server.install(), path)
+    assert not report["counts_by_severity"].get("error") and not report["unconnected_count"]

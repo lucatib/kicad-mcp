@@ -118,8 +118,10 @@ def test_drc_gate_blocks_when_parity_cannot_run(tmp_path, monkeypatch):
     (tmp_path / "io.kicad_sch").write_text("(kicad_sch (unbalanced")
     clean = {"violations": [], "unconnected_items": [], "schematic_parity": []}
     fake_cli(monkeypatch, write=lambda p: p.write_text(json.dumps(clean)))
-    monkeypatch.setattr(fab, "_scratch", lambda name: tmp_path / name)
+    monkeypatch.setattr(fab.tempfile, "tempdir", str(tmp_path))
+    before = set(tmp_path.iterdir())
     gate = fab.drc_gate(INSTALL, b)
+    assert set(tmp_path.iterdir()) == before
     assert gate["ok"] is False
     assert gate["parity_unavailable"]["sheets"] == [str(tmp_path / "io.kicad_sch")]
 
