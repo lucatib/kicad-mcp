@@ -37,7 +37,7 @@ def test_opposite_faces_and_courtyards(tmp_path):
 def test_sheet_grid_and_refusal(tmp_path, monkeypatch):
     p = tmp_path / "demo.kicad_sch"
     p.write_text('(kicad_sch (paper "A4"))')
-    symbols = [SimpleNamespace(reference=f"R{i}", unit=1) for i in range(60)]
+    symbols = [SimpleNamespace(reference=f"R{i}", unit=1, uuid=str(i)) for i in range(60)]
     monkeypatch.setattr(s, "_read_schematic_netlist", lambda *_: {"nets": []})
     monkeypatch.setattr(s.Schematic, "symbols", lambda *_: symbols)
     monkeypatch.setattr(s, "move_symbols", lambda *a, **k: {"written": False, "verification": "failed: ERC"})

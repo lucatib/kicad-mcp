@@ -5,6 +5,24 @@ from pathlib import Path
 
 from . import optimizer, access, pcb_file, parts
 from .errors import ToolInputError
+from .editor import SchematicEditor
+
+
+def grid_axis(start, end, extents, spacing):
+    """Fit rows or columns, keeping each symbol and its fields inside the sheet."""
+    grid = 1.27
+    first = math.ceil((start + extents[0][0] + grid) / grid)
+    last = math.floor((end - extents[-1][1] - grid) / grid)
+    minimum = [math.ceil((a[1] + b[0]) / grid) + 2 for a, b in zip(extents, extents[1:])]
+    spare = last - first - sum(minimum)
+    if spare < 0:
+        return None
+    positions = [first]
+    for i, step in enumerate(minimum):
+        extra = min(max(0, round(spacing/grid)-step), spare // (len(minimum)-i))
+        positions.append(positions[-1] + step + extra)
+        spare -= extra
+    return [v*grid for v in positions]
 
 
 def register(s):
@@ -81,19 +99,15 @@ def register(s):
         symbols = [sym for sym in s.Schematic.load(path).symbols() if not sym.reference.startswith("#")]
         if not symbols:
             return dict(moves=[], applied=False, reason="No movable symbols on this sheet.")
-        editor = optimizer.SchematicEditor.load(path)
+        editor = SchematicEditor.load(path)
         left, top, right, bottom = editor.drawing_area()
         bottom = min(bottom, editor.title_block()[1])
         columns = min(columns, len(symbols))
         rows = math.ceil(len(symbols) / columns)
-        grid = 1.27
-        # Reserve a margin around each origin, and snap inward at page boundaries.
-        x0, y0 = (math.ceil((v+10)/grid) for v in (left, top))
-        dx = min(round(spacing_mm/grid), (math.floor((right-10)/grid)-x0)//max(columns-1, 1))
-        dy = min(round(spacing_mm/grid), (math.floor((bottom-10)/grid)-y0)//max(rows-1, 1))
-        if min(dx, dy) < 1:
-            return dict(moves=[], applied=False, reason="Grid cannot fit in the sheet drawing area.")
-        index = s.symbol_index(s._project_dir_of(path, None))
+        sizes = {}
+        editor._obstacles(s.symbol_index(s._project_dir_of(path, None)), symbol_extents=sizes)
+        widths = [(0, 0)] * columns
+        heights = [(0, 0)] * rows
         nets = {sym.reference: set() for sym in symbols}
         for net in data["nets"]:
             if 1 < len(net["nodes"]) <= 8:
@@ -106,12 +120,17 @@ def register(s):
             symbols.remove(sym)
             recent = nets[sym.reference]
             row, col = divmod(len(moves), columns)
-            pos = [(x0+col*dx)*grid, (y0+row*dy)*grid]
-            if getattr(sym, "lib_id", None):
-                warnings = editor.placement_warnings(index, sym.lib_id, *pos, sym.unit, sym.angle)
-                if warnings:
-                    return dict(moves=[], applied=False, reason=f"{sym.reference}: {warnings[0]}")
-            moves.append(dict(reference=sym.reference, unit=sym.unit, to=pos))
+            l, t, r, b = sizes.get(sym.uuid, (2, 2, 2, 2))
+            widths[col] = max(widths[col][0], l), max(widths[col][1], r)
+            heights[row] = max(heights[row][0], t), max(heights[row][1], b)
+            moves.append(dict(reference=sym.reference, unit=sym.unit))
+        xs = grid_axis(left, right, widths, spacing_mm)
+        ys = grid_axis(top, bottom, heights, spacing_mm)
+        if not xs or not ys:
+            return dict(moves=[], applied=False, reason=f"{columns} columns and {rows} rows cannot fit "
+                        "inside the drawing area. Change columns or use larger paper.")
+        for i, move in enumerate(moves):
+            move["to"] = [xs[i % columns], ys[i // columns]]
         check = s.move_symbols(path, moves, dry_run=not apply, picture=False)
         result = dict(moves=moves, verification=check, applied=bool(check.get("written")))
         if "error" in check or not check.get("verification", "").startswith("passed"):

@@ -340,7 +340,7 @@ class SchematicEditor:
             out.append(f"{lib_id} at ({x:g}, {y:g}) overlaps the title block.")
         return out
 
-    def _obstacles(self, index: SymbolIndex) -> tuple[list[tuple[Box, float]], list[Box]]:
+    def _obstacles(self, index: SymbolIndex, *, symbol_extents=None) -> tuple[list[tuple[Box, float]], list[Box]]:
         """(symbol boxes with their origin y, every box that blocks placement)."""
         anchors: list[tuple[Box, float]] = []
         blockers: list[Box] = []
@@ -386,6 +386,9 @@ class SchematicEditor:
             box = _bounds(pts)
             blockers.append(box)
             anchors.append((box, placed.y))
+            if symbol_extents is not None:
+                symbol_extents[str(sexpr.value(symbol, "uuid", ""))] = (
+                    placed.x-box[0], placed.y-box[1], box[2]-placed.x, box[3]-placed.y)
 
         for wire in sexpr.children(self.tree, "wire"):
             pts_node = sexpr.child(wire, "pts")
