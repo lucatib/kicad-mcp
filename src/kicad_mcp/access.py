@@ -119,6 +119,8 @@ def check_call(fn, args: tuple, kwargs: dict) -> None:
         return  # the call itself is wrong; the tool reports that
     params = bound.arguments
     for name, value in params.items():
+        if name == "source" and fn.__name__ == "extract_firmware_pinout":
+            continue  # inline firmware text
         if name not in PATH_PARAMS:
             continue
         for v in _values(value):

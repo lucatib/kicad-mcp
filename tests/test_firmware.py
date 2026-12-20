@@ -38,3 +38,8 @@ def test_schematic(tmp_path):
     result = s.generate_firmware_pinout(path, "U1", "esp32", blink_net="/LED")
     assert "pinMode(PIN_LED, OUTPUT)" in result.get("content", ""), result
     assert s.extract_firmware_pinout(result["content"])["assignments"] == mapping
+
+def test_inline_pinout_with_root(tmp_path, monkeypatch):
+    from kicad_mcp import access
+    monkeypatch.setattr(access.POLICY, "roots", [tmp_path])
+    assert s.extract_firmware_pinout("#define PIN_LED 4")["assignments"]
