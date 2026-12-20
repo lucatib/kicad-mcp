@@ -1,5 +1,6 @@
 """Evaluate disposable KiCad project copies before publishing any change."""
 import json
+import re
 import shutil
 import tempfile
 from collections import Counter
@@ -86,6 +87,18 @@ def repair(install, index, schematic, unused, apply):
         return result
 
 
+def drc_findings(drc):
+    """The errors of a DRC run, each by its type and the items in it, and its open connections per net."""
+    report = json.loads(Path(drc["report_file"]).read_text(encoding="utf-8"))
+    errors = Counter((v["type"], tuple(sorted((i["description"], i["pos"]["x"], i["pos"]["y"]) for i in v["items"])))
+                     for v in report["violations"] if v["severity"] == "error")
+    opens = Counter()
+    for row in report["unconnected_items"]:
+        net = next((m[1] for m in (re.search(r"\[(.*)\]", i["description"]) for i in row["items"]) if m), "?")
+        opens[net] += 1
+    return errors, opens
+
+
 def score(install, board, fab, unit_cost):
     from . import layout_review as lr
     sch = board.with_suffix(".kicad_sch")
@@ -101,26 +114,54 @@ def score(install, board, fab, unit_cost):
         vias = sum(isinstance(t, api.PCB_VIA) for t in tracks)
         length = sum(t.GetLength()/1e6 for t in tracks if not isinstance(t, api.PCB_VIA))
     placement = lr.metrics(*lr.layout(board), [], 0)
+    error_items, opens = drc_findings(drc)
+    error_types = Counter()
+    for (kind, _), n in error_items.items():
+        error_types[kind] += n
     return dict(errors=drc["counts_by_severity"].get("error", 0),
                 open_connections=drc["unconnected_count"], parity=drc["schematic_parity_count"],
                 erc=len(issues), dfm=len(dfm["problems"])+dfm["drc_errors"],
                 conflicts=len(placement["collisions"])+len(placement["outside_or_keepout"]),
                 warnings=drc["counts_by_severity"].get("warning", 0), vias=vias, length_mm=round(length, 5),
                 hpwl_mm=placement["hpwl_mm"], via_cost=round(unit_cost*vias, 5),
-                types=drc["counts_by_type"], schematic_checked=sch.exists())
+                types=drc["counts_by_type"], error_types=dict(error_types), open_nets=dict(opens),
+                schematic_checked=sch.exists())
 
 
-HARD = ("errors", "open_connections", "parity", "erc", "dfm", "conflicts", "warnings")
+#: What a trial may never have more of, whatever else it improves.
+HARD = ("errors", "open_connections", "parity", "erc", "dfm", "conflicts")
+#: DRC types that refilling zones and rerouting tracks cannot change.
+NOT_COPPER = re.compile(r"silk|text|courtyard|footprint|^lib_|outline|padstack|unresolved|assertion|parity|net_conflict")
 
 
-def better(new, old):
-    if any(new[k] > old[k] for k in HARD) or Counter(new["types"]) - Counter(old["types"]):
-        return False
+def rejection(new, old):
+    """Why trial `new` is no improvement on `old`, or None when it is one.
 
-    def rank(row):
-        return [row[k] for k in HARD] + [row["length_mm"] + row["vias"]*5 +
-                                        row["hpwl_mm"]*.1 + row["via_cost"]]
-    return rank(new) < rank(old)
+    Nothing in HARD may grow, in total, per type of error or per open net. With
+    that kept, fewer of any of them is worth extra warnings; otherwise the
+    warnings may not grow either, and the copper has to get cheaper.
+    """
+    worse = [f"{k} {old[k]} -> {new[k]}" for k in HARD if new[k] > old[k]]
+    worse += [f"new {k} error" for k in Counter(new["error_types"]) - Counter(old["error_types"])]
+    worse += [f"connection opened on {k}" for k in Counter(new["open_nets"]) - Counter(old["open_nets"])]
+    if worse:
+        return "Worse: " + ", ".join(worse)
+    if any(new[k] < old[k] for k in HARD):
+        return None
+    noise = Counter(new["types"]) - Counter(old["types"])
+    if noise:
+        return "No error or open connection less, and more warnings: " + ", ".join(sorted(noise))
+
+    def cost(row):
+        return row["length_mm"] + row["vias"]*5 + row["hpwl_mm"]*.1 + row["via_cost"]
+    if new["warnings"] < old["warnings"] or cost(new) < cost(old):
+        return None
+    return "No cleaner, no shorter"
+
+
+def mendable(row):
+    """Whether refilling or rerouting could take anything off this board's DRC report."""
+    return bool(row["open_connections"] or any(not NOT_COPPER.search(t) for t in row["types"]))
 
 
 def optimize(install, board, iterations, place, nets, apply, fab, unit_cost, fix_only=False):
@@ -134,6 +175,8 @@ def optimize(install, board, iterations, place, nets, apply, fab, unit_cost, fix
         work = stage(src, Path(tmp)/"source")
         baseline = best = score(install, work, fab, unit_cost)
         for i in range(iterations):
+            if fix_only and not mendable(best):
+                break
             trial = Path(tmp)/f"trial{i}"
             shutil.copytree(work.parent, trial)
             candidate = trial / src.name
@@ -149,15 +192,24 @@ def optimize(install, board, iterations, place, nets, apply, fab, unit_cost, fix
                     board_edit.route(candidate, nets=nets, grid=(.635, .5, .4, .25)[(i-1)%4],
                                      via_cost=8+i*2, allow_partial=True)
                 current = score(install, candidate, fab, unit_cost)
-                accept = better(current, best)
-                if fix_only:
-                    accept &= any(current[k] < best[k] for k in ("errors", "open_connections", "warnings"))
-                if accept:
+                reason = rejection(current, best)
+                if fix_only and not reason and all(
+                        current[k] >= best[k] for k in ("errors", "open_connections", "warnings")):
+                    reason = "No DRC violation less"
+                history.append(dict(iteration=i, accepted=not reason, metrics=current))
+                if reason:
+                    history[-1]["reason"] = reason
+                else:
                     best, best_data = current, candidate.read_bytes()
-                history.append(dict(iteration=i, accepted=accept, metrics=current))
             except Exception as exc:
                 history.append(dict(iteration=i, accepted=False, failure=str(exc)))
     result = dict(baseline=baseline, best=best, history=history, applied=False)
+    if not history:
+        result["reason"] = ("DRC has nothing to report." if not baseline["types"] else
+                            "Refilling and rerouting cannot change these violations: "
+                            + ", ".join(sorted(baseline["types"])))
+    elif best is baseline:
+        result["reason"] = "No trial was better than the board as it is. The history says why."
     if apply and best_data != initial:
         result.update(publish(src, initial, best_data))
     return result

@@ -205,14 +205,39 @@ def test_step(tmp_path):
     assert mechanical.collisions(objects)[0]["volume_mm3"] == pytest.approx(4)
 
 
-def test_optimizer_order():
-    from kicad_mcp.optimizer import better, HARD
+def _score(**changes):
+    from kicad_mcp.optimizer import HARD
     row = dict.fromkeys(HARD, 0)
-    row.update(length_mm=10, vias=3, hpwl_mm=5, via_cost=0, types={})
-    assert better(dict(row, vias=2), row)
-    assert not better(dict(row, vias=0, errors=1), row)
-    assert not better(dict(row, length_mm=1, types={"short": 1}), row)
+    row.update(length_mm=10, vias=3, hpwl_mm=5, via_cost=0, warnings=0, types={}, error_types={}, open_nets={})
+    return row | changes
 
+
+@pytest.mark.parametrize("new, old", [
+    (dict(vias=2), {}),
+    (dict(warnings=1, types={"silk_overlap": 1}), dict(warnings=2, types={"silk_overlap": 2})),
+    # Connections closed and overlaps gone are worth a few silkscreen warnings.
+    (dict(warnings=5, types={"silk_overlap": 5}), dict(open_connections=5, open_nets={"A": 5}, conflicts=6)),
+    (dict(warnings=2, types={"silk_overlap": 2}), dict(errors=1, types={"clearance": 1}, error_types={"clearance": 1})),
+])
+def test_optimizer_takes(new, old):
+    from kicad_mcp.optimizer import rejection
+    assert rejection(_score(**new), _score(**old)) is None
+
+
+@pytest.mark.parametrize("new, old, why", [
+    (dict(vias=0, errors=1), {}, "errors"),
+    (dict(length_mm=1, warnings=1, types={"silk_overlap": 1}), {}, "silk_overlap"),
+    (dict(length_mm=20), {}, "shorter"),
+    # Fewer opens never pay for an error, nor one kind of error or open net for another.
+    (dict(errors=1), dict(open_connections=9, open_nets={"A": 9}), "errors"),
+    (dict(open_connections=1, open_nets={"A": 1}), dict(errors=9), "open_connections"),
+    (dict(errors=1, types={"shorting_items": 1}, error_types={"shorting_items": 1}),
+     dict(errors=3, types={"clearance": 3}, error_types={"clearance": 3}), "shorting_items"),
+    (dict(open_connections=1, open_nets={"B": 1}), dict(open_connections=3, open_nets={"A": 3}), "B"),
+])
+def test_optimizer_refuses_and_says_why(new, old, why):
+    from kicad_mcp.optimizer import rejection
+    assert why in rejection(_score(**new), _score(**old))
 
 
 @pytest.mark.requires_kicad
@@ -283,6 +308,36 @@ def test_via_arc_lengths(board):
     assert result["via_mm"]["DP"] == pytest.approx(1.6)
     assert result["skew_mm"] == pytest.approx(1.6+3.14159, abs=.001)
 
+
+
+@pytest.mark.requires_kicad
+@pytest.mark.parametrize("flaw", ["none", "silkscreen"])
+def test_auto_fix_drc_leaves_alone_what_rerouting_cannot_mend(board, monkeypatch, flaw):
+    from kicad_mcp import board_edit
+    path = Path(board)
+    text = path.read_text().split('(footprint "Test"')[0]  # outline only: nothing to route, no violation
+    if flaw == "silkscreen":
+        text += '(gr_text "OVER THE EDGE" (at 50 25 0) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))'
+    path.write_text(text + ")")
+    monkeypatch.setattr(board_edit, "route", lambda *a, **k: pytest.fail("nothing here needs rerouting"))
+    result = s.auto_fix_drc(board, apply=True)
+    assert result["history"] == [] and not result["applied"], result
+    assert bool(result["baseline"]["types"]) == (flaw == "silkscreen")
+    assert "reason" in result
+
+
+@pytest.mark.requires_kicad
+def test_requirements_are_placed_and_routed_despite_silkscreen_warnings(tmp_path):
+    """The parts start on top of each other with every connection open."""
+    def part(ref, lib, pins, footprint):
+        return dict(lib_id=f"Device:{lib}", reference=ref, value="1k", footprint=footprint, assignments=pins)
+    r, c = "Resistor_SMD:R_0603_1608Metric", "Capacitor_SMD:C_0603_1608Metric"
+    specs = [part("R1", "R", {"1": "IN", "2": "MID"}, r), part("R2", "R", {"1": "MID", "2": "GND"}, r),
+             part("C1", "C", {"1": "MID", "2": "GND"}, c)]
+    out = s.design_from_requirements(str(tmp_path), "demo", specs, 30, 20, route=True)
+    best = out["optimization"]["best"]
+    assert out["optimization"]["applied"], out["optimization"]
+    assert best["open_connections"] == best["errors"] == best["conflicts"] == 0
 
 
 @pytest.mark.requires_kicad

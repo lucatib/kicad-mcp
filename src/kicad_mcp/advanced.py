@@ -30,7 +30,8 @@ def register(s):
         result = optimize(board, iterations, place, None, apply, fab, via_cost)
         if export:
             best = result["best"]
-            if not any("failure" in row for row in result["history"]) and best["schematic_checked"] and not any(best[k] for k in optimizer.HARD):
+            if not any("failure" in row for row in result["history"]) and best["schematic_checked"] and not any(
+                    best[k] for k in (*optimizer.HARD, "warnings")):
                 result["export"] = s.export_manufacturing(board, panel=False)
             else:
                 result["export_skipped"] = "Review outstanding checks or missing schematic."
@@ -38,7 +39,9 @@ def register(s):
 
     @tool(s.EDIT)
     def auto_fix_drc(board: str, iterations: int = 3, apply: bool = False) -> dict:
-        """Try refilling and rerouting on copies. Publish only a DRC improvement. Never waive violations."""
+        """Refill zones and reroute tracks on copies, for violations that come from copper: shorts, clearances,
+        open connections. Publish only a DRC improvement, never waive violations. Returns at once, with the
+        reason, when there are none or all are of another kind (silkscreen, courtyards, libraries)."""
         return optimize(board, iterations, False, None, apply, "jlcpcb", 0, True)
 
     @tool(s.EDIT)
