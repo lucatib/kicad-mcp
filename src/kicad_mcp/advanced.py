@@ -233,14 +233,14 @@ def register(s):
             p, positive, negative, layer, width_mm, gap_mm, centerline))
 
     @tool(s.EDIT)
-    def via_stitching(board: str, ground: str = "GND", pitch_mm: float = 5, diameter_mm: float = .6,
-                      drill_mm: float = .3, apply: bool = False) -> dict:
+    def via_stitching(board: str, ground: str = "GND", pitch_mm: float = 5, diameter_mm: float | None = None,
+                      drill_mm: float | None = None, apply: bool = False) -> dict:
         """Grid vias in overlapping saved ground fills. Preview or apply after DRC."""
         return pe.edit(s.install(), board, apply, lambda p: pe.holes(p, ground, pitch_mm, diameter_mm, drill_mm))
 
     @tool(s.EDIT)
     def via_fencing(board: str, points: list[list[float]], pitch_mm: float, offset_mm: float = 0,
-                    ground: str = "GND", diameter_mm: float = .6, drill_mm: float = .3,
+                    ground: str = "GND", diameter_mm: float | None = None, drill_mm: float | None = None,
                     apply: bool = False) -> dict:
         """Place a ground via fence along a polyline with signed offset in shared F/B fill."""
         return pe.edit(s.install(), board, apply, lambda p: pe.holes(

@@ -70,12 +70,24 @@ def _stage(install, path, nets, diameter, pitch, edge, gap, clearance, vias,
         obstacles.append(shape)
         owners.append(net)
 
+    silk = api.F_SilkS if top else api.B_SilkS
+
+    def avoid_silk(items):
+        for item in items:
+            if item.IsOnLayer(silk) and (not hasattr(item, "IsVisible") or item.IsVisible()):
+                box = item.GetBoundingBox()
+                block(g.box(box.GetLeft()/1e6, box.GetTop()/1e6,
+                            box.GetRight()/1e6, box.GetBottom()/1e6).buffer(.4))
+
+    avoid_silk(pcb.GetDrawings())
     for fp in pcb.GetFootprints():
         ref = fp.GetReference()
         used.add(ref)
         pads = list(fp.Pads())
         on_side = fp.IsFlipped() != top
         tp = ref.startswith("TP") and len(pads) == 1 and on_side
+        if not tp:
+            avoid_silk([*fp.GraphicalItems(), *fp.GetFields()])
         if on_side and not tp:
             bodies.append(g.box(*be._box(fp)))
         for pad in pads:
@@ -94,7 +106,14 @@ def _stage(install, path, nets, diameter, pitch, edge, gap, clearance, vias,
             elif vias:
                 block(shape, "__top_pad__")
     bodies = g.union_all(bodies)
+    layers = {lid: lid for lid in pcb.GetEnabledLayers().CuStack() if vias or lid == layer_id}
+    for graphic in be._graphic_obstacles(api, pcb, layers):
+        shell, *holes = graphic.geometry
+        block(g.Polygon(shell, holes).buffer(0), None if layer_id in graphic.layers else "__top_pad__")
+    ends = []
     for t in pcb.GetTracks():
+        if vias and not isinstance(t, api.PCB_VIA):
+            ends.extend(g.Point(lr.xy(p)) for p in (t.GetStart(), t.GetEnd()))
         if isinstance(t, api.PCB_VIA):
             block(g.Point(lr.xy(t.GetPosition())).buffer(max(t.GetWidth(api.F_Cu), t.GetWidth(api.B_Cu))/2e6))
     for net, layer, line, width in lr.tracks(api, pcb, all_nets | {""}):
@@ -117,6 +136,7 @@ def _stage(install, path, nets, diameter, pitch, edge, gap, clearance, vias,
                             p = g.Point(x+(i+.5)*step, y+(j+.5)*step)
                             if safe.covers(p):
                                 candidates[net].append((2, p, None))
+    endpoints = g.STRtree(ends)
     tree = g.STRtree(obstacles)
 
     def clear(shape, net, through=False):
@@ -132,24 +152,29 @@ def _stage(install, path, nets, diameter, pitch, edge, gap, clearance, vias,
     sites, missing, routes, holes, reserved = [], [], [], [], []
     next_id = 1
     def choose(net):
+        size, drill, width = pe.dimensions(pcb, net)
         for kind, source, ref in sorted(candidates[net], key=lambda c: c[0]):
             if kind == 3:
-                if not inner.covers(source.buffer(.3)) or not clear(source.buffer(.3), net, True):
+                via = source.buffer(size/2)
+                if any(source.distance(ends[i]) > 1e-6 for i in
+                       endpoints.query(source, predicate="dwithin", distance=size/2)):
+                    continue
+                if not inner.covers(via) or not clear(via, net, True):
                     continue
                 offsets = [(1, 0), (-1, 0), (0, 1), (0, -1)]
             else:
                 offsets = [(0, 0)]
             for dx, dy in offsets:
-                point = g.Point(source.x+dx*(radius+.7), source.y+dy*(radius+.7))
+                point = g.Point(source.x+dx*(radius+size/2+.4), source.y+dy*(radius+size/2+.4))
                 disk = point.buffer(radius)
                 if not inner.covers(disk) or (not bodies.is_empty and disk.distance(bodies) < gap):
                     continue
-                if any(dist((point.x, point.y), (s["x"], s["y"])) < pitch
+                if any(dist((point.x, point.y), (s["x"], s["y"])) < (pitch if ref else max(pitch, diameter+1))
                        for group in (prior, sites) for s in group):
                     continue
                 shape = disk
                 if kind == 3:
-                    shape = disk.union(source.buffer(.3)).union(g.LineString([source, point]).buffer(.125))
+                    shape = disk.union(via).union(g.LineString([source, point]).buffer(width/2))
                 if not clear(shape, net) or any(shape.distance(prev) < clearance for prev in reserved):
                     continue
                 reserved.append(shape)
@@ -173,9 +198,10 @@ def _stage(install, path, nets, diameter, pitch, edge, gap, clearance, vias,
                     side="top" if top else "bottom", method=("existing", "track", "zone", "via")[kind],
                     probe="flying" if flying else "bed_of_nails")
         if kind == 3:
+            size, drill, width = pe.dimensions(pcb, net)
             site["via"] = [source.x, source.y]
-            routes.append(dict(net=net, layer="B.Cu", points=[site["via"], [point.x, point.y]], width=.25))
-            holes.append(dict(net=net, x=source.x, y=source.y, diameter=.6, drill=.3))
+            routes.append(dict(net=net, layer="B.Cu", points=[site["via"], [point.x, point.y]], width=width))
+            holes.append(dict(net=net, x=source.x, y=source.y, diameter=size, drill=drill))
         sites.append(site)
 
     new = [s for s in sites if s["method"] != "existing"]

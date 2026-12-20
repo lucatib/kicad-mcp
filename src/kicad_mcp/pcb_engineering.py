@@ -76,11 +76,23 @@ def plane(api, pcb, net, layer):
                         if z.GetNetname() == net and z.HasFilledPolysForLayer(layer)])
 
 
-def holes(path, net, pitch, diameter, drill, fence=None, offset=0):
+def dimensions(pcb, net):
+    settings = pcb.GetDesignSettings()
+    rule = board_edit._rule(settings.m_NetSettings.GetEffectiveNetClass(net))
+    drill = max(rule.via_drill, settings.m_MinThroughDrill / 1e6)
+    diameter = max(rule.via_diameter, settings.m_ViasMinSize / 1e6,
+                   drill + 2 * settings.m_ViasMinAnnularWidth / 1e6)
+    return diameter, drill, max(rule.width, settings.m_TrackMinWidth / 1e6)
+
+
+def holes(path, net, pitch, diameter=None, drill=None, fence=None, offset=0):
+    api, pcb = pcb_file._pcbnew(), pcb_file.load(path)
+    size, bore, _ = dimensions(pcb, net)
+    diameter = size if diameter is None else diameter
+    drill = bore if drill is None else drill
     positive(pitch, diameter, drill)
     if pitch <= diameter or drill >= diameter:
         raise ToolInputError("Require pitch > diameter > drill.")
-    api, pcb = pcb_file._pcbnew(), pcb_file.load(path)
     region = plane(api, pcb, net, api.F_Cu).intersection(plane(api, pcb, net, api.B_Cu))
     if region.is_empty:
         raise ToolInputError("Refill overlapping front and back ground zones first.")
@@ -116,7 +128,7 @@ def ground(path, net, layers, pitch):
         if layer not in existing:
             copper.add_zone(path, net, [layer], inset=.3, remove_islands="always")
     copper.fill_zones(path)
-    result = holes(path, net, pitch, .6, .3) if pitch else {}
+    result = holes(path, net, pitch) if pitch else {}
     copper.fill_zones(path)
     return dict(existing=existing, stitching=result)
 

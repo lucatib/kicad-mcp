@@ -76,3 +76,11 @@ def test_top_opt_in(tmp_path):
     assert result["sites"][-1]["side"] == "top"
     again = s.place_bottom_test_points(str(p), allow_top=True)
     assert again["added"] == 0 and again["top_flying"] == 1
+
+def test_probe_courtyards(tmp_path):
+    p = make_board(tmp_path)
+    p.write_text(p.read_text().replace(" 20)", " 16.4)").replace("(size 2 2)(drill 1)", "(size 1 1)(drill 0.5)"))
+    result = s.place_bottom_test_points(str(p), pitch_mm=1.27)
+    a, b = result["sites"]
+    assert abs(a["x"] - b["x"]) >= 1.4
+    assert not result["errors"]
