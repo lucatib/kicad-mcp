@@ -125,6 +125,7 @@ def score(install, board, fab, unit_cost):
                 warnings=drc["counts_by_severity"].get("warning", 0), vias=vias, length_mm=round(length, 5),
                 hpwl_mm=placement["hpwl_mm"], via_cost=round(unit_cost*vias, 5),
                 types=drc["counts_by_type"], error_types=dict(error_types), open_nets=dict(opens),
+                error_items={json.dumps(item): n for item, n in error_items.items()},
                 schematic_checked=sch.exists())
 
 
@@ -144,6 +145,8 @@ def rejection(new, old):
     worse = [f"{k} {old[k]} -> {new[k]}" for k in HARD if new[k] > old[k]]
     worse += [f"new {k} error" for k in Counter(new["error_types"]) - Counter(old["error_types"])]
     worse += [f"connection opened on {k}" for k in Counter(new["open_nets"]) - Counter(old["open_nets"])]
+    if Counter(new.get("error_items", {})) - Counter(old.get("error_items", {})):
+        worse.append("new DRC error on different items")
     if worse:
         return "Worse: " + ", ".join(worse)
     if any(new[k] < old[k] for k in HARD):
@@ -203,6 +206,9 @@ def optimize(install, board, iterations, place, nets, apply, fab, unit_cost, fix
                     best, best_data = current, candidate.read_bytes()
             except Exception as exc:
                 history.append(dict(iteration=i, accepted=False, failure=str(exc)))
+    # Detailed item signatures are internal to acceptance and can be large.
+    for metrics in [baseline, *(row["metrics"] for row in history if "metrics" in row)]:
+        metrics.pop("error_items", None)
     result = dict(baseline=baseline, best=best, history=history, applied=False)
     if not history:
         result["reason"] = ("DRC has nothing to report." if not baseline["types"] else

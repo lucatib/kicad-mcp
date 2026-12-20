@@ -110,3 +110,30 @@ def test_wirelength_regression():
              "C1": ((13, 10), g.box(12, 9, 14, 11), True, [("A", (13, 10))])}
     out = lr.propose(parts, g.box(0, 0, 25, 25), [], 1, .2)
     assert out["after"]["hpwl_mm"] <= out["before"]["hpwl_mm"] or out["reason"]
+
+
+@pytest.mark.requires_kicad
+def test_unresolved_footprint_leaves_no_project(tmp_path):
+    part = dict(lib_id="Device:R", reference="R1", assignments={"1": "IN"},
+                footprint="Resistor_SMD:NoSuchFootprint")
+    result = s.design_from_requirements(str(tmp_path), "bad", [part], 40, 30)
+    assert "R1" in result.get("message", "") and not list(tmp_path.iterdir())
+
+
+def test_new_short_does_not_replace_an_old_one():
+    from test_design_workflow import _score
+    before = _score(errors=1, error_items={"short on A": 1}, conflicts=1)
+    after = _score(errors=1, error_items={"short on B": 1})
+    assert optimizer.rejection(after, before)
+
+
+@pytest.mark.requires_kicad
+def test_layout_uses_embedded_symbol_size(tmp_path, monkeypatch):
+    from kicad_mcp import editor
+    project = s.create_project(str(tmp_path), "large")
+    p = project["schematic"]
+    s.add_symbol_to_schematic(p, lib_id="Device:R", reference="R1", assignments={}, x=80, y=80)
+    monkeypatch.setattr(editor, "_local_points", lambda *a, **k: [(-22, -22), (22, 22)])
+    monkeypatch.setattr(s, "move_symbols", lambda *a, **k: {"written": False, "verification": "passed"})
+    result = s.auto_layout_schematic(p)
+    assert result.get("moves") and min(result["moves"][0]["to"]) >= 22 + editor.PAGE_INSET, result

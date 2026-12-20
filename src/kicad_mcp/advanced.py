@@ -181,6 +181,9 @@ def register(s):
             if added.get("unmatched_assignments"):
                 raise ToolInputError(f"Unknown pins on {part['reference']}: {added['unmatched_assignments']}")
         project["sync"] = checked(s.update_board_from_schematic(project["schematic"], project["board"]))
+        sync = project["sync"]
+        if sync["without_footprint"] or sync["unresolved"]:
+            raise ToolInputError(f"Missing footprints: {sync['without_footprint'] + sync['unresolved']}")
         if route:
             project["optimization"] = checked(auto_design_optimize(project["board"], apply=True))
         return project
