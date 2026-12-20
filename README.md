@@ -297,6 +297,7 @@ before a tool changes or removes what a design already has.
 | Generation | `create_pinout_schematic` (MCU sheet from a firmware pin map) |
 | Libraries | `list_symbol_libraries`, `search_symbols`, `get_symbol_pins`, `create_library_symbol`, `search_footprints`, `get_library_footprint`, `create_library_footprint`, `check_datasheet_pins` (pins and pads against the datasheet's pin table) |
 | Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included), `import_orcad` (Capture `.DSN` and Layout `.MAX` to a KiCad project, checked net by net), `import_pdf` (a schematic PDF from any CAD program to a KiCad project), `import_image` and `import_pdf_image` (a schematic picture or scanned PDF to a KiCad project) |
+| Board photography | `board_scan_guide`, `start_board_scan`, `board_scan_status`, `capture_board_face`, `review_board_face`, `stop_board_scan` (a phone streams RTMP; the sharpest frame of each burst, reviewed, becomes the face's picture) |
 | Escape hatch | `run_kicad_script` (stdio only, unless `--allow-script`) |
 
 Resources: `kicad://status`, `kicad://templates`, `kicad://fab-capabilities`,
@@ -434,6 +435,33 @@ back as an image with `needs_reading`; the AI client reads it and calls again
 with `circuit` (each part's designator, value and pins with their nets), and
 those pages are drawn as boxes joined by net labels. The report's `reading`
 says which way each page was read. OCR'd values and names deserve a check.
+
+### Photographing a board from a phone
+
+A phone streams video to the computer over RTMP; FFmpeg decodes 5 frames a
+second and the server keeps, from each burst of 5, the sharpest (variance of
+the Laplacian on the central half). Local (stdio) sessions only.
+
+- On the computer: FFmpeg (`winget install Gyan.FFmpeg`, `brew install
+  ffmpeg`, `sudo apt install ffmpeg`, or `KICAD_MCP_FFMPEG`) and
+  `pip install -e ".[image]"`. Allow inbound TCP 1935 on the private network
+  only; nothing changes firewall rules for you.
+- On the phone: any RTMP publisher, such as Larix Broadcaster (iOS and
+  Android) or AnyCamera RTMP Streamer (iOS). Stream to the `destination`
+  `start_board_scan` returns (`rtmp://<address>:1935/live/iphone`).
+- For the best pictures: rear main or telephoto camera, 4K H.264 at
+  25-40 Mbit/s, keyframe 1 s, audio, overlays and stabilisation off. Phone on
+  a stand, parallel to the board and square above it; diffuse light from two
+  sides, no flash; focus and exposure locked; a ruler in the board plane for
+  the scale. `board_scan_guide` gives the full checklist.
+
+Then `capture_board_face` for `front`, check the preview, and
+`review_board_face` to accept it with `scale_points` and `length_mm`; flip
+the board and do `back`; `stop_board_scan` releases the port. Accepted faces
+are `front-001.png`, `back-001.png` (a retake adds `-002`, never overwrites)
+and `manifest.json` in a `board-scan-<time>` folder. A score only ranks a
+burst: glare can score well on unreadable markings, so look before accepting.
+RTMP is unencrypted: use a trusted private network.
 
 ### Importing into an existing project
 

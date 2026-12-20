@@ -79,7 +79,9 @@ mcp = MCPServer(
         "To tidy a drawn schematic sheet: schematic_audit, then redraw_nets or move_symbols. "
         "To finish a routed board: add_teardrops, tune_length. To see what changed between "
         "two revisions (files or git revisions) use diff_revisions. "
-        "New projects start with create_project."
+        "New projects start with create_project. "
+        "To photograph a real board from a phone, show board_scan_guide, then start_board_scan, "
+        "capture_board_face and review_board_face for each face, and stop_board_scan."
     ),
 )
 
@@ -273,6 +275,8 @@ def kicad_status() -> dict:
 
     out["freerouting"] = freerouting.status()
     out["ngspice"] = analysis.find_ngspice()
+    from . import board_scan  # noqa: PLC0415
+    out["ffmpeg"] = board_scan.find_ffmpeg()
     out["kikit"] = fab.find_kikit()
     out["parts_providers"] = {
         name: ("ready" if ok else "not configured: " + parts.REMEDY[name])
@@ -284,6 +288,7 @@ def kicad_status() -> dict:
         "schematic_ipc": False,
         "freerouting": out["freerouting"]["installed"] is not None,
         "spice": out["ngspice"] is not None,
+        "board_scan": out["ffmpeg"] is not None,
         "panelize": out["kikit"] is not None,
     }
     out["notes"] = [
@@ -1327,6 +1332,82 @@ def simulate_spice(schematic: str, analysis_command: str | None = None, probes: 
     `schematic_control`); elsewhere it is dropped (`schematic_control_ignored`).
     """
     return analysis.simulate(install(), schematic, analysis_command, probes, points, timeout)
+
+
+# --- board photography ---------------------------------------------------------------
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def board_scan_guide() -> dict:
+    """How to photograph a board live from a phone: what to install on the computer and the phone, the stream
+    settings, and how to light and frame the board for the sharpest, most readable pictures. Show it to the
+    operator before start_board_scan."""
+    from . import board_scan  # noqa: PLC0415
+    return {**board_scan.guide(), "ffmpeg": board_scan.find_ffmpeg(),
+            "steps": ["start_board_scan", "board_scan_status (until streaming)", "capture_board_face",
+                      "review_board_face (accept, with scale)", "the other face", "stop_board_scan"]}
+
+
+@mcp.tool(annotations=ADD)
+@tool_result
+def start_board_scan(output_dir: str, local_address: str | None = None, port: int = 1935,
+                     duration_s: float = 1800) -> dict:
+    """Listen for a phone's RTMP stream to photograph a board's faces (local sessions only).
+
+    FFmpeg listens on `local_address` (default: this computer's LAN address) and `port`; the phone
+    publishes to the returned `destination` (rtmp://<address>:1935/live/iphone). Pictures go to a new
+    board-scan-<time> folder in `output_dir`. Returns at once, listening; `setup` says what to install
+    and how to get the best pictures. The session ends after `duration_s` or stop_board_scan. Changes
+    no schematic or board. RTMP is unencrypted: use a trusted private network.
+    """
+    from . import board_scan  # noqa: PLC0415
+    return board_scan.start(output_dir, local_address, port, duration_s)
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def board_scan_status(session_id: str, preview: bool = False):
+    """State of a board scan (listening, streaming, stale, stopped, error), decoded dimensions, frame age,
+    sample rate, the last error and the decoder's last messages. `preview` adds a reduced JPEG of the
+    newest frame, to check framing and light before capturing."""
+    from . import board_scan  # noqa: PLC0415
+    out = board_scan.status(session_id)
+    shot = board_scan.preview(session_id) if preview else None
+    return [out, Image(data=shot[0], format="jpeg")] if shot else out
+
+
+@mcp.tool(annotations=ADD)
+@tool_result
+def capture_board_face(session_id: str, face: str):
+    """Capture one face ("front" or "back"): a fresh burst of 5 frames, the sharpest kept at full
+    resolution as a candidate, with its score, the burst's scores, warnings (clipped_highlights, dark,
+    motion) and a reduced preview. Nothing is saved until review_board_face accepts it; a new capture
+    replaces the previous candidate."""
+    from . import board_scan  # noqa: PLC0415
+    out, jpeg = board_scan.capture_with_preview(session_id, face)
+    return [out, Image(data=jpeg, format="jpeg")]
+
+
+@mcp.tool(annotations=ADD)
+@tool_result
+def review_board_face(session_id: str, candidate_id: str, accept: bool,
+                      scale_points: list[list[float]] | None = None, length_mm: float | None = None) -> dict:
+    """Accept or discard a captured candidate. Accepted, it becomes <face>-NNN.png (earlier pictures are
+    kept) and the face's active revision in manifest.json. `scale_points` [[x, y], [x, y]] are two points
+    in full-resolution pixels a known `length_mm` apart on the board plane (a ruler's ends): they give
+    mm_per_px. Accept only when the smallest markings are readable: a score only ranks a burst."""
+    from . import board_scan  # noqa: PLC0415
+    return board_scan.review(session_id, candidate_id, accept, scale_points, length_mm)
+
+
+@mcp.tool(annotations=OUTPUT)
+@tool_result
+def stop_board_scan(session_id: str) -> dict:
+    """Stop a board scan: end FFmpeg, release the port, drop unreviewed candidates. Returns the manifest,
+    the accepted face pictures and the faces still missing or without a scale. Safe to call twice."""
+    from . import board_scan  # noqa: PLC0415
+    return board_scan.stop(session_id)
 
 
 # --- projects ------------------------------------------------------------

@@ -1,0 +1,652 @@
+"""Live board photography: a phone streams RTMP, the server keeps the sharpest frame of a burst.
+
+    phone (e.g. AnyCamera RTMP Streamer) -> private LAN -> FFmpeg in RTMP listen mode
+        -> 5 frames a second, lossless BMP on a pipe -> newest frame kept
+        -> capture: a fresh burst of 5, ranked by the variance of the Laplacian
+        -> operator review -> front-NNN.png / back-NNN.png and manifest.json
+
+A sharpness score only ranks a burst: glare and silkscreen edges can score well
+while markings stay unreadable, so every candidate is reviewed before it is
+kept. Capture changes no schematic or board. Local (stdio) sessions only: the
+listener is unencrypted RTMP and takes whatever a publisher on the network sends.
+"""
+from __future__ import annotations
+
+import atexit
+import ipaddress
+import json
+import math
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import uuid
+from collections import deque
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import access
+from .errors import ToolInputError
+
+SCHEMA = 1
+FACES = ("front", "back")
+APP, STREAM = "live", "iphone"
+SAMPLE_HZ = 5
+BURST = 5
+BURST_TIMEOUT_S = 3.0
+FIRST_FRAME_S = 60
+STALE_S = 5.0
+MAX_LONG, MAX_SHORT = 3840, 2160
+WORKING_WIDTH = 1280      # sharpness is measured at one scale throughout a burst
+PREVIEW_WIDTH = 1600
+_INSTALL_REMEDY = ("Install FFmpeg (Windows: winget install Gyan.FFmpeg; macOS: brew install ffmpeg; "
+                   "Debian: apt install ffmpeg) or set KICAD_MCP_FFMPEG to its executable.")
+
+
+def guide(destination: str = f"rtmp://<this computer's LAN address>:1935/{APP}/{STREAM}",
+          port: int = 1935) -> dict:
+    """How to set up the computer and the phone, and how to get the sharpest, most readable pictures."""
+    return {
+        "computer": [
+            "FFmpeg: Windows `winget install Gyan.FFmpeg`, macOS `brew install ffmpeg`, "
+            "Debian/Ubuntu `sudo apt install ffmpeg` (or set KICAD_MCP_FFMPEG to its executable).",
+            'OpenCV for the server: pip install -e ".[image]".',
+            f"Allow inbound TCP {port} on the private network only (Windows asks the first time FFmpeg "
+            "listens: tick Private, not Public). Nothing changes firewall rules automatically.",
+            "Connect the computer by cable or 5 GHz Wi-Fi, on the same network as the phone.",
+        ],
+        "phone_app": [
+            "Any RTMP publisher works. Larix Broadcaster (free, iOS and Android) streams RTMP and SRT in "
+            "4K H.264; AnyCamera RTMP Streamer (iOS) also works.",
+            f"Add a connection with URL {destination}; apps that ask separately take server "
+            f"rtmp://<address>:{port}/{APP} and stream key {STREAM}.",
+        ],
+        "stream_settings": [
+            "Rear main camera (1x), or the 2x/3x telephoto from further away: less distortion at the edges.",
+            "Resolution 3840 x 2160 (4K); 1920 x 1080 if frames stall on a slow network.",
+            "Codec H.264, not HEVC; 25 or 30 fps; keyframe interval 1 s.",
+            "Bitrate 25-40 Mbit/s at 4K, 10-15 Mbit/s at 1080p: low bitrate blurs fine silkscreen first.",
+            "Audio off, overlays and watermarks off, video stabilisation off (it resamples the picture).",
+            "Keep the phone from locking its screen while streaming.",
+        ],
+        "taking_the_picture": [
+            "Put the phone on a stand or tripod, lens parallel to the board, square above its centre: "
+            "a tilted view distorts the scale.",
+            "Fill the frame with the whole board, with a small margin; the central half is what is scored.",
+            "Diffuse light: two lamps at about 45 degrees on either side, or daylight from a window; "
+            "never the phone's flash or a single lamp straight above (glare on solder mask and pads).",
+            "Tap and hold on the board to lock focus and exposure, so they do not hunt between frames.",
+            "Lay a ruler, or a part of known size, in the board plane; give its two ends and the length "
+            "as scale_points and length_mm when you accept the face. Re-measure after any zoom or move.",
+            "Wait until board_scan_status shows a steady stream, keep still, then capture_board_face. "
+            "Look at the preview at full size: accept only when the smallest markings are readable.",
+            "Flip the board for the back without moving the phone, keeping the same orientation "
+            "(e.g. connector to the left), so the faces line up later.",
+        ],
+    }
+
+
+def _cv():
+    try:
+        import cv2  # noqa: PLC0415
+        import numpy as np  # noqa: PLC0415
+    except ImportError as exc:
+        raise ToolInputError("OpenCV is not installed, so frames cannot be ranked.",
+                             remedy='Install the image extra: pip install -e ".[image]".') from exc
+    return cv2, np
+
+
+def find_ffmpeg() -> str | None:
+    return os.environ.get("KICAD_MCP_FFMPEG") or shutil.which("ffmpeg")
+
+
+# --- image quality -------------------------------------------------------------------
+
+
+def _gray(img):
+    cv2, _ = _cv()
+    return img if img.ndim == 2 else cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+
+def sharpness(img) -> float:
+    """Variance of the Laplacian of the central region (half of each side), where the board is framed."""
+    cv2, _ = _cv()
+    g = _gray(img)
+    h, w = g.shape
+    g = g[h // 4: h - h // 4, w // 4: w - w // 4]
+    if g.shape[1] > WORKING_WIDTH // 2:
+        f = (WORKING_WIDTH // 2) / g.shape[1]
+        g = cv2.resize(g, (WORKING_WIDTH // 2, max(1, round(g.shape[0] * f))), interpolation=cv2.INTER_AREA)
+    return float(cv2.Laplacian(g, cv2.CV_64F).var())
+
+
+def rank(frames) -> tuple[int, list[float]]:
+    """Index of the sharpest frame (the newest on a tie) and every frame's score."""
+    scores = [sharpness(f) for f in frames]
+    best = max(range(len(scores)), key=lambda i: (scores[i], i))
+    return best, scores
+
+
+def warnings(frames, scores) -> list[str]:
+    """What may spoil the picture although it scores well."""
+    _, np = _cv()
+    g = _gray(frames[max(range(len(scores)), key=lambda i: (scores[i], i))])
+    out = []
+    if float(np.mean(g >= 250)) > 0.01:
+        out.append("clipped_highlights")
+    if float(np.mean(g)) < 40:
+        out.append("dark")
+    if len(scores) > 1 and max(scores) > 2.5 * max(min(scores), 1e-9):
+        out.append("motion")
+    return out
+
+
+def scale(points, length_mm: float, size: tuple[int, int]) -> float:
+    """Millimetres per pixel from two points [[x, y], [x, y]] a known distance apart on the board."""
+    w, h = size
+    try:
+        (x1, y1), (x2, y2) = [(float(p[0]), float(p[1])) for p in points]
+    except (TypeError, ValueError, IndexError) as exc:
+        raise ToolInputError("scale_points must be two points [[x, y], [x, y]] in image pixels.") from exc
+    if not all(0 <= x < w and 0 <= y < h for x, y in ((x1, y1), (x2, y2))):
+        raise ToolInputError(f"A scale point lies outside the {w} x {h} image.",
+                             remedy="Give pixel coordinates of the full-resolution picture.")
+    if not (isinstance(length_mm, (int, float)) and math.isfinite(length_mm) and length_mm > 0):
+        raise ToolInputError("length_mm must be a positive length in millimetres.")
+    dist = math.hypot(x2 - x1, y2 - y1)
+    if dist < 20:
+        raise ToolInputError("The scale points are closer than 20 pixels: the scale would be imprecise.",
+                             remedy="Pick two points far apart, such as the ends of a ruler on the board plane.")
+    return length_mm / dist
+
+
+def read_bmp_frames(stream):
+    """Decoded frames from a stream of concatenated BMP files (FFmpeg's image2pipe)."""
+    cv2, np = _cv()
+    while True:
+        head = _read_exactly(stream, 14)
+        if head is None:
+            return
+        if head[:2] != b"BM":
+            raise ValueError("the decoder sent something that is not a BMP frame")
+        size = int.from_bytes(head[2:6], "little")
+        rest = _read_exactly(stream, size - 14)
+        if rest is None:
+            return
+        img = cv2.imdecode(np.frombuffer(head + rest, np.uint8), cv2.IMREAD_COLOR)
+        if img is not None:
+            yield img
+
+
+def _read_exactly(stream, n: int) -> bytes | None:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = stream.read(n - len(buf))
+        if not chunk:
+            return None
+        buf += chunk
+    return bytes(buf)
+
+
+def _jpeg(img, width: int = PREVIEW_WIDTH) -> tuple[bytes, tuple[int, int]]:
+    cv2, _ = _cv()
+    h, w = img.shape[:2]
+    if w > width:
+        img = cv2.resize(img, (width, round(h * width / w)), interpolation=cv2.INTER_AREA)
+    ok, data = cv2.imencode(".jpg", img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+    return data.tobytes(), (img.shape[1], img.shape[0])
+
+
+# --- storage -------------------------------------------------------------------------
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    temp = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(temp, path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+class Store:
+    """Accepted faces: immutable numbered PNGs, and a manifest replaced only after an image is written."""
+
+    def __init__(self, folder: Path):
+        self.folder = Path(folder)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        self.manifest = self.folder / "manifest.json"
+        if self.manifest.is_file():
+            self.data = json.loads(self.manifest.read_text(encoding="utf-8"))
+        else:
+            self.data = {"schema": SCHEMA, "faces": {f: [] for f in FACES}, "active": {}}
+
+    def accept(self, face: str, img, score: float, warnings: list[str], mm_per_px: float | None) -> dict:
+        cv2, _ = _cv()
+        revisions = self.data["faces"][face]
+        revision = max((r["revision"] for r in revisions), default=0) + 1
+        name = f"{face}-{revision:03d}.png"
+        path = self.folder / name
+        while path.exists():  # never overwrite an earlier picture
+            revision += 1
+            name = f"{face}-{revision:03d}.png"
+            path = self.folder / name
+        ok, png = cv2.imencode(".png", img)
+        if not ok:
+            raise ToolInputError("The picture could not be encoded as PNG.")
+        _write_atomic(path, png.tobytes())
+        row = {"face": face, "revision": revision, "file": name,
+               "captured": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+               "dimensions": [int(img.shape[1]), int(img.shape[0])], "score": round(score, 2),
+               "warnings": warnings, "mm_per_px": mm_per_px}
+        data = json.loads(json.dumps(self.data))
+        data["faces"][face].append(row)
+        data["active"][face] = revision
+        _write_atomic(self.manifest, (json.dumps(data, indent=2) + "\n").encode("utf-8"))
+        self.data = data
+        return row
+
+    def active(self) -> dict[str, dict]:
+        out = {}
+        for face, revision in self.data["active"].items():
+            out[face] = next(r for r in self.data["faces"][face] if r["revision"] == revision)
+        return out
+
+
+# --- the session ---------------------------------------------------------------------
+
+
+class Session:
+    def __init__(self, folder: Path, address: str, port: int, duration_s: float, ffmpeg: str):
+        self.id = uuid.uuid4().hex[:12]
+        self.folder = folder
+        self.address, self.port = address, port
+        host = f"[{address}]" if ":" in address else address
+        self.destination = f"rtmp://{host}:{port}/{APP}/{STREAM}"
+        self.ffmpeg = ffmpeg
+        self.store = Store(folder)
+        self.started = time.monotonic()
+        self.deadline = self.started + duration_s
+        self.lock = threading.Condition()
+        self.state = "listening"
+        self.error: str | None = None
+        self.diagnostics: deque[str] = deque(maxlen=40)
+        self.newest = None
+        self.newest_at = 0.0
+        self.connection = 0           # a new publisher connection starts a new one
+        self.frames = 0
+        self.rate: deque[float] = deque(maxlen=25)
+        self.burst: list | None = None
+        self.candidate: dict | None = None
+        self.proc: subprocess.Popen | None = None
+        self.stopping = False
+        self.listen_since = 0.0
+        self.supervisor = threading.Thread(target=self._supervise, name=f"board-scan-{self.id}", daemon=True)
+
+    # decoder ---------------------------------------------------------------
+    def _command(self) -> list[str]:
+        url = f"rtmp://{'[' + self.address + ']' if ':' in self.address else self.address}:{self.port}/{APP}/{STREAM}"
+        long_side, short_side = MAX_LONG, MAX_SHORT
+        box = (f"scale=w='min(iw,if(gt(iw,ih),{long_side},{short_side}))'"
+               f":h='min(ih,if(gt(iw,ih),{short_side},{long_side}))':force_original_aspect_ratio=decrease")
+        return [self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "warning",
+                "-listen", "1", "-timeout", str(FIRST_FRAME_S), "-i", url,
+                "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", f"fps={SAMPLE_HZ},{box}",
+                "-f", "image2pipe", "-c:v", "bmp", "-pix_fmt", "bgr24", "pipe:1"]
+
+    def _launch(self) -> None:
+        self.proc = subprocess.Popen(self._command(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE, bufsize=0,
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        self.listen_since = time.monotonic()
+        proc = self.proc
+        threading.Thread(target=self._drain, args=(proc,), daemon=True).start()
+        threading.Thread(target=self._read, args=(proc,), daemon=True).start()
+
+    def _drain(self, proc) -> None:
+        for raw in iter(proc.stderr.readline, b""):
+            line = raw.decode("utf-8", "replace").strip()
+            if line:
+                with self.lock:
+                    self.diagnostics.append(line[:300])
+
+    def _read(self, proc) -> None:
+        connected = False
+        try:
+            for img in read_bmp_frames(proc.stdout):
+                now = time.monotonic()
+                with self.lock:
+                    if proc is not self.proc:
+                        return
+                    if not connected:
+                        connected = True
+                        self.connection += 1
+                        self.state, self.error = "streaming", None
+                    self.newest, self.newest_at = img, now
+                    self.frames += 1
+                    self.rate.append(now)
+                    if self.burst is not None and self.burst[0] == self.connection:
+                        self.burst[1].append(img)
+                    self.lock.notify_all()
+        except ValueError as exc:
+            with self.lock:
+                self.error = str(exc)
+
+    def _supervise(self) -> None:
+        self._launch()
+        while True:
+            time.sleep(0.25)
+            with self.lock:
+                if self.stopping:
+                    return
+                now = time.monotonic()
+                if now >= self.deadline:
+                    self.error = "The session reached its duration and was stopped."
+                    break
+                exited = self.proc is not None and self.proc.poll() is not None
+                if self.state == "streaming" and (now - self.newest_at > STALE_S or exited):
+                    self._go_stale("The stream stopped: no frame for "
+                                   f"{STALE_S:.0f} s." if not exited else "The publisher disconnected.")
+                    exited = True
+                elif self.state in ("listening", "stale") and exited:
+                    self.error = self._listen_failure()
+                if not exited:
+                    continue
+                if _bind_error(self.diagnostics):
+                    self.state = "error"
+                    self.error = f"Port {self.port} on {self.address} is in use by another program."
+                    break
+                self._reap()
+            self._launch()  # listen again: the phone must publish again
+        with self.lock:
+            self._reap()
+            self.state = "stopped"
+
+    def _listen_failure(self) -> str:
+        tail = " ".join(self.diagnostics)
+        if "codec" in tail.lower() or "decoder" in tail.lower():
+            return ("The publisher's video codec is not supported. Choose H.264 in the streaming app. "
+                    "Decoder said: " + tail[-300:])
+        return (f"No publisher connected within {FIRST_FRAME_S} s; listening again. Check the phone streams "
+                f"to {self.destination}, both devices are on the same network, and inbound TCP {self.port} "
+                "is allowed. A timeout alone does not prove a firewall block.")
+
+    def _go_stale(self, why: str) -> None:
+        self.state, self.error = "stale", why + f" Publish to {self.destination} again."
+        self.newest = None
+        self.candidate = None   # its frames came from a connection that is gone
+        if self.burst is not None:
+            self.burst[1].clear()
+        self.lock.notify_all()
+
+    def _reap(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+        for pipe in (proc.stdout, proc.stderr):
+            try:
+                pipe.close()
+            except OSError:
+                pass
+
+    # operations ------------------------------------------------------------
+    def status(self) -> dict:
+        now = time.monotonic()
+        with self.lock:
+            out = {"session_id": self.id, "state": self.state, "destination": self.destination,
+                   "folder": str(self.folder), "expires_in_s": max(0, round(self.deadline - now)),
+                   "frames_decoded": self.frames, "last_error": self.error,
+                   "accepted": {f: r["file"] for f, r in self.store.active().items()}}
+            if self.newest is not None:
+                h, w = self.newest.shape[:2]
+                out["dimensions"] = [int(w), int(h)]
+                out["frame_age_s"] = round(now - self.newest_at, 2)
+            if len(self.rate) > 1:
+                span = self.rate[-1] - self.rate[0]
+                out["sample_rate_hz"] = round((len(self.rate) - 1) / span, 2) if span > 0 else None
+            if self.diagnostics:
+                out["decoder_log"] = list(self.diagnostics)[-5:]
+            return out
+
+    def preview(self):
+        with self.lock:
+            img = self.newest
+        return _jpeg(img) if img is not None else None
+
+    def capture(self, face: str) -> tuple[dict, bytes]:
+        if face not in FACES:
+            raise ToolInputError(f"face must be front or back, not {face!r}.")
+        with self.lock:
+            if self.state != "streaming":
+                raise ToolInputError(f"Nothing to capture: the session is {self.state}.",
+                                     remedy=self.error or f"Start streaming to {self.destination}.")
+            if self.burst is not None:
+                raise ToolInputError("A capture is already running in this session.",
+                                     remedy="Wait for it to finish, then capture again.")
+            self.burst = (self.connection, [])
+            end = time.monotonic() + BURST_TIMEOUT_S
+            try:
+                while len(self.burst[1]) < BURST and self.state == "streaming":
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        break
+                    self.lock.wait(left)
+                frames, connection = list(self.burst[1]), self.burst[0]
+                if self.state != "streaming" or connection != self.connection:
+                    raise ToolInputError("The stream was interrupted during the burst; nothing was captured.",
+                                         remedy=f"Publish to {self.destination} again and capture again.")
+            finally:
+                self.burst = None
+        if len(frames) < BURST:
+            raise ToolInputError(f"Only {len(frames)} of {BURST} frames arrived in {BURST_TIMEOUT_S:.0f} s.",
+                                 remedy="Check the network and the phone's bitrate, or lower the resolution.")
+        best, scores = rank(frames)
+        img = frames[best]
+        notes = warnings(frames, scores)
+        jpeg, size = _jpeg(img)
+        candidate = {"candidate_id": uuid.uuid4().hex[:12], "face": face, "image": img,
+                     "score": scores[best], "warnings": notes, "connection": connection}
+        with self.lock:
+            if connection != self.connection or self.state != "streaming":
+                raise ToolInputError("The stream was interrupted during the burst; nothing was captured.",
+                                     remedy=f"Publish to {self.destination} again and capture again.")
+            self.candidate = candidate  # an earlier candidate is no longer valid
+        h, w = img.shape[:2]
+        return ({"candidate_id": candidate["candidate_id"], "face": face, "score": round(scores[best], 2),
+                 "scores": [round(s, 2) for s in scores], "dimensions": [int(w), int(h)], "warnings": notes,
+                 "preview_size": list(size),
+                 "next": "Look at the preview, then review_board_face with accept true or false. A score only "
+                         "ranks this burst: check that the markings are readable."}, jpeg)
+
+    def review(self, candidate_id: str, accept: bool, scale_points=None, length_mm=None) -> dict:
+        with self.lock:
+            c = self.candidate
+            if c is None or c["candidate_id"] != candidate_id:
+                raise ToolInputError("No such candidate: it was reviewed already, replaced by a newer capture, "
+                                     "or lost when the stream stopped.",
+                                     remedy="Capture the face again with capture_board_face.")
+            self.candidate = None
+        if not accept:
+            return {"discarded": candidate_id, "face": c["face"]}
+        img = c["image"]
+        mm_per_px = None
+        if scale_points is not None or length_mm is not None:
+            if scale_points is None or length_mm is None:
+                raise ToolInputError("Give both scale_points and length_mm, or neither.")
+            mm_per_px = scale(scale_points, length_mm, (img.shape[1], img.shape[0]))
+        try:
+            row = self.store.accept(c["face"], img, c["score"], c["warnings"], mm_per_px)
+        except OSError as exc:
+            with self.lock:
+                self.candidate = c  # keep it: the operator may free space and accept again
+            raise ToolInputError(f"The picture could not be saved: {exc}. Earlier pictures are untouched.",
+                                 remedy="Free disk space or fix the folder's permissions, then review again.") from exc
+        return {**row, "path": str(self.folder / row["file"]),
+                "calibration": "scaled" if mm_per_px else "missing: pass scale_points and length_mm on a retake"}
+
+    def stop(self) -> dict:
+        with self.lock:
+            self.stopping = True
+            self.candidate = None
+            self.lock.notify_all()
+            self._reap()
+            self.state = "stopped"
+        shutil.rmtree(self.folder / ".candidates", ignore_errors=True)
+        active = self.store.active()
+        missing = [f for f in FACES if f not in active]
+        unscaled = [f for f, r in active.items() if not r.get("mm_per_px")]
+        out = {"stopped": True, "session_id": self.id, "folder": str(self.folder),
+               "manifest": str(self.store.manifest) if self.store.manifest.is_file() else None,
+               "accepted": {f: r["file"] for f, r in active.items()}, "missing": missing}
+        if unscaled:
+            out["unscaled"] = unscaled
+        return out
+
+
+def _bind_error(lines) -> bool:
+    tail = " ".join(lines).lower()
+    return "address already in use" in tail or "cannot assign requested address" in tail or "bind" in tail
+
+
+_SESSIONS: dict[str, Session] = {}
+_REGISTRY = threading.Lock()
+
+
+def _lan_address() -> str:
+    """The address this machine uses on its local network (no packet is sent)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.168.0.1", 9))
+            return s.getsockname()[0]
+        except OSError:
+            return "127.0.0.1"
+
+
+def _check_bind(address: str, port: int) -> None:
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as s:
+        if os.name != "nt":
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind((address, port))
+        except OSError as exc:
+            if exc.errno in (98, 48, 10048) or "in use" in str(exc).lower():
+                raise ToolInputError(f"Port {port} on {address} is in use by another program.",
+                                     remedy="Close that program or pass another port.") from exc
+            raise ToolInputError(f"Cannot listen on {address}:{port}: {exc}.",
+                                 remedy="Pass an address of this computer's network interface.") from exc
+
+
+def start(output_dir: str, local_address: str | None = None, port: int = 1935, duration_s: float = 1800) -> dict:
+    if not access.POLICY.local:
+        raise ToolInputError("Board scanning runs in local (stdio) sessions only: the RTMP listener takes "
+                             "whatever a publisher on the network sends.",
+                             remedy="Run the scan from a local MCP client on the computer the phone streams to.")
+    ffmpeg = find_ffmpeg()
+    if not ffmpeg:
+        raise ToolInputError("FFmpeg is not installed.", remedy=_INSTALL_REMEDY)
+    _cv()
+    if not (1 <= int(port) <= 65535):
+        raise ToolInputError(f"Port {port} is not a TCP port.")
+    if not (10 <= float(duration_s) <= 4 * 3600):
+        raise ToolInputError("duration_s must be between 10 s and 4 hours.")
+    address = local_address or _lan_address()
+    try:
+        address = str(ipaddress.ip_address(address.strip("[]")))
+    except ValueError as exc:
+        raise ToolInputError(f"{local_address!r} is not an IP address.",
+                             remedy="Pass this computer's LAN address, e.g. 192.168.1.20.") from exc
+    with _REGISTRY:
+        for other in _SESSIONS.values():
+            if other.state not in ("stopped", "error"):
+                raise ToolInputError(f"Session {other.id} is already scanning; one publisher at a time.",
+                                     remedy=f"Stop it with stop_board_scan({other.id!r}) first.")
+        _check_bind(address, int(port))
+        base = Path(output_dir).expanduser()
+        folder = base / f"board-scan-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+        n = 1
+        while folder.exists():
+            n += 1
+            folder = base / f"board-scan-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{n}"
+        folder.mkdir(parents=True)
+        session = Session(folder.resolve(), address, int(port), float(duration_s), ffmpeg)
+        _SESSIONS[session.id] = session
+    session.supervisor.start()
+    deadline = time.monotonic() + 1.5
+    while time.monotonic() < deadline:  # a bind failure shows at once; otherwise it is listening
+        time.sleep(0.1)
+        with session.lock:
+            if session.state == "error" or (session.proc is not None and session.proc.poll() is not None
+                                            and _bind_error(session.diagnostics)):
+                break
+    if _bind_error(session.diagnostics) or session.state == "error":
+        stop(session.id)
+        raise ToolInputError(f"Port {port} on {address} is in use by another program.",
+                             remedy="Close that program or pass another port.")
+    return {"session_id": session.id, "state": session.state, "destination": session.destination,
+            "app": APP, "stream_name": STREAM, "folder": str(session.folder),
+            "expires_in_s": round(duration_s),
+            "setup": guide(session.destination, session.port),
+            "next": (f"Show the setup to the operator, have the phone stream to {session.destination}, then call "
+                     "board_scan_status until state is streaming, and capture_board_face. RTMP is "
+                     "unencrypted: use a trusted private network.")}
+
+
+def _session(session_id: str) -> Session:
+    s = _SESSIONS.get(session_id)
+    if s is None:
+        raise ToolInputError(f"No board scan session {session_id!r}.",
+                             remedy="Start one with start_board_scan.")
+    return s
+
+
+def status(session_id: str):
+    return _session(session_id).status()
+
+
+def preview(session_id: str):
+    return _session(session_id).preview()
+
+
+def capture(session_id: str, face: str):
+    out, _ = _session(session_id).capture(face)
+    return out
+
+
+def capture_with_preview(session_id: str, face: str):
+    return _session(session_id).capture(face)
+
+
+def review(session_id: str, candidate_id: str, accept: bool, scale_points=None, length_mm=None) -> dict:
+    return _session(session_id).review(candidate_id, accept, scale_points, length_mm)
+
+
+def stop(session_id: str) -> dict:
+    with _REGISTRY:
+        s = _SESSIONS.pop(session_id, None)
+    if s is None:
+        return {"stopped": False, "session_id": session_id, "note": "No such session, or it was stopped already."}
+    return s.stop()
+
+
+@atexit.register
+def _stop_all() -> None:
+    for sid in list(_SESSIONS):
+        try:
+            stop(sid)
+        except Exception:  # noqa: BLE001 - the server is exiting: release what can be released
+            pass
