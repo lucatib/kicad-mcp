@@ -105,7 +105,10 @@ else:
 @pytest.fixture(autouse=True)
 def _no_alerts_on_screen(monkeypatch):
     """Tests of failing edits must not open message boxes on the developer's PC."""
+    from kicad_mcp import notify
+
     monkeypatch.setenv("KICAD_MCP_NOTIFY", "0")
+    monkeypatch.setattr(notify, "SERIES_QUIET", 0)  # alerts at once, not after a pause
 
 
 @pytest.fixture(autouse=True)

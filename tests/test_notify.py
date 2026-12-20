@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from kicad_mcp import notify
+
+
+class Alert:
+    """An alert's process: on screen until closed."""
+    open = True
+
+    def poll(self):
+        return None if self.open else 0
 
 
 @pytest.fixture
 def spawned(monkeypatch):
     calls = []
     monkeypatch.delenv("KICAD_MCP_NOTIFY", raising=False)
-    monkeypatch.setattr(notify.subprocess, "Popen", lambda args, **kwargs: calls.append((args, kwargs)))
+    monkeypatch.setattr(notify.subprocess, "Popen", lambda args, **kwargs: calls.append((args, kwargs)) or Alert())
     return calls
 
 
@@ -58,3 +68,84 @@ def test_a_failed_spawn_is_not_an_error(monkeypatch, spawned):
     monkeypatch.setattr(notify.subprocess, "Popen", fail)
     monkeypatch.setattr(notify.sys, "platform", "win32")
     assert notify.show("Title", "Body") is False
+
+
+# --- one alert per series of schematic edits ---------------------------------
+
+
+@pytest.fixture
+def series(monkeypatch, tmp_path):
+    """(edit, flush, alerts): alerts holds [message, process] of each one put up."""
+    monkeypatch.delenv("KICAD_MCP_NOTIFY", raising=False)
+    monkeypatch.setattr(notify.sys, "platform", "win32")
+    monkeypatch.setattr(notify, "SERIES_QUIET", 60)
+    monkeypatch.setattr(notify, "_SERIES", notify._Series())
+    alerts = []
+
+    def popen(args, **kwargs):
+        alerts.append((args[-1], Alert()))
+        return alerts[-1][1]
+
+    monkeypatch.setattr(notify.subprocess, "Popen", popen)
+
+    def edit(name="a"):
+        path = tmp_path / f"{name}.kicad_sch"
+        path.with_name(f"~{path.name}.lck").touch()
+        return notify.schematic_notice([path])["kicad_reload"]
+
+    yield edit, lambda: notify._SERIES.flush(), alerts
+    notify._SERIES.flush()
+
+
+def test_a_series_of_edits_gives_one_alert_naming_every_file(series):
+    edit, flush, alerts = series
+    for name in ("a", "a", "b"):
+        reload = edit(name)
+        assert reload["alert_shown"] is True and f"{name}.kicad_sch" in reload["message"]
+    assert alerts == []  # the series may go on
+    flush()
+    [(message, _)] = alerts
+    assert "a.kicad_sch, b.kicad_sch" in message
+
+
+def test_no_second_alert_while_one_for_the_file_is_on_screen(series):
+    edit, flush, alerts = series
+    edit(), flush(), edit(), flush()
+    assert len(alerts) == 1
+    edit(), edit("b"), flush()
+    assert len(alerts) == 2 and "a.kicad_sch" not in alerts[1][0]  # only the file not yet named
+
+
+def test_edits_after_the_alert_was_closed_are_announced(series):
+    edit, flush, alerts = series
+    edit(), flush()
+    alerts[0][1].open = False
+    edit(), flush()
+    assert len(alerts) == 2
+
+
+def test_a_schematic_closed_before_the_alert_needs_none(series, tmp_path):
+    edit, flush, alerts = series
+    edit()
+    (tmp_path / "~a.kicad_sch.lck").unlink()
+    flush()
+    assert alerts == []
+
+
+def test_the_alert_goes_up_by_itself_after_a_pause(series, monkeypatch):
+    edit, _, alerts = series
+    monkeypatch.setattr(notify, "SERIES_QUIET", 0.3)
+    edit(), edit(), edit()
+    deadline = time.monotonic() + 10
+    while not alerts and time.monotonic() < deadline:
+        time.sleep(0.05)
+    time.sleep(0.5)
+    assert len(alerts) == 1
+
+
+def test_switched_off_alerts_are_not_claimed(series, monkeypatch):
+    edit, flush, alerts = series
+    monkeypatch.setenv("KICAD_MCP_NOTIFY", "0")
+    assert edit()["alert_shown"] is False
+    flush()
+    assert alerts == []

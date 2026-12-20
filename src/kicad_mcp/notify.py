@@ -6,23 +6,90 @@ a board, look at a failed edit) is said to them directly. Nothing leaves the PC.
 
 from __future__ import annotations
 
+import atexit
 import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
+SCHEMATIC_TITLE = "KiCad MCP: reload the schematic"
+#: Seconds without a schematic write that end a series of edits; its one alert goes up then.
+SERIES_QUIET = 20.0
+
+
+def _open_schematics(paths) -> list[Path]:
+    return [p for p in sorted(paths) if p.suffix.lower() == ".kicad_sch"
+            and p.with_name(f"~{p.name}.lck").is_file()]
+
+
+def _schematic_message(paths: list[Path]) -> str:
+    return (f"Changed on disk while open in KiCad: {', '.join(p.name for p in paths)}. "
+            "In the schematic editor use File > Revert to reload. "
+            "Do not save first: saving overwrites the MCP changes. "
+            "Reverting discards unsaved local edits in KiCad.")
+
+
+class _Series:
+    """One alert for a run of schematic edits, up once the run has paused.
+
+    An edit of a file that an alert still on screen names adds none: the person
+    has yet to reload it, and reloading brings in the later edits too.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._pending: set[Path] = set()
+        self._timer: threading.Timer | None = None
+        self._up: list[tuple[subprocess.Popen, set[Path]]] = []
+
+    def add(self, paths: list[Path]) -> bool:
+        """Announce these edits with the series. False when no alert can be shown."""
+        if SERIES_QUIET <= 0:
+            return show(SCHEMATIC_TITLE, _schematic_message(paths))
+        if not available():
+            return False
+        with self._lock:
+            self._pending.update(paths)
+            if self._timer is not None:
+                self._timer.cancel()
+            self._timer = threading.Timer(SERIES_QUIET, self.flush)
+            self._timer.daemon = True
+            self._timer.start()
+        return True
+
+    def flush(self) -> None:
+        """Put up the alert for the edits so far, unless one on screen covers them."""
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            paths, self._pending = self._pending, set()
+            self._up = [(alert, names) for alert, names in self._up if alert.poll() is None]
+            told = set().union(*(names for _, names in self._up))
+            fresh = _open_schematics(paths - told)  # a file closed meanwhile needs no reload
+            if fresh:
+                alert = _launch(SCHEMATIC_TITLE, _schematic_message(fresh))
+                if alert is not None:
+                    self._up.append((alert, set(fresh)))
+
+
+_SERIES = _Series()
+atexit.register(_SERIES.flush)  # a server stopped mid-series still says what it changed
+
+
+def announce_schematics(paths) -> bool:
+    """Have the series' alert name these schematics, those open in KiCad. False when none can be shown."""
+    files = _open_schematics({Path(p).resolve() for p in paths})
+    return bool(files) and _SERIES.add(files)
+
+
 def schematic_notice(paths):
-    names = [p.name for p in sorted(paths) if p.suffix.lower() == ".kicad_sch"
-             and p.with_name(f"~{p.name}.lck").is_file()]
-    if not names:
+    files = _open_schematics(paths)
+    if not files:
         return {}
-    message = (f"Changed on disk while open in KiCad: {', '.join(names)}. "
-               "In the schematic editor use File > Revert to reload. "
-               "Do not save first: saving overwrites the MCP changes. "
-               "Reverting discards unsaved local edits in KiCad.")
-    shown = show("KiCad MCP: reload the schematic", message)
-    return {"kicad_reload": {"message": message, "alert_shown": shown}}
+    return {"kicad_reload": {"message": _schematic_message(files), "alert_shown": announce_schematics(files)}}
 
 
 def reload_notice(path):
@@ -55,18 +122,25 @@ def _command(title: str, message: str) -> list[str] | None:
     return [tool, "-u", "critical", title, message] if tool else None
 
 
+def available() -> bool:
+    """Can an alert be shown: there is a way to, and KICAD_MCP_NOTIFY=0 has not switched alerts off."""
+    return os.environ.get("KICAD_MCP_NOTIFY") != "0" and _command("", "") is not None
+
+
 def show(title: str, message: str) -> bool:
     """Put the alert up without waiting for it to be closed. False when it could
     not be launched, or KICAD_MCP_NOTIFY=0 switched alerts off."""
-    if os.environ.get("KICAD_MCP_NOTIFY") == "0":
-        return False
+    return _launch(title, message) is not None
+
+
+def _launch(title: str, message: str) -> subprocess.Popen | None:
+    """The alert's process, which on Windows and macOS lives as long as the alert is on screen."""
+    if not available():
+        return None
     command = _command(title, message)
-    if command is None:
-        return False
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     try:
-        subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                         stderr=subprocess.DEVNULL, creationflags=flags)
+        return subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL, creationflags=flags)
     except OSError:
-        return False
-    return True
+        return None
