@@ -17,24 +17,56 @@ def positive(*values):
         raise ToolInputError("Expected finite positive dimensions.")
 
 
+def examine(install, path):
+    """DRC on a board, its findings read before the next run overwrites the report."""
+    drc = cli.pcb_drc(install, path, refill_zones=True)
+    if not drc.get("report_file"):
+        raise ToolInputError("DRC gave no report, so the edit cannot be checked.")
+    return drc | {"findings": optimizer.drc_findings(drc)}
+
+
+def introduced(before, after):
+    """What an edit brings that the board did not have: faults that refuse it, and harmless warnings.
+
+    Errors are matched one by one and open connections net by net, so an old
+    one going away never pays for a new one. Warnings about copper (a dangling
+    track) are faults too; those about silkscreen, courtyards or libraries are not.
+    """
+    (old_errors, old_opens), (errors, opens) = before["findings"], after["findings"]
+    faults = Counter(kind for (kind, _), n in (errors - old_errors).items() for _ in range(n))
+    warnings = {}
+    for kind, n in (Counter(after["counts_by_type"]) - Counter(before["counts_by_type"])).items():
+        if kind in faults:
+            continue
+        if optimizer.NOT_COPPER.search(kind):
+            warnings[kind] = n
+        else:
+            faults[kind] = n
+    rows = [f"{n} {kind}" for kind, n in sorted(faults.items())]
+    return rows + [f"an open connection on {net}" for net in sorted(opens - old_opens)], warnings
+
+
 def edit(install, board, apply, operation):
+    """Try `operation` on a copy and publish it only if DRC finds nothing new."""
     src = pcb_file.require_board_file(board).resolve()
     initial = src.read_bytes()
     with tempfile.TemporaryDirectory() as tmp:
         path = optimizer.stage(src, Path(tmp))
-        before = cli.pcb_drc(install, path, refill_zones=True)
+        before = examine(install, path)
         with pcb_file._LOCK:
             result = operation(path)
-        after = cli.pcb_drc(install, path, refill_zones=True)
-        if not before.get("report_file") or not after.get("report_file"):
-            raise ToolInputError("No valid DRC comparison.")
+        after = examine(install, path)
+        faults, warnings = introduced(before, after)
         result.update(applied=False, errors=after["counts_by_severity"].get("error", 0),
+                      errors_before=before["counts_by_severity"].get("error", 0),
                       unconnected=after["unconnected_count"], violations=after["violations"][:10])
-        passed = (not result["errors"] and result["unconnected"] <= before["unconnected_count"]
-                  and not (Counter(after["counts_by_type"])-Counter(before["counts_by_type"])))
+        if warnings:
+            result["new_warnings"] = warnings
+        if faults:
+            result["reason"] = "Not applicable, it would add: " + ", ".join(faults)
         if "publishable" in result:
-            result["publishable"] = bool(result["publishable"] and passed and not result["unconnected"])
-        if apply and passed and result.get("publishable", True):
+            result["publishable"] = bool(result["publishable"] and not faults)
+        if apply and not faults and result.get("publishable", True):
             result.update(optimizer.publish(src, initial, path.read_bytes()))
         return result
 
