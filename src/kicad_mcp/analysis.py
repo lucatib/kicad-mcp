@@ -478,7 +478,7 @@ def _simulate(install, schematic, analysis, probes, points, timeout, ngspice, tm
     if analysis:
         body = _ANALYSIS.sub(lambda m: "* " + m.group(0).strip(), body)
         body += "\n" + analysis.strip()
-    controlled = [] if access.POLICY.local else _included_control(body, schematic.parent)
+    controlled = [] if access.POLICY.project_code else _included_control(body, schematic.parent)
     if controlled:
         raise ToolInputError("A model file this schematic includes has a .control block, which ngspice would run: "
                              + ", ".join(controlled[:5]),
@@ -502,7 +502,7 @@ def _simulate(install, schematic, analysis, probes, points, timeout, ngspice, tm
     deck_file = tmp / "run.cir"
     deck_file.write_text(body + "\n" + "\n".join(control) + "\n", encoding="utf-8")
     try:
-        run = subprocess.run([ngspice, *([] if access.POLICY.local else ["-n"]), "-b", str(deck_file)], capture_output=True, text=True, timeout=timeout,
+        run = subprocess.run([ngspice, *([] if access.POLICY.project_code else ["-n"]), "-b", str(deck_file)], capture_output=True, text=True, timeout=timeout,
                              stdin=subprocess.DEVNULL, cwd=schematic.parent,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired as exc:

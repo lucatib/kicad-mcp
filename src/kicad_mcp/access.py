@@ -16,7 +16,10 @@ Settings decided once when the server starts (see transport.parse):
   post.script), ngspice commands (`shell` among them) in a .spiceinit or in a
   .control block of an included model file. Over stdio all of it runs as in
   KiCad; over HTTP/SSE panelisation is off, and ngspice starts without
-  .spiceinit and refuses included .control blocks.
+  .spiceinit and refuses included .control blocks, unless the server was
+  started with --trust-project-code (KICAD_MCP_TRUST_PROJECT_CODE=1): then
+  project code runs as over stdio, for projects from people you trust.
+  Datasheet links still reach only public addresses over HTTP/SSE.
 
 Git revisions passed to diff_revisions as `old` are read from the repository
 of `new`, which is checked.
@@ -47,14 +50,15 @@ class Policy:
     script: bool = True
     roots: list[Path] = field(default_factory=list)
     require_live_placement: bool = False
-    local: bool = True  # stdio: project-supplied code (KiKit presets, ngspice init) runs
+    local: bool = True  # stdio: datasheet links may reach any address
+    project_code: bool = True  # project-supplied code (KiKit presets, ngspice init) runs
 
 
 POLICY = Policy()
 
 
 def configure(transport: str, roots: list[str] | None = None, allow_script: bool | None = None,
-              *, require_live_placement: bool = False) -> Policy:
+              *, require_live_placement: bool = False, trust_project_code: bool = False) -> Policy:
     """Set the process-wide policy; `allow_script` None means the default for the transport."""
     resolved = []
     for r in roots or []:
@@ -66,14 +70,16 @@ def configure(transport: str, roots: list[str] | None = None, allow_script: bool
     POLICY.script, POLICY.roots = script, resolved
     POLICY.require_live_placement = require_live_placement
     POLICY.local = transport == "stdio"
+    POLICY.project_code = POLICY.local or trust_project_code
     return POLICY
 
 
 def check_kikit() -> None:
     """KiKit presets can run Python: panels are made over stdio only."""
-    if not POLICY.local:
+    if not POLICY.project_code:
         raise ToolInputError("KiKit panels are not made over HTTP/SSE: a preset can run Python.",
-                             remedy="Make the panel with a local (stdio) server, or pass panel=False.")
+                             remedy="Make the panel with a local (stdio) server, start this one with "
+                                    "--trust-project-code, or pass panel=False.")
 
 
 def inside_roots(p: str | os.PathLike, base: Path | None = None) -> bool:
@@ -141,5 +147,5 @@ def describe() -> dict:
     return {"run_kicad_script": "enabled" if POLICY.script else "disabled",
             "roots": [str(r) for r in POLICY.roots] or None,
             "require_live_placement": POLICY.require_live_placement,
-            "kikit_panels": "enabled" if POLICY.local else "disabled",
-            "spice_project_config": "honoured" if POLICY.local else "ignored"}
+            "kikit_panels": "enabled" if POLICY.project_code else "disabled",
+            "spice_project_config": "honoured" if POLICY.project_code else "ignored"}

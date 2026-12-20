@@ -31,6 +31,10 @@ What clients may reach (see access.py):
                       require place_footprints to edit the open PCB in KiCad
   --allow-script      offer run_kicad_script over HTTP/SSE or with --root
   --no-script         withdraw it over stdio too (KICAD_MCP_ENABLE_SCRIPT=0/1)
+  --trust-project-code
+                      over HTTP/SSE too, run the code projects carry: KiKit
+                      preset Python, ngspice's .spiceinit and included
+                      .control blocks (KICAD_MCP_TRUST_PROJECT_CODE=1)
 """
 
 from __future__ import annotations
@@ -59,6 +63,7 @@ class Options:
     roots: list[str] = field(default_factory=list)
     allow_script: bool | None = None  # None: on for stdio without roots, else off
     require_live_placement: bool = False
+    trust_project_code: bool = False  # over HTTP/SSE, run KiKit presets and ngspice project config
     compact: bool = False
 
 
@@ -102,6 +107,9 @@ def parse(argv: list[str], env: dict[str, str] | None = None) -> Options:
                    help="only files and folders under DIR (repeatable)")
     g.add_argument("--require-live-placement", action="store_true",
                    help="require place_footprints to edit the open PCB in KiCad")
+    g.add_argument("--trust-project-code", action="store_true",
+                   help="over HTTP/SSE too, run code from project files (KiKit presets, ngspice "
+                        ".spiceinit and .control blocks): only for projects from people you trust")
     s = g.add_mutually_exclusive_group()
     s.add_argument("--allow-script", dest="allow_script", action="store_const", const=True, default=None,
                    help="offer run_kicad_script (arbitrary Python) even over HTTP/SSE or with --root")
@@ -118,6 +126,7 @@ def parse(argv: list[str], env: dict[str, str] | None = None) -> Options:
     opts.compact = a.compact
     opts.roots = roots
     opts.require_live_placement = a.require_live_placement
+    opts.trust_project_code = a.trust_project_code or env.get("KICAD_MCP_TRUST_PROJECT_CODE") == "1"
     opts.allow_script = a.allow_script
     if opts.allow_script is None and env.get("KICAD_MCP_ENABLE_SCRIPT") in ("0", "1"):
         opts.allow_script = env["KICAD_MCP_ENABLE_SCRIPT"] == "1"
@@ -223,6 +232,7 @@ def serve(server, opts: Options) -> None:
     reach = access.describe()
     placement = "live editor required" if reach["require_live_placement"] else "file fallback allowed"
     print(f"kicad-mcp: run_kicad_script {reach['run_kicad_script']}; place_footprints {placement}; "
+          + f"project code (KiKit presets, ngspice config) {reach['kikit_panels']}; "
           + (f"paths limited to {', '.join(reach['roots'])}" if reach["roots"]
              else "any path the server account can reach (use --root to limit)"),
           file=sys.stderr, flush=True)

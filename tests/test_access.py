@@ -273,6 +273,27 @@ def test_placement_uses_file_fallback_by_default(tmp_path, monkeypatch):
     assert server.place_footprints(str(board), placements) == {"board": str(board), "placed": placements}
 
 
+def test_parse_reads_trust_project_code_from_flag_and_env():
+    assert not transport.parse(["--http"], env={}).trust_project_code
+    assert transport.parse(["--http", "--trust-project-code"], env={}).trust_project_code
+    assert transport.parse(["--http"], env={"KICAD_MCP_TRUST_PROJECT_CODE": "1"}).trust_project_code
+    assert not transport.parse(["--http"], env={"KICAD_MCP_TRUST_PROJECT_CODE": "0"}).trust_project_code
+
+
+def test_trusted_project_code_runs_over_http_but_datasheets_stay_public():
+    access.configure("http", trust_project_code=True)
+    try:
+        assert access.describe()["kikit_panels"] == "enabled"
+        assert access.describe()["spice_project_config"] == "honoured"
+        access.check_kikit()
+        assert access.POLICY.project_code and not access.POLICY.local
+        with pytest.raises(access.ToolInputError, match="public address"):
+            from kicad_mcp import datasheet
+            datasheet.check_url("http://127.0.0.1/x.pdf")
+    finally:
+        access.configure("stdio")
+
+
 def test_parse_reads_roots_and_script_from_flags_and_env(tmp_path):
     o = transport.parse(["--root", str(tmp_path), "--root", str(tmp_path / "b")], env={})
     assert o.roots == [str(tmp_path), str(tmp_path / "b")] and o.allow_script is None

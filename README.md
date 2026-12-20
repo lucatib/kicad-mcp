@@ -256,6 +256,9 @@ A token or OAuth decides who gets in; these decide what they can do once in.
   of an included model file. Over stdio they run as in KiCad. Over HTTP/SSE
   `export_manufacturing` makes no KiKit panel, and `simulate_spice` starts
   ngspice without `.spiceinit` and refuses included `.control` blocks.
+  `--trust-project-code` (or `KICAD_MCP_TRUST_PROJECT_CODE=1`) runs them over
+  HTTP/SSE as over stdio. Use it only when every project a client can open
+  comes from people you trust: their files can then run commands on the server.
 - `check_datasheet_pins` fetches a datasheet link only over http(s). Over
   HTTP/SSE it fetches only from public addresses, checking every redirect,
   so a client cannot make the server reach its own network. A local
@@ -386,7 +389,7 @@ Queries carry only the part number or value searched.
   Over HTTP/SSE a `.spiceinit` is ignored and an included `.control` block is
   refused (see "What clients may reach").
 - KiKit drives the panel; set `KICAD_MCP_KIKIT` if it is not on `PATH`.
-  Over stdio only (see "What clients may reach").
+  Over stdio, or HTTP/SSE with `--trust-project-code` (see "What clients may reach").
 - `check_datasheet_pins` reads the pin table in a part's datasheet PDF and
   compares it with the symbol's pins and the footprint's pads. It reports
   pins that are swapped, named differently, missing from the symbol or

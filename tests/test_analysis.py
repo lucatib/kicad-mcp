@@ -163,7 +163,10 @@ def test_included_control_is_found_whatever_follows_the_file(tmp_path, line):
 @pytest.fixture
 def served_over(request):
     from kicad_mcp import access
-    access.configure(request.param)
+    if request.param == "http-trusted":
+        access.configure("http", trust_project_code=True)
+    else:
+        access.configure(request.param)
     yield request.param
     access.configure("stdio")
 
@@ -174,7 +177,7 @@ def _fake_export(monkeypatch, deck):
 
 
 @pytest.mark.skipif(not shutil.which("ngspice"), reason="ngspice not installed")
-@pytest.mark.parametrize("served_over", ["stdio", "http"], indirect=True)
+@pytest.mark.parametrize("served_over", ["stdio", "http", "http-trusted"], indirect=True)
 def test_project_spiceinit_runs_only_locally(tmp_path, monkeypatch, served_over):
     (tmp_path / ".spiceinit").write_text("echo SPICEINIT_RAN\n")
     _fake_export(monkeypatch, "t\nV1 a 0 1\nR1 a 0 1k\n.op\n")
@@ -188,7 +191,7 @@ def test_project_spiceinit_runs_only_locally(tmp_path, monkeypatch, served_over)
 
     monkeypatch.setattr(analysis.subprocess, "run", spy)
     analysis.simulate(None, tmp_path / "x.kicad_sch", ".op")
-    assert ("SPICEINIT_RAN" in seen["log"]) is (served_over == "stdio")
+    assert ("SPICEINIT_RAN" in seen["log"]) is (served_over != "http")
 
 
 @pytest.mark.parametrize("served_over", ["http"], indirect=True)

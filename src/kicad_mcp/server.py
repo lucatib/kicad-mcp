@@ -3404,9 +3404,10 @@ advanced.register(sys.modules[__name__])
 
 
 def apply_access(transport: str, roots: list[str] | None = None, allow_script: bool | None = None,
-                 *, require_live_placement: bool = False) -> None:
+                 *, require_live_placement: bool = False, trust_project_code: bool = False) -> None:
     """Apply the access settings before serving requests."""
-    policy = access.configure(transport, roots, allow_script, require_live_placement=require_live_placement)
+    policy = access.configure(transport, roots, allow_script, require_live_placement=require_live_placement,
+                              trust_project_code=trust_project_code)
     if not policy.script:
         mcp.remove_tool("run_kicad_script")
 
@@ -3419,7 +3420,8 @@ def main() -> None:
     from . import transport  # noqa: PLC0415
     opts = transport.parse(sys.argv[1:])
     apply_access(opts.transport, opts.roots, opts.allow_script,
-                 require_live_placement=opts.require_live_placement)
+                 require_live_placement=opts.require_live_placement,
+                 trust_project_code=opts.trust_project_code)
     public = mcp
     if opts.compact:
         import asyncio
