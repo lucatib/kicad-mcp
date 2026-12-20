@@ -112,3 +112,28 @@ def test_shape_joining_several_nets_stops_only_the_others():
 
     assert not autoroute.route((0, 0, 20, 10), ends("A"), [tie], grid=0.5, layers=1).failed
     assert autoroute.route((0, 0, 20, 10), ends("C"), [tie], grid=0.5, layers=1).failed
+
+
+def test_cutout(tmp_path):
+    hole = '(gr_circle (center 20 10)(end 23 10)(stroke(width 0.05)(type default))(fill no)(layer "Edge.Cuts"))'
+    path = write(tmp_path, ENDS + hole)
+    out = board_edit.route(path, grid=.5, nets=["A"])
+    assert out["applied"] and out["length_mm"] > 30
+    assert not cli.pcb_drc(server.install(), path)["counts_by_severity"].get("error")
+
+
+def test_kept_arcs(tmp_path):
+    arcs = "".join(f'(arc(start 15 15)(mid 20 10)(end 25 15)(width 0.3)(layer "{side}.Cu")(net 2))'
+                   for side in "FB")
+    path = write(tmp_path, ENDS + arcs)
+    out = board_edit.route(path, grid=.5, nets=["A"], keep_existing=True)
+    assert out["applied"] and out["length_mm"] > 30
+    assert not drc(path)
+
+
+def test_guided_header_pair(tmp_path):
+    path = write(tmp_path, "".join(footprint(ref, x, 8, pad(1, 1) + pad(2, 2, 0, 2.54))
+                                  for ref, x in [("J1", 5), ("J2", 35)]))
+    out = server.route_differential_pair(str(path), "A", "B", .2, .2,
+                                         centerline=[[7, 9.27], [20, 5], [33, 9.27]], apply=True)
+    assert out["applied"] and out["unconnected"] == 0, out

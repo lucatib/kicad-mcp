@@ -60,3 +60,53 @@ def test_reload_after_publish_and_restore(tmp_path, monkeypatch):
 def test_missing_checkpoint_file(tmp_path):
     result = s.create_checkpoint(str(tmp_path / "absent.kicad_pcb"))
     assert "absent" in result["message"] and "Could not reach KiCad" not in result["message"]
+
+
+def test_rails_and_classification(monkeypatch):
+    rails = ["+3.3V", "+1.8V", "VDDA", "VDDIO", "VDD_3V3", "VBAT"]
+    data = dict(components=[dict(reference="U"+str(i), value=v) for i, v in enumerate(["7805", "LT1373", "?"])],
+                nets=[dict(name=n, nodes=[dict(reference="U0", pin=str(i))])
+                      for i, n in enumerate(rails+["unconnected-(U0-SDA)"])])
+    monkeypatch.setattr(s, "_read_schematic_netlist", lambda *_: data)
+    assert len(s.check_missing_components("x")["suspected"]) == len(rails)
+    lines = s.explain_circuit("x")["explanation"]
+    assert all("power supply" in line for line in lines[:2])
+    assert "likely unclassified" not in lines[2]
+
+
+@pytest.mark.parametrize("fn,args", [(s.calculate_component_values, ("divider", {})), (s.power_budget, ([{}],))])
+def test_missing_values(fn, args):
+    out = fn(*args)
+    assert "traceback" not in out and "message" in out
+
+
+@pytest.mark.requires_kicad
+def test_zero_power_and_unknown_ref(tmp_path):
+    from test_fixture import make_board
+    p = str(make_board(tmp_path))
+    assert s.thermal_map(p, {"J101": 0})["peak_c"] == 25
+    out = s.thermal_map(p, {"NO": 1})
+    assert "NO" in out["message"] and "traceback" not in out
+
+
+def test_temp_cleanup(tmp_path, monkeypatch):
+    import tempfile
+    from kicad_mcp import analysis, fab
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(analysis, "find_ngspice", lambda: "mock")
+    monkeypatch.setattr(analysis.kcli, "run_cli", lambda *a, **k: {})
+    with pytest.raises(analysis.ToolInputError):
+        analysis.simulate(None, "demo.kicad_sch")
+    monkeypatch.setattr(s, "install", lambda: None)
+    monkeypatch.setattr(fab, "export_pcb", lambda *_: {"stats": {"ok": True}})
+    s.board_statistics("demo.kicad_pcb")
+    assert not list(tmp_path.iterdir())
+
+
+def test_wirelength_regression():
+    from kicad_mcp import layout_review as lr
+    import shapely as g
+    parts = {"J1": ((10, 10), g.box(9, 9, 11, 11), False, [("A", (10, 10))]),
+             "C1": ((13, 10), g.box(12, 9, 14, 11), True, [("A", (13, 10))])}
+    out = lr.propose(parts, g.box(0, 0, 25, 25), [], 1, .2)
+    assert out["after"]["hpwl_mm"] <= out["before"]["hpwl_mm"] or out["reason"]
