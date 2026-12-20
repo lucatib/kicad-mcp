@@ -18,7 +18,7 @@ import io
 import json
 import shutil
 import subprocess
-import tarfile
+import zipfile
 import tempfile
 from collections import defaultdict
 from pathlib import Path
@@ -50,9 +50,10 @@ def _from_git(new: Path, rev: str, into: Path) -> Path:
     """The file `new` as it was at `rev`, with its project folder beside it."""
     top = Path(_git(new.parent, "rev-parse", "--show-toplevel"))
     folder = new.parent.resolve().relative_to(top.resolve())
-    data = _git(top, "archive", "--format=tar", rev, "--", str(folder) if str(folder) != "." else ".", binary=True)
-    with tarfile.open(fileobj=io.BytesIO(data)) as tar:
-        tar.extractall(into, filter="data")
+    commit = _git(top, "rev-parse", "--verify", "--end-of-options", rev + "^{commit}")
+    data = _git(top, "archive", "--format=zip", commit, "--", folder.as_posix(), binary=True)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        archive.extractall(into)
     old = into / folder / new.name
     if not old.is_file():
         raise ToolInputError(f"{new.name} does not exist at revision {rev}.",
