@@ -109,7 +109,7 @@ def parse(argv: list[str], env: dict[str, str] | None = None) -> Options:
                    help="require place_footprints to edit the open PCB in KiCad")
     g.add_argument("--trust-project-code", action="store_true",
                    help="over HTTP/SSE too, run code from project files (KiKit presets, ngspice "
-                        ".spiceinit and .control blocks): only for projects from people you trust")
+                        ".spiceinit, the schematic's and included .control blocks): only for projects from people you trust")
     s = g.add_mutually_exclusive_group()
     s.add_argument("--allow-script", dest="allow_script", action="store_const", const=True, default=None,
                    help="offer run_kicad_script (arbitrary Python) even over HTTP/SSE or with --root")

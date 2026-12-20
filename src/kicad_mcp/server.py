@@ -1322,7 +1322,9 @@ def simulate_spice(schematic: str, analysis_command: str | None = None, probes: 
     schematic's own text is used. `probes` are vectors: node names ("/OUT",
     "v(/OUT)"), currents ("i(V1)"), or vdb/vp(node) for AC; default every
     node. Returns node voltages for .op, else per probe min/max/initial/final
-    and `points` samples of the curve.
+    and `points` samples of the curve. A .control block in the schematic's
+    text runs first, over stdio or with --trust-project-code (returned as
+    `schematic_control`); elsewhere it is dropped (`schematic_control_ignored`).
     """
     return analysis.simulate(install(), schematic, analysis_command, probes, points, timeout)
 

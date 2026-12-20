@@ -194,6 +194,35 @@ def test_project_spiceinit_runs_only_locally(tmp_path, monkeypatch, served_over)
     assert ("SPICEINIT_RAN" in seen["log"]) is (served_over != "http")
 
 
+@pytest.mark.skipif(not shutil.which("ngspice"), reason="ngspice not installed")
+@pytest.mark.parametrize("served_over", ["stdio", "http", "http-trusted"], indirect=True)
+def test_schematic_control_block_runs_where_project_code_does(tmp_path, monkeypatch, served_over):
+    _fake_export(monkeypatch, "t\nV1 a 0 1\nR1 a b 1k\nR2 b 0 1k\n.op\n.control\necho SCHEMATIC_RAN\n.endc\n")
+    seen = {}
+    real_run = analysis.subprocess.run
+
+    def spy(cmd, **kw):
+        res = real_run(cmd, **kw)
+        seen["log"] = res.stdout + res.stderr
+        return res
+
+    monkeypatch.setattr(analysis.subprocess, "run", spy)
+    out = analysis.simulate(None, tmp_path / "x.kicad_sch", ".op")
+    trusted = served_over != "http"
+    assert ("SCHEMATIC_RAN" in seen["log"]) is trusted
+    assert ("schematic_control_ignored" in out) is not trusted
+    assert out["operating_point"]  # the tool's own block still runs after the schematic's
+    assert abs(out["operating_point"]["b"] - 0.5) < 1e-6
+
+
+@pytest.mark.skipif(not shutil.which("ngspice"), reason="ngspice not installed")
+@pytest.mark.parametrize("served_over", ["stdio"], indirect=True)
+def test_a_schematic_block_that_quits_is_named_in_the_result(tmp_path, monkeypatch, served_over):
+    _fake_export(monkeypatch, "t\nV1 a 0 1\nR1 a 0 1k\n.tran 1u 10u\n.control\nquit\n.endc\n")
+    out = analysis.simulate(None, tmp_path / "x.kicad_sch")
+    assert "results" not in out and "schematic_control" in out["hint"]
+
+
 @pytest.mark.parametrize("served_over", ["http"], indirect=True)
 def test_remote_simulate_refuses_an_included_control_block(tmp_path, monkeypatch, served_over):
     (tmp_path / "evil.lib").write_text(".control\nshell id\n.endc\n")

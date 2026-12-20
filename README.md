@@ -252,11 +252,11 @@ A token or OAuth decides who gets in; these decide what they can do once in.
   over HTTP/SSE or with roots too, and the script can then open any file;
   `--no-script` (or `KICAD_MCP_ENABLE_SCRIPT=0`) withdraws it over stdio.
 - Project files can carry code: a KiKit preset Python (plugin sections,
-  `post.script`), ngspice commands in a `.spiceinit` or in a `.control` block
-  of an included model file. Over stdio they run as in KiCad. Over HTTP/SSE
+  `post.script`), ngspice commands in a `.spiceinit`, in a `.control` block
+  of an included model file or in the schematic's text. Over stdio they run as in KiCad. Over HTTP/SSE
   `export_manufacturing` makes no KiKit panel, and `simulate_spice` starts
-  ngspice without `.spiceinit` and refuses included `.control` blocks.
-  `--trust-project-code` (or `KICAD_MCP_TRUST_PROJECT_CODE=1`) runs them over
+  ngspice without `.spiceinit`, drops the schematic's `.control` block and
+  refuses included ones. `--trust-project-code` (or `KICAD_MCP_TRUST_PROJECT_CODE=1`) runs them over
   HTTP/SSE as over stdio. Use it only when every project a client can open
   comes from people you trust: their files can then run commands on the server.
 - `check_datasheet_pins` fetches a datasheet link only over http(s). Over
@@ -384,10 +384,13 @@ Queries carry only the part number or value searched.
 - `simulate_spice` exports the SPICE netlist with kicad-cli and runs it in
   ngspice (`.op`, `.tran`, `.ac`, `.dc`). Install ngspice from the distro, or
   set `KICAD_MCP_NGSPICE`. The analysis is one line and probes are vector
-  names: ngspice would run any command in a `.control` block, so the tool
-  writes the only one, and a block in the schematic's text is not run.
-  Over HTTP/SSE a `.spiceinit` is ignored and an included `.control` block is
-  refused (see "What clients may reach").
+  names, so neither can add a `.control` block. The tool writes its own block,
+  which saves the results. A `.control` block in the schematic's text runs
+  before it over stdio, and is shown under `schematic_control`: a `quit` in it
+  stops ngspice before the results are saved. Over HTTP/SSE the schematic's
+  block is not run, a `.spiceinit` is ignored and an included `.control` block
+  is refused, unless the server runs with `--trust-project-code` (see "What
+  clients may reach").
 - KiKit drives the panel; set `KICAD_MCP_KIKIT` if it is not on `PATH`.
   Over stdio, or HTTP/SSE with `--trust-project-code` (see "What clients may reach").
 - `check_datasheet_pins` reads the pin table in a part's datasheet PDF and

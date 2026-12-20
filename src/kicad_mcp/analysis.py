@@ -399,8 +399,9 @@ def net_lengths(board: str | Path, nets: list[str] | None = None, current: float
 
 _ANALYSIS = re.compile(r"^\s*\.(tran|ac|dc|op|noise|tf|disto|pz|sens)\b", re.I | re.M)
 # ngspice runs a .control block's commands, `shell` among them, so neither the
-# caller's analysis line nor a probe may open one, and the schematic's own block
-# is dropped: this tool writes the only control block in the deck.
+# caller's analysis line nor a probe may open one. The schematic's own block
+# runs where project code does (stdio, or --trust-project-code), before this
+# tool's block, which writes the results; elsewhere it is dropped.
 _ONE_ANALYSIS = re.compile(r"\s*\.(tran|ac|dc|op|noise|tf|disto|pz|sens)\b[^\r\n;]*", re.I)
 _SAFE_PROBE = re.compile(r"[\w/().#+\-:\[\],~$]+")
 _CONTROL_BLOCK = re.compile(r"^\s*\.control\b.*?(^\s*\.endc\b[^\n]*$|\Z)", re.I | re.M | re.S)
@@ -474,7 +475,13 @@ def _simulate(install, schematic, analysis, probes, points, timeout, ngspice, tm
     deck = cir.read_text(encoding="utf-8", errors="replace")
     lines = [ln for ln in deck.splitlines() if ln.strip().lower() != ".end"]
     body = "\n".join(lines)
-    body, dropped_control = _CONTROL_BLOCK.subn("", body)
+    schematic_blocks = [m.group(0) if m.group(1) else m.group(0).rstrip() + "\n.endc"
+                        for m in _CONTROL_BLOCK.finditer(body)]
+    body = _CONTROL_BLOCK.sub("", body)  # kept apart: its lines are commands, not circuit elements
+    if not access.POLICY.project_code:
+        dropped_control, schematic_blocks = len(schematic_blocks), []
+    else:
+        dropped_control = 0
     if analysis:
         body = _ANALYSIS.sub(lambda m: "* " + m.group(0).strip(), body)
         body += "\n" + analysis.strip()
@@ -500,7 +507,7 @@ def _simulate(install, schematic, analysis, probes, points, timeout, ngspice, tm
         control.append(f"wrdata {data} " + " ".join(vecs))
     control += [".endc", ".end"]
     deck_file = tmp / "run.cir"
-    deck_file.write_text(body + "\n" + "\n".join(control) + "\n", encoding="utf-8")
+    deck_file.write_text("\n".join([body, *schematic_blocks, *control]) + "\n", encoding="utf-8")
     try:
         run = subprocess.run([ngspice, *([] if access.POLICY.project_code else ["-n"]), "-b", str(deck_file)], capture_output=True, text=True, timeout=timeout,
                              stdin=subprocess.DEVNULL, cwd=schematic.parent,
@@ -512,8 +519,11 @@ def _simulate(install, schematic, analysis, probes, points, timeout, ngspice, tm
     out = {"schematic": str(schematic), "analysis": kind, "deck": body[-4000:], "nodes": nodes,
            "ngspice_returncode": run.returncode, "errors": errors}
     if dropped_control:
-        out["schematic_control_ignored"] = ("The schematic's .control block was not run: this tool "
-                                            "runs only its own, with the analysis and probes given.")
+        out["schematic_control_ignored"] = ("The schematic's .control block was not run: over HTTP/SSE "
+                                            "this tool runs only its own, unless the server was started "
+                                            "with --trust-project-code.")
+    if schematic_blocks:
+        out["schematic_control"] = "\n".join(schematic_blocks)[-2000:]
     if kind == "op":
         values = {}
         for m in re.finditer(r"^\s*([\w/().#+\-:]+)\s*=\s*([-+0-9.eE]+)\s*$", run.stdout, re.M):
@@ -523,6 +533,10 @@ def _simulate(install, schematic, analysis, probes, points, timeout, ngspice, tm
         out["results"] = _read_wrdata(data, kind, points)
     else:
         out["log"] = log[-3000:]
+    if schematic_blocks and not (out.get("operating_point") or out.get("results")):
+        out["hint"] = ("No results: the schematic's .control block (schematic_control) ran first and may "
+                       "have quit ngspice or changed its output. Remove quit/exit from it, or take the "
+                       "block out of the schematic for this simulation.")
     return out
 
 

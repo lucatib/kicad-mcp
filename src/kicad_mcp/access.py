@@ -13,8 +13,8 @@ Settings decided once when the server starts (see transport.parse):
 - --require-live-placement makes place_footprints require the requested PCB to
   be open in KiCad.
 - Project files can carry code: a KiKit preset Python (plugin sections,
-  post.script), ngspice commands (`shell` among them) in a .spiceinit or in a
-  .control block of an included model file. Over stdio all of it runs as in
+  post.script), ngspice commands (`shell` among them) in a .spiceinit, in a
+  .control block of an included model file or in the schematic's text. Over stdio all of it runs as in
   KiCad; over HTTP/SSE panelisation is off, and ngspice starts without
   .spiceinit and refuses included .control blocks, unless the server was
   started with --trust-project-code (KICAD_MCP_TRUST_PROJECT_CODE=1): then
