@@ -1,0 +1,121 @@
+# Board photo reverse: from photos and measurements to a KiCad schematic
+
+Status: draft, not implemented. The design is untested against this repository's
+code; names and module paths are proposals.
+
+## Intent
+
+Boards without documentation (a car-radio interface box, a cheap module, a
+repaired unit) are reverse engineered from photos and a multimeter. A photo shows
+the parts and the copper on the outer layers; it does not show inner layers, or
+tracks under parts, so a netlist read from pictures is a set of guesses. The tools
+below keep guesses and facts apart: photos give hypotheses, measurements give
+facts, and the schematic shows which is which.
+
+## Goals
+
+- One board model (JSON) holding parts, pins and connections, each with a status
+  (`confirmed` or `hypothesis`), a source (`photo`, `continuity`) and a confidence.
+- `import_continuity_table`: read a continuity table (markdown or CSV) into the model.
+  Measurements always override photo hypotheses; conflicts are reported, never
+  resolved silently.
+- `generate_schematic_from_model`: write a KiCad project from the model, grouped by
+  function, with unconfirmed connections and unconfirmed parts visibly marked.
+- `prepare_board_photos`: deskew and scale front and back photos, cut tiles around
+  parts and connectors, and return them with the JSON shape the calling AI fills in
+  (the fallback pattern of `import_image`).
+- `propose_connections_from_photo` (later): trace outer-layer copper on aligned
+  front and back photos into `hypothesis` connections.
+
+## Non-goals
+
+- Boards with four or more layers from photos alone (the tool refuses and says why).
+- Any delayering, X-ray or desoldering workflow.
+- Footprint-accurate PCB reconstruction in the first version; the schematic is the target.
+- Changing `import_image`, `import_pdf_image` or `import_pdf`. They read drawn
+  schematics, not photos of boards.
+
+## Anti-goals
+
+- A schematic that looks complete but is wired from guesses without saying so. Every
+  hypothesis is drawn in a distinct colour with a `?` label, every part without a
+  confirmed part number carries a visible `Verify` field, and the report counts both.
+- Photo guesses outranking a multimeter reading.
+- Dependencies that need a separate system install.
+
+## Approaches
+
+- A. Full computer vision: segment copper, rebuild nets, identify parts. Weak on
+  glare, solder mask colour, inner layers; hard to verify.
+- B. The calling AI reads the photos and the tester table; the server validates,
+  stores and writes. Robust, repeatable, honest about confidence; needs a human
+  with a tester.
+- **C (chosen): B first, A later** as a source of `hypothesis` connections only.
+
+## Design
+
+### Board model (`board_model.json`)
+
+- `board`: outline in mm, layers known, `scale_mm_per_px` per photo.
+- `parts[]`: `ref`, `package`, `position_mm`, `rotation`, `marking_raw`,
+  `candidates[]` (`mpn`, `description`, `confidence`), `confirmed_mpn` (null until confirmed).
+- `pins[]`: `ref`, `pin`, `net` (null if unknown).
+- `connections[]`: `a`, `b` as `ref.pin` or `connector.row.column`, `status`,
+  `source`, `confidence`, optional `evidence` (photo name and pixel box).
+- `notes[]`: free text with a photo reference.
+
+The model is validated on load (unknown refs, duplicate pins, a pin on two nets
+without a connection chain) and reports the problems it finds.
+
+### `import_continuity_table`
+
+Input: the table and the model path. Accepted columns: position, connected to,
+rest voltage, notes. Output: updated model, a list of `conflicts` (photo against
+tester), `unresolved` positions, and `confirmed_count`. A position written twice
+with different targets is a conflict.
+
+### `generate_schematic_from_model`
+
+Input: model path, `group_by_function`, output directory. Output: a KiCad project
+written with the same helpers `import_pdf` uses for sheets, library, project and
+netlist check (to be factored out, as the image-import design did), plus
+`board_report.json` with `unconfirmed_connections`, `unconfirmed_parts`,
+`to_review`. Runs `schematic_audit` and ERC on the result and includes their output.
+
+### `prepare_board_photos`
+
+Input: front and back photos, a known length for scale (for example a connector
+pitch), optional outline. Output: rectified images, tiles around every package, and
+`needs_reading`: the JSON shape for `parts[]` and `connections[]` the AI fills in.
+Rejects photos that are too tilted, blurred or glared, with the reason.
+
+### `propose_connections_from_photo` (later)
+
+Aligns the two faces on through-holes and vias, traces visible copper, emits
+`hypothesis` connections with a confidence. Never proposes a connection through a
+part or an area it cannot see; marks such pins `not_visible`. Estimates the layer
+count and refuses to continue if more than two are suspected.
+
+## Implementation order
+
+1. Board model and its validation.
+2. `import_continuity_table` and `generate_schematic_from_model` (deterministic, testable).
+3. `prepare_board_photos`.
+4. `propose_connections_from_photo`.
+
+## Testing
+
+- Fixture: a small hand-written model with known parts and connections; generated
+  schematic must pass the netlist check and show the markers.
+- Conflict handling: photo against tester on the same pin, tester wins, conflict listed.
+- Reference case: a Raise `FD_NE(L)05` CAN interface board (SIT1044T transceiver, a
+  QFP-48 MCU, two JRC 4558D, a 4052 multiplexer, a 2x10 and a 2x8 connector).
+  Expected: the CAN block has CANH, CANL, TXD, RXD and STB confirmed once the
+  continuity table is filled in.
+
+## Open questions
+
+- Photo quality limits to enforce on input.
+- Alignment of the two faces on boards with few through-holes.
+- Table format: markdown, CSV or both.
+- Whether the model should be a KiCad project file instead of a separate JSON.
