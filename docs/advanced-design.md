@@ -20,10 +20,11 @@ dependency installed with `python -m pip install -e ".[mechanical]"`.
    rounds. Use `place=false` for routed boards with constrained mechanics. The optimizer
    works on temporary copies with local project files. Use the same basename for the
    PCB, project and root schematic. Check `schematic_checked` in the metrics.
-4. Inspect the history. Failed trials have a failure reason. Candidates must avoid
-   increasing DRC error, warning, unconnected, parity, ERC, DFM or placement conflict
-   counts and individual DRC type counts. Counts are compared in that order except
-   warnings come last. Ties use track length in mm plus five per via, 10% of estimated
+4. Inspect the history. Failed trials have a `failure`, refused ones a `reason`. A trial
+   may never have more DRC errors, open connections, parity, ERC, DFM or placement
+   conflicts, nor a new type of error or a newly open net. With that kept, fewer of any
+   of them is worth extra warnings. Otherwise the warnings may not grow either, and the
+   copper has to get cheaper: track length in mm plus five per via, 10% of estimated
    wirelength and an optional via cost penalty. The BOM is fixed during routing.
    Rejected candidates leave the best copy intact. Inspect the resulting geometry
    and reports, since equal counts can still represent different issues.
@@ -31,6 +32,8 @@ dependency installed with `python -m pip install -e ".[mechanical]"`.
    Optional `export=true` requests manufacturing output after clean checks. Use
    `auto_fix_drc` for DRC improvements alone, or `optimize_routing` for selected nets.
    These tools refill and reroute. They never add exclusions or relax rules.
+   `auto_fix_drc` returns at once, with a `reason`, when the report is clean or holds
+   only violations that rerouting cannot change, such as silkscreen.
 
 ## Schematic and circuit tools
 
@@ -92,9 +95,11 @@ Review the verification result, especially on dense sheets.
   The greedy search reports uncovered nets and geometric coverage separately
   from DRC. It cannot certify probe travel, fixture supports or IPC compliance.
   Refill zones and configure the TestPoint library before use. `apply=True`
-  writes only complete plans with no errors, opens or increased DRC counts.
-  Preview first. Applying copper proposals requires zero DRC errors and no increase
-  in open connections or violation type counts.
+  writes only complete plans that pass the DRC comparison below.
+  Preview first. A copper proposal is refused, with a `reason`, if DRC finds a new
+  error, a newly open net or a new copper warning such as a dangling track. Errors
+  the board already had do not block it. New silkscreen, courtyard or library
+  warnings are listed in `new_warnings`.
 - `check_emi_emc` flags geometric risks. `check_creepage_clearance` screens same-face
   planar separation using pad bounds and saved copper. It does not model slots,
   barriers, contamination, enclosure paths or insulation standards. Never use these
