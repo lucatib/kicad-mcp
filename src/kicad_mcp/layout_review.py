@@ -157,15 +157,19 @@ def propose(parts, area, fixed, grid, gap):
             failed.append(ref)
             anchor(ref, 0, 0)
     after = metrics(parts, area, moves, gap)
-    return placement_result(moves, failed, metrics(parts, area, [], gap), after)
+    return placement_result(moves, failed, parts, area, gap, after)
 
 
-def placement_result(moves, failed, before, after):
+def placement_result(moves, failed, original, area, gap, after):
+    before = metrics(original, area, [], gap)
     complete = not (failed or after["collisions"] or after["outside_or_keepout"])
     result = dict(placements=moves, unplaced=failed, before=before, after=after, complete=complete)
     if after["hpwl_mm"] > before["hpwl_mm"]:
         result["reason"] = "Estimated wire length increased (HPWL)."
-        if not before["collisions"] and not before["outside_or_keepout"]:
+        # A newly synced board has overlapping or parked parts. Its HPWL is
+        # not a feasible baseline. Extra margin alone does not justify a regression.
+        physical = metrics(original, area, [], 0) if gap else before
+        if not physical["collisions"] and all(area.covers(geo.Point(p[0])) for p in original.values()):
             result.update(placements=[], complete=False, after=before, rejected=after)
     return result
 
@@ -299,6 +303,9 @@ def oriented(board, fixed, grid, gap, rotate, both):
                 failed = a["unplaced"]+b["unplaced"]
             else:
                 plan = propose(parts, area, fixed, grid, gap)
+                if "rejected" in plan:
+                    candidates.append(plan)
+                    continue
                 moves, failed = plan["placements"], plan["unplaced"]
             after = metrics(parts, area, moves, gap)
             for m in moves:
@@ -306,7 +313,7 @@ def oriented(board, fixed, grid, gap, rotate, both):
                 m["angle"] = angles[ref]
                 if faces[ref] != "both":
                     m["side"] = faces[ref]
-            candidates.append(placement_result(moves, failed, metrics(original, area, [], gap), after))
+            candidates.append(placement_result(moves, failed, original, area, gap, after))
     return min(candidates, key=lambda p: (not p["complete"], len(p["unplaced"]), p["after"]["hpwl_mm"]))
 
 

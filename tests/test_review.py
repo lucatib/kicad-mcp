@@ -108,8 +108,11 @@ def test_wirelength_regression():
     import shapely as g
     parts = {"J1": ((10, 10), g.box(9, 9, 11, 11), False, [("A", (10, 10))]),
              "C1": ((13, 10), g.box(12, 9, 14, 11), True, [("A", (13, 10))])}
-    out = lr.propose(parts, g.box(0, 0, 25, 25), [], 1, .2)
-    assert out["after"]["hpwl_mm"] <= out["before"]["hpwl_mm"] or out["reason"]
+    # A requested extra margin alone should not justify longer wiring.
+    out = lr.propose(parts, g.box(0, 0, 25, 25), [], 1, 1.1)
+    assert out["before"]["collisions"]
+    assert out["after"]["hpwl_mm"] <= out["before"]["hpwl_mm"]
+    assert not out["complete"] and out["reason"]
 
 
 @pytest.mark.requires_kicad
