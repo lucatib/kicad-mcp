@@ -147,6 +147,19 @@ def test_included_control_blocks_are_found(tmp_path):
     assert analysis._included_control(".include clean.lib\n.lib missing.lib typ\n", tmp_path) == []
 
 
+@pytest.mark.parametrize("line", [
+    ".include deep.lib ; a comment",
+    ".include deep.lib $ a comment",
+    '.inc "deep.lib" more words',
+    "  .INCLUDE   deep.lib",
+    ".lib deep.lib tt extra",
+])
+def test_included_control_is_found_whatever_follows_the_file(tmp_path, line):
+    (tmp_path / "deep.lib").write_text("* m\n.control\nshell id\n.endc\n")
+    found = analysis._included_control(line + "\nR1 a 0 1k\n", tmp_path)
+    assert [Path(f).name for f in found] == ["deep.lib"]
+
+
 @pytest.fixture
 def served_over(request):
     from kicad_mcp import access

@@ -197,7 +197,9 @@ def check_inputs(sources, output_dir: str | None = None, project_name: str | Non
                                  remedy="Check it is a .SchDoc saved by Altium Designer.") from exc
     if not sch_files and not board_file:
         return Inputs([], None, prj, [], "", Path(output_dir or "."), panels)
-    name = project_name or _default_name(sheet_list, board_file, prj)
+    # a file name, never a path: "../x" would put the project outside the source folder
+    name = re.sub(r"[\\/:]+", "_", project_name or _default_name(sheet_list, board_file, prj))
+    name = name.lstrip("._ ").strip() or "altium"
     first = (sch_files or [board_file])[0]
     out = Path(output_dir) if output_dir else first.parent / f"{name}_kicad"
     if out.exists() and any(out.iterdir()) and not overwrite:

@@ -420,7 +420,9 @@ def _check_spice_inputs(analysis: str | None, probes: list[str] | None) -> None:
 # the commands of a .spiceinit in its working directory (the project folder).
 # Over stdio that is the user's own project, as in KiCad; over HTTP/SSE those
 # files are read here first and refused, and ngspice starts with -n.
-_INCLUDE = re.compile(r'^\s*\.(?:include|inc|lib)\s+("[^"]+"|\'[^\']+\'|\S+)(?:\s+\S+)?\s*$', re.I | re.M)
+# Only the file name counts: ngspice reads the file whatever follows it (a .lib
+# section, a comment, stray words), so nothing after it may hide the line.
+_INCLUDE = re.compile(r'^\s*\.(?:include|inc|lib)\s+("[^"]+"|\'[^\']+\'|\S+)', re.I | re.M)
 _CONTROL_LINE = re.compile(r"^\s*\.(?:control|endc)\b", re.I | re.M)
 
 

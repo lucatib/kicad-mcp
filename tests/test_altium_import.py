@@ -65,6 +65,13 @@ def test_existing_output_refused(tmp_path, no_kicad):
     assert [p.name for p in dest.iterdir()] == ["keep.txt"]
 
 
+def test_project_name_cannot_leave_the_source_folder(tmp_path):
+    (tmp_path / "a.PcbDoc").write_bytes(b"x")
+    inputs = importer.check_inputs([str(tmp_path / "a.PcbDoc")], None, "../../escaped")
+    assert inputs.out.parent == tmp_path
+    assert "/" not in inputs.name and "\\" not in inputs.name and ".." not in inputs.name
+
+
 def test_valid_inputs_then_need_kicad(tmp_path, no_kicad):
     # Past the checks, a missing KiCad is reported -- and nothing is written.
     src = _copy("eDP", tmp_path)
