@@ -1,5 +1,5 @@
 """Translation-only layout proposals and saved copper geometry checks."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 from itertools import combinations
 from math import dist, isfinite
 
@@ -20,13 +20,26 @@ def polygon(api, polys):
                           for shell, *holes in board_edit._poly_contours(api, polys)])
 
 
+def identified(pcb):
+    """Keep ambiguous footprints as immovable obstacles, never as move targets."""
+    fps = list(pcb.GetFootprints())
+    counts = Counter(fp.GetReference() for fp in fps)
+    used = set(counts)
+    for i, fp in enumerate(fps):
+        ref = fp.GetReference()
+        if not ref.strip() or counts[ref] > 1:
+            ref = f"{ref or '?'}@{i}"
+            while ref in used:
+                ref += "@"
+            used.add(ref)
+        yield ref, fp
+
+
 def components(pcb):
     parts = {}
-    for fp in pcb.GetFootprints():
-        ref = fp.GetReference()
-        if not ref or ref in parts:
-            raise ToolInputError("Annotate all footprints uniquely first.")
-        parts[ref] = (xy(fp.GetPosition()), geo.box(*board_edit._box(fp)), fp.IsLocked(),
+    for ref, fp in identified(pcb):
+        locked = fp.IsLocked() or ref != fp.GetReference()
+        parts[ref] = (xy(fp.GetPosition()), geo.box(*board_edit._box(fp)), locked,
                       [(p.GetNetname(), xy(p.GetPosition())) for p in fp.Pads() if p.GetNetname()])
     return parts
 
@@ -227,9 +240,8 @@ def oriented(board, fixed, grid, gap, rotate, both):
             api, pcb, _ = board_edit._open(board)
             faces, angles = {}, {}
             load = [0., 0.]
-            for fp in sorted(pcb.GetFootprints(), key=lambda f: -original[f.GetReference()][1].area):
-                ref = fp.GetReference()
-                if not fp.IsLocked() and ref not in fixed:
+            for ref, fp in sorted(identified(pcb), key=lambda item: -original[item[0]][1].area):
+                if not original[ref][2] and ref not in fixed:
                     if both and not fp.HasThroughHolePads():
                         fp.SetLayerAndFlip(api.B_Cu if load[0] > load[1] else api.F_Cu)
                     fp.SetOrientationDegrees(fp.GetOrientationDegrees()+turn)

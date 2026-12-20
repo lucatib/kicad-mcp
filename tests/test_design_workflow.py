@@ -366,3 +366,13 @@ def test_dc_limits(monkeypatch):
     monkeypatch.setattr(s, "simulate_spice", lambda *args: {"operating_point": {"/out": 2.5}})
     result = s.validate_circuit("demo.kicad_sch", dc_limits={"/OUT": [2, 3], "/BAD": [0, 1]})
     assert result["dc"]["/OUT"]["ok"] and not result["dc"]["/BAD"]["ok"]
+
+def test_ambiguous_parts_are_fixed(tmp_path):
+    from kicad_mcp import layout_review as lr
+    from test_fixture import make_board
+    p = make_board(tmp_path)
+    p.write_text(p.read_text().replace('"J101"', '""').replace('"J102"', '"J402"'))
+    parts, area = lr.layout(p)
+    assert len(parts) == 4
+    assert sum(bool(part[2]) for part in parts.values()) == 3
+    assert all(row["reference"] == "J401" for row in lr.propose(parts, area, [], 1, 0)["placements"])
