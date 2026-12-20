@@ -572,11 +572,6 @@ def panelize(board: Path, preset: Path | dict, out: Path, timeout: int = 900) ->
     return {"panel_board": str(out), "preset": str(preset) if tmp_preset is None else "inline"}
 
 
-def _scratch(name: str) -> Path:
-    """A fresh temp file path of its own: two runs on same-named boards must not share one."""
-    return Path(tempfile.mkdtemp(prefix="kicad-mcp-")) / name
-
-
 def accepted_file(board: Path) -> Path:
     return board.with_name(f"{board.stem}.kicad_mcp.json")
 
@@ -610,9 +605,10 @@ def accept_violations(install, board: str | Path, violation_type: str | None = N
     if not violation_type and not item:
         raise ToolInputError("Say which violations: violation_type and/or item.",
                              remedy='e.g. violation_type="items_not_allowed", item="Footprint J7".')
-    tmp = _scratch(f"{src.stem}.accept.json")
-    kcli.pcb_drc(install, src, output=tmp, limit=0)
-    report = json.loads(tmp.read_text(encoding="utf-8"))
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder) / "accept.json"
+        kcli.pcb_drc(install, src, output=tmp, limit=0)
+        report = json.loads(tmp.read_text(encoding="utf-8"))
     have = {_violation_key(a) for a in (
         {"type": a["type"], "items": [{"uuid": u} for u in a["uuids"]]} for a in accepted)}
     added = []
@@ -641,13 +637,14 @@ def accept_violations(install, board: str | Path, violation_type: str | None = N
 def drc_gate(install, board: Path, parity: bool = True) -> dict:
     """DRC (with schematic parity) as a go / no-go: errors, unrouted connections and
     parity errors block; violations accepted with accept_drc_violations do not."""
-    tmp = _scratch(f"{board.stem}.drc.json")
-    drc = kcli.pcb_drc(install, board, output=tmp, limit=0, schematic_parity=parity)
-    try:
-        report = json.loads(tmp.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raise ToolInputError("DRC did not run: " + (drc.get("stderr") or "no report")[:400],
-                             remedy="Check the board opens in KiCad 10, or pass check_drc=False.") from None
+    with tempfile.TemporaryDirectory() as folder:
+        tmp = Path(folder) / "drc.json"
+        drc = kcli.pcb_drc(install, board, output=tmp, limit=0, schematic_parity=parity)
+        try:
+            report = json.loads(tmp.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            raise ToolInputError("DRC did not run: " + (drc.get("stderr") or "no report")[:400],
+                                 remedy="Check the board opens in KiCad 10, or pass check_drc=False.") from None
     accepted = {(a["type"], frozenset(a.get("uuids", []))) for a in load_accepted(board)}
     errors, accepted_hits = [], []
     for v in report.get("violations", []):
@@ -673,7 +670,7 @@ def drc_gate(install, board: Path, parity: bool = True) -> dict:
         "warnings": len(warnings),
         "warnings_by_type": drc.get("counts_by_type", {}),
         "parity_warnings_by_type": drc.get("schematic_parity_by_type") or {},
-        "report_file": str(tmp),
+        "report_file": None,
     }
     if unavailable:
         out["parity_unavailable"] = unavailable
@@ -859,7 +856,8 @@ def manufacturing_package(install, board: str | Path, output_dir: str | Path | N
         out["files"]["zip"] = str(archive)
         out["zip_entries"] = len(zipfile.ZipFile(archive).namelist())
 
-    stats = export_pcb(install, src, "stats", _scratch(f"{src.stem}.stats.json"))
+    with tempfile.TemporaryDirectory() as folder:
+        stats = export_pcb(install, src, "stats", Path(folder) / "stats.json")
     if stats.get("stats"):
         b = stats["stats"].get("board", {})
         out["board_facts"] = {

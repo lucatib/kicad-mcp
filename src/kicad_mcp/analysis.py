@@ -98,8 +98,8 @@ def check_dfm(install, board: str | Path, fab: str = "jlcpcb", overrides: dict |
         if v is not None and v < limits[lim] - 1e-6:
             problems.append({"check": label, "value": v, "limit": limits[lim]})
 
-    tmp = Path(tempfile.mkdtemp(prefix="kicad_mcp_dfm_"))
-    try:
+    with tempfile.TemporaryDirectory(prefix="kicad_mcp_dfm_") as folder:
+        tmp = Path(folder)
         copy = tmp / board.name
         shutil.copy2(board, copy)
         pro = board.with_suffix(".kicad_pro")
@@ -123,8 +123,6 @@ def check_dfm(install, board: str | Path, fab: str = "jlcpcb", overrides: dict |
         if not drc.get("report_file"):
             raise ToolInputError("Fabrication DRC did not produce a report.")
         report = json.loads(Path(drc["report_file"]).read_text(encoding="utf-8"))
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
     violations = []
     for v in report.get("violations", []):
         if v.get("type") not in FAB_TYPES:
@@ -462,7 +460,11 @@ def simulate(install, schematic: str | Path, analysis: str | None = None, probes
         raise ToolInputError("ngspice is not installed.",
                              remedy="Install it (Gentoo: emerge sci-electronics/ngspice; Debian: apt install ngspice).")
     schematic = Path(schematic)
-    tmp = Path(tempfile.mkdtemp(prefix="kicad_mcp_spice_"))
+    with tempfile.TemporaryDirectory(prefix="kicad_mcp_spice_") as folder:
+        return _simulate(install, schematic, analysis, probes, points, timeout, ngspice, Path(folder))
+
+
+def _simulate(install, schematic, analysis, probes, points, timeout, ngspice, tmp):
     cir = tmp / "circuit.cir"
     res = kcli.run_cli(install, ["sch", "export", "netlist", "--format", "spice", "-o", str(cir), str(schematic)])
     if not cir.is_file():
@@ -519,7 +521,6 @@ def simulate(install, schematic: str | Path, analysis: str | None = None, probes
         out["results"] = _read_wrdata(data, kind, points)
     else:
         out["log"] = log[-3000:]
-    shutil.rmtree(tmp, ignore_errors=True)
     return out
 
 

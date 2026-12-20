@@ -16,7 +16,6 @@ from __future__ import annotations
 import html
 import io
 import json
-import shutil
 import subprocess
 import zipfile
 import tempfile
@@ -360,9 +359,8 @@ def schematic_visual(install, old: Path, new: Path, out: Path) -> dict:
 
 def diff_revisions(install, new: str | Path, old: str, output_dir: str | Path | None = None,
                    visual: bool = True) -> dict:
-    tmp = Path(tempfile.mkdtemp(prefix="kicad-mcp-diff-"))
-    try:
-        o, n, label = _resolve(new, old, tmp)
+    with tempfile.TemporaryDirectory(prefix="kicad-mcp-diff-") as tmp:
+        o, n, label = _resolve(new, old, Path(tmp))
         out = Path(output_dir) if output_dir else n.parent / "revision_diff"
         out.mkdir(parents=True, exist_ok=True)
         for stale in out.glob("*.png"):
@@ -396,8 +394,6 @@ def diff_revisions(install, new: str | Path, old: str, output_dir: str | Path | 
         (out / "diff.html").write_text(_html(report), encoding="utf-8")
         report["html"] = str(out / "diff.html")
         return report
-    finally:
-        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def _html(r: dict) -> str:

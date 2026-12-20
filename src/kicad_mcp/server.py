@@ -1001,8 +1001,8 @@ def board_statistics(board: str) -> dict:
     NPTH, castellated, press-fit), via counts by kind, component counts per
     side and mount, and every drill size with its count -- what a quote form asks.
     """
-    out = Path(tempfile.mkdtemp(prefix="kicad-mcp-")) / f"{Path(board).stem}.stats.json"
-    result = fab.export_pcb(install(), board, "stats", out)
+    with tempfile.TemporaryDirectory(prefix="kicad-mcp-") as tmp:
+        result = fab.export_pcb(install(), board, "stats", Path(tmp) / "stats.json")
     if not result.get("stats"):
         return result
     return {"board": str(Path(board).resolve()), **result["stats"]}
