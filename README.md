@@ -446,8 +446,9 @@ the Laplacian on the central half). Local (stdio) sessions only.
   ffmpeg`, `sudo apt install ffmpeg`, or `KICAD_MCP_FFMPEG`) and
   `pip install -e ".[image]"`. Allow inbound TCP 1935 on the private network
   only; nothing changes firewall rules for you.
-- On the phone: any RTMP publisher, such as Larix Broadcaster (iOS and
-  Android) or AnyCamera RTMP Streamer (iOS). Stream to the `destination`
+- On the phone: AnyCamera RTMP Streamer (iOS), tested on iPhone with a real
+  board; it streams every camera mode the phone has. Any RTMP publisher works,
+  such as Larix Broadcaster (iOS and Android). Stream to the `destination`
   `start_board_scan` returns (`rtmp://<address>:1935/live/iphone`).
 - For the best pictures: rear main or telephoto camera, 4K H.264 at
   25-40 Mbit/s, keyframe 1 s, audio, overlays and stabilisation off. Phone on

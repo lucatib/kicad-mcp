@@ -1,7 +1,8 @@
 # Live PCB photography with AnyCamera and FFmpeg
 
 Implemented in `src/kicad_mcp/board_scan.py`, with `board_scan_guide` for the
-operator's setup. Still open: the AnyCamera and multi-platform acceptance runs.
+operator's setup. Tested on a real board (a CAN board) streamed from an iPhone
+with AnyCamera. Still open: the macOS and Linux acceptance runs.
 This extends [board photo reverse](2026-12-20-board-photo-reverse-design.md).
 The static photo workflow remains available without capture dependencies.
 

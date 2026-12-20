@@ -59,8 +59,8 @@ def guide(destination: str = f"rtmp://<this computer's LAN address>:1935/{APP}/{
             "Connect the computer by cable or 5 GHz Wi-Fi, on the same network as the phone.",
         ],
         "phone_app": [
-            "Any RTMP publisher works. Larix Broadcaster (free, iOS and Android) streams RTMP and SRT in "
-            "4K H.264; AnyCamera RTMP Streamer (iOS) also works.",
+            "AnyCamera RTMP Streamer (iOS), tested on iPhone: it streams every camera mode the phone "
+            "has. Any RTMP publisher works, e.g. Larix Broadcaster (iOS and Android).",
             f"Add a connection with URL {destination}; apps that ask separately take server "
             f"rtmp://<address>:{port}/{APP} and stream key {STREAM}.",
         ],
