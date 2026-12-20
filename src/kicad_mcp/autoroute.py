@@ -80,6 +80,11 @@ class Shape:
     tag: object = field(default=None, compare=False)
     blocks_tracks: bool = True
     blocks_vias: bool = True
+    #: For copper of no net of its own: the nets whose pads it touches, as in a net tie.
+    joins: frozenset = frozenset()
+
+    def belongs_to(self, net: str) -> bool:
+        return self.net == net or net in self.joins
 
     def distance(self, px: float, py: float) -> float:
         """From a point to the copper's edge; negative inside it."""
@@ -464,7 +469,7 @@ class _Router:
         if vias is not None:
             lat.block_edge(vias, policy.edge(net) + rule.via_diameter / 2)
         for shape in self.fixed + copper:
-            if shape.net == net:
+            if shape.belongs_to(net):
                 continue
             gap = policy.clearance(net, shape)
             need = gap + rule.width / 2
@@ -484,7 +489,7 @@ class _Router:
         n = max(1, math.ceil(math.hypot(x2 - x1, y2 - y1) / (self.lattice.grid / 4)))
         points = [(x1 + (x2 - x1) * i / n, y1 + (y2 - y1) * i / n) for i in range(n + 1)]
         for shape in self.fixed + copper:
-            if shape.net == net or not shape.blocks_tracks or layer not in shape.layers:
+            if shape.belongs_to(net) or not shape.blocks_tracks or layer not in shape.layers:
                 continue
             need = self.policy.clearance(net, shape) + rule.width / 2
             bx0, by0, bx1, by1 = shape.bounds()

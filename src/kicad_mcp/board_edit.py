@@ -641,11 +641,16 @@ def _pad_shape(pcbnew, pad, layers: tuple[int, ...]) -> autoroute.Shape:
     layer = pad.GetPrincipalLayer()
     size = pad.GetSize(layer)
     sx, sy = _mm(size.x), _mm(size.y)
-    pos = pad.GetPosition()
+    pos = pad.ShapePos(layer)  # the copper's centre; GetPosition is the hole's
     x, y = _mm(pos.x), _mm(pos.y)
     net = str(pad.GetNetname()) or None
     shape = pad.GetShape(layer)
     angle = pad.GetOrientationDegrees()
+    if shape in (pcbnew.PAD_SHAPE_CUSTOM, pcbnew.PAD_SHAPE_TRAPEZOID):
+        # GetSize is only the anchor of a custom pad, and the mean width of a trapezoid.
+        rings = next(_poly_contours(pcbnew, pad.GetEffectivePolygon(layer, pcbnew.ERROR_OUTSIDE)), None)
+        if rings:
+            return autoroute.Shape("polygon", rings, layers, net)
     if shape == pcbnew.PAD_SHAPE_CIRCLE or (shape == pcbnew.PAD_SHAPE_OVAL and sx == sy):
         return autoroute.Shape("circle", (x, y, sx / 2), layers, net)
     if shape == pcbnew.PAD_SHAPE_OVAL:
@@ -717,6 +722,54 @@ def _zone_obstacles(pcbnew, pcb, layer_index: dict[int, int]) -> list[autoroute.
                     "polygon", polygon, (router_layer,), net, None,
                     blocks_tracks, blocks_vias,
                 ))
+    return obstacles
+
+
+def _graphic_polygons(pcbnew, item, layer):
+    """The copper a text or graphic item puts on `layer`, as _poly_contours yields it."""
+    polygons = pcbnew.SHAPE_POLY_SET()
+    how = (0, _nm(pcbnew, 0.005), pcbnew.ERROR_OUTSIDE)  # clearance, arc error, which side of it
+    # TransformShapeToPolygon gives a text's box, except for knockout text.
+    letters = hasattr(item, "TransformTextToPolySet") and not item.IsKnockout()
+    if not letters or item.GetClass() not in ("PCB_TEXT", "PCB_FIELD"):
+        item.TransformShapeToPolygon(polygons, layer, *how)
+    if letters:
+        item.TransformTextToPolySet(polygons, *how)
+    polygons.Simplify()
+    return list(_poly_contours(pcbnew, polygons))
+
+
+def _graphic_obstacles(pcbnew, pcb, layer_index: dict[int, int]) -> list[autoroute.Shape]:
+    """Text and graphics drawn in copper, on the board and in its footprints.
+
+    A drawing with no net that touches pads belongs to their nets (a net tie's
+    bridge, an antenna): it stops only the others.
+    """
+    def touching(rings, layer, pads) -> frozenset:
+        shape = autoroute.Shape("polygon", rings, (0,))
+        nets = set()
+        for pad in pads:
+            if pad.IsOnLayer(layer) and pad.GetNetname():
+                x, y = _mm(pad.GetPosition().x), _mm(pad.GetPosition().y)
+                copper = _pad_shape(pcbnew, pad, (0,))
+                if shape.distance(x, y) <= 0 or any(copper.distance(*point) <= 0 for point in rings[0]):
+                    nets.add(str(pad.GetNetname()))
+        return frozenset(nets)
+
+    groups = [(list(pcb.GetDrawings()), [p for fp in pcb.GetFootprints() for p in fp.Pads()])]
+    groups += [(list(fp.GraphicalItems()) + list(fp.GetFields()), list(fp.Pads())) for fp in pcb.GetFootprints()]
+    obstacles = []
+    for items, pads in groups:
+        for item in items:
+            if hasattr(item, "IsVisible") and not item.IsVisible():
+                continue
+            net = str(item.GetNetname()) if hasattr(item, "GetNetname") else ""
+            for layer, router_layer in layer_index.items():
+                if not item.IsOnLayer(layer):
+                    continue
+                for rings in _graphic_polygons(pcbnew, item, layer):
+                    joins = frozenset() if net else touching(rings, layer, pads)
+                    obstacles.append(autoroute.Shape("polygon", rings, (router_layer,), net or None, joins=joins))
     return obstacles
 
 
@@ -905,7 +958,8 @@ def _plan_route(pcbnew, pcb, dru_path: Path | None, nets, exclude, first, grid, 
                              remedy="Call list_nets for the names; sheet nets start with '/'.")
 
     zone_obstacles = _zone_obstacles(pcbnew, pcb, index)
-    taken_up, fixed, kept = [], list(holes) + zone_obstacles, {}
+    graphics = _graphic_obstacles(pcbnew, pcb, index)
+    taken_up, fixed, kept = [], list(holes) + zone_obstacles + graphics, {}
     for track in list(pcb.GetTracks()):
         net = str(track.GetNetname())
         if net in chosen and not keep_existing and not track.IsLocked():
@@ -980,6 +1034,7 @@ def _plan_route(pcbnew, pcb, dru_path: Path | None, nets, exclude, first, grid, 
         "taken_up": len(taken_up),
         "grid": grid,
         "zone_obstacles": len(zone_obstacles),
+        "graphic_obstacles": len(graphics),
         "failed": [{"net": n, "pads_left_off": ps} for n, ps in failed.items()],
     }
     if dru_path and dru.rules:

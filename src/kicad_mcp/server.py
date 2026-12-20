@@ -2778,7 +2778,8 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
     that then failed are gone in that case; use `keep_existing` to keep them.
     Locked copper always stays.
 
-    Filled copper zones and track/via keepout areas constrain the search. If a
+    Filled copper zones, text and graphics drawn in copper, and track/via keepout
+    areas constrain the search. If a
     pass fails, bounded retries rebuild the candidate from scratch, prioritize
     failed nets, vary the remaining net order, and keep the result with fewer
     failed connections (then lower estimated route cost). This can change paths
