@@ -60,6 +60,22 @@ do not fit, adjust `columns` or the paper size. Check `applied`, `reason` and
 `verification`. A changed netlist or an increased ERC count prevents saving.
 Previewing a valid arrangement also leaves the sheet unchanged.
 
+The default is `mode="grid"`. Preview a supply sheet with
+`auto_layout_schematic(path, mode="functional")`. Repeat with `apply=True`
+after reviewing the moves and verification. Connected groups ignore common
+ground names. Each supply row orders connectors, protection, filters,
+regulators and loads. Capacitors sit below their supply near the input
+or output side when pin names identify it. Rows stay intact even if longer
+than `columns`, which controls wrapping for remaining groups. Use larger
+paper if a row cannot fit.
+
+Roles are estimates based on references, library names, values and pins.
+Shared rails can merge groups and signal diodes can look like protection.
+The existing move router retains attached wiring, uses orthogonal routes,
+prefers upright power symbols (ground below), and seeks clear label positions.
+Inspect crossings and label fallbacks, especially on dense sheets. Existing
+power symbols and free text are not independently rearranged.
+
 - `identify_circuit_blocks`, `explain_circuit` and `generate_documentation` infer roles
   from part names and list wiring. `check_missing_components` and
   `suggest_improvements` flag topology patterns such as missing I²C pull-ups.

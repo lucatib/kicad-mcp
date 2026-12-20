@@ -91,10 +91,12 @@ def register(s):
 
     @tool(s.EDIT)
     def auto_layout_schematic(path: str, columns: int = 4, spacing_mm: float = 45,
-                              apply: bool = False) -> dict:
-        """Arrange one sheet in a connectivity-ordered grid. KiCad verifies connectivity and ERC before save."""
+                              apply: bool = False, mode: str = "grid") -> dict:
+        """Arrange one sheet in grid or functional mode (power stages left to right). KiCad verifies connectivity and ERC before save."""
         if columns < 1 or not math.isfinite(spacing_mm) or spacing_mm <= 0:
             raise ToolInputError("Positive column count and spacing required.")
+        if mode not in ("grid", "functional"):
+            raise ToolInputError("Choose grid or functional mode.")
         data = circuit(path)
         symbols = [sym for sym in s.Schematic.load(path).symbols() if not sym.reference.startswith("#")]
         if not symbols:
@@ -106,31 +108,42 @@ def register(s):
         rows = math.ceil(len(symbols) / columns)
         sizes = {}
         editor._obstacles(s.symbol_index(s._project_dir_of(path, None)), symbol_extents=sizes)
+        cells = []
+        if mode == "functional":
+            from .functional import functional_cells
+            cells = list(functional_cells(symbols, data["nets"], columns))
+            rows = max(r for r, _, _ in cells) + 1
+            columns = max(c for _, c, _ in cells) + 1
+        else:
+            nets = {sym.reference: set() for sym in symbols}
+            for net in data["nets"]:
+                if 1 < len(net["nodes"]) <= 8:
+                    for node in net["nodes"]:
+                        if node["reference"] in nets:
+                            nets[node["reference"]].add(net["name"])
+            recent = set()
+            while symbols:
+                sym = max(symbols, key=lambda a: (len(nets[a.reference] & recent), len(nets[a.reference])))
+                symbols.remove(sym)
+                recent = nets[sym.reference]
+                row, col = divmod(len(cells), columns)
+                cells.append((row, col, sym))
+        moves = []
         widths = [(0, 0)] * columns
         heights = [(0, 0)] * rows
-        nets = {sym.reference: set() for sym in symbols}
-        for net in data["nets"]:
-            if 1 < len(net["nodes"]) <= 8:
-                for node in net["nodes"]:
-                    if node["reference"] in nets:
-                        nets[node["reference"]].add(net["name"])
-        moves, recent = [], set()
-        while symbols:
-            sym = max(symbols, key=lambda a: (len(nets[a.reference] & recent), len(nets[a.reference])))
-            symbols.remove(sym)
-            recent = nets[sym.reference]
-            row, col = divmod(len(moves), columns)
+        for row, col, sym in cells:
             l, t, r, b = sizes.get(sym.uuid, (2, 2, 2, 2))
             widths[col] = max(widths[col][0], l), max(widths[col][1], r)
             heights[row] = max(heights[row][0], t), max(heights[row][1], b)
             moves.append(dict(reference=sym.reference, unit=sym.unit))
-        xs = grid_axis(left, right, widths, spacing_mm)
-        ys = grid_axis(top, bottom, heights, spacing_mm)
+        pitch = min(22, spacing_mm) if mode == "functional" else spacing_mm
+        xs = grid_axis(left, right, widths, pitch)
+        ys = grid_axis(top, bottom, heights, pitch)
         if not xs or not ys:
             return dict(moves=[], applied=False, reason=f"{columns} columns and {rows} rows cannot fit "
                         "inside the drawing area. Change columns or use larger paper.")
-        for i, move in enumerate(moves):
-            move["to"] = [xs[i % columns], ys[i // columns]]
+        for move, (row, col, _) in zip(moves, cells):
+            move["to"] = [xs[col], ys[row]]
         check = s.move_symbols(path, moves, dry_run=not apply, picture=False)
         result = dict(moves=moves, verification=check, applied=bool(check.get("written")))
         if "error" in check or not check.get("verification", "").startswith("passed"):
