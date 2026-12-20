@@ -313,12 +313,12 @@ in one call, beside the board:
 fabrication/
   gerber/        every copper, mask, paste, silk and edge layer, drill files
                  (Excellon, PTH/NPTH separate), drill map PDF, drill report
-  assembly/      <board>_bom.csv (grouped), <board>_coordinate.csv (pick and
-                 place), <board>_piazzamento.pdf (placement drawing, top and
+  assembly/      <board>_bom.csv (grouped), <board>_positions.csv (pick and
+                 place), <board>_placement.pdf (placement drawing, top and
                  bottom), <board>_top_bottom_2D_3D.pdf, <board>_ibom.html
                  (interactive BOM: click a line, see its parts on the board)
-  fixture/       when the board has test points: <board>_punti_test.csv,
-                 <board>_copertura_test.csv, <board>_mappa_fixture.pdf,
+  fixture/       when the board has test points: <board>_test_points.csv,
+                 <board>_test_coverage.csv, <board>_fixture_map.pdf,
                  <board>.d356 (IPC-D-356 netlist)
   panel/gerber/  the panel's Gerbers and drill, when kikit_panel.json is there
   mechanical/    STEP, IPC-2581, ODB++ on request
@@ -331,7 +331,7 @@ It refuses to run when KiCad holds unsaved changes. It also refuses when DRC
 finds errors, unless they were accepted with `accept_drc_violations`; accepted
 violations are kept in `<board>.kicad_mcp.json`. With `fab="jlcpcb"` or
 `fab="pcbway"` it adds that fab's BOM and CPL columns, rotation corrections
-included. `language="en"` gives English file names and drawing titles.
+included. File names, BOM columns and drawing titles are in English.
 
 `fixture/` is for the test house. The point list gives net, position (same axes
 as the pick and place file), side, pad diameter, and whether a bottom nail or a

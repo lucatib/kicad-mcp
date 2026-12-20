@@ -4,7 +4,7 @@ The layout is one already approved for production: each page has a title,
 a subtitle (board, date, "not to scale", which side it is seen from) and one
 picture filling the rest.
 
-- `<board>_piazzamento.pdf` (`_placement.pdf` in English): top and bottom
+- `<board>_placement.pdf`: top and bottom
   placement, fab and silkscreen layers in black on white with pad outlines and
   numbers, value texts hidden so only references are left to read.
 - `<board>_top_bottom_2D_3D.pdf`: copper and silkscreen of each side on a dark
@@ -38,20 +38,11 @@ THEME_JSON = {
 }
 
 TEXT = {
-    "it": {
-        "placement": "piazzamento", "views": "top_bottom_2D_3D",
-        "plc_top": "PIAZZAMENTO COMPONENTI - TOP", "plc_bot": "PIAZZAMENTO COMPONENTI - BOTTOM",
-        "2d_top": "TOP - 2D (rame e serigrafia)", "2d_bot": "BOTTOM - 2D (rame e serigrafia)",
-        "3d_top": "TOP - 3D", "3d_bot": "BOTTOM - 3D",
-        "scale": "non in scala", "bottom": "vista dal lato bottom", "date": "%d/%m/%Y",
-    },
-    "en": {
-        "placement": "placement", "views": "top_bottom_2D_3D",
-        "plc_top": "COMPONENT PLACEMENT - TOP", "plc_bot": "COMPONENT PLACEMENT - BOTTOM",
-        "2d_top": "TOP - 2D (copper and silkscreen)", "2d_bot": "BOTTOM - 2D (copper and silkscreen)",
-        "3d_top": "TOP - 3D", "3d_bot": "BOTTOM - 3D",
-        "scale": "not to scale", "bottom": "seen from the bottom side", "date": "%Y-%m-%d",
-    },
+    "placement": "placement", "views": "top_bottom_2D_3D",
+    "plc_top": "COMPONENT PLACEMENT - TOP", "plc_bot": "COMPONENT PLACEMENT - BOTTOM",
+    "2d_top": "TOP - 2D (copper and silkscreen)", "2d_bot": "BOTTOM - 2D (copper and silkscreen)",
+    "3d_top": "TOP - 3D", "3d_bot": "BOTTOM - 3D",
+    "scale": "not to scale", "bottom": "seen from the bottom side", "date": "%Y-%m-%d",
 }
 
 _FONTS = {
@@ -228,13 +219,11 @@ def _save(pages: list, path: Path) -> Path:
     return path
 
 
-def make(install, board: str | Path, out_dir: str | Path, language: str = "it",
+def make(install, board: str | Path, out_dir: str | Path,
          variant: str | None = None, placement: bool = True, views: bool = True,
          date: datetime.date | None = None, render_quality: str = "high") -> dict:
     """Write the placement PDF and the 2D/3D views PDF for `board` into `out_dir`."""
-    if language not in TEXT:
-        raise ToolInputError(f"No texts for language {language!r}.", remedy="Use 'it' or 'en'.")
-    t = TEXT[language]
+    t = TEXT
     src = Path(board).resolve()
     out = Path(out_dir)
     when = (date or datetime.date.today()).strftime(t["date"])

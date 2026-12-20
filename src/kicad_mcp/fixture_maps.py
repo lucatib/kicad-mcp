@@ -29,22 +29,12 @@ CRITERIA = {"pitch_mm": 2.54, "edge_mm": 3.0, "component_gap_mm": 5.0,
 NAILS = ((2.54, "100 mil"), (1.905, "75 mil"), (1.27, "50 mil"))
 
 TEXT = {
-    "it": {
-        "points": "punti_test", "coverage": "copertura_test", "map": "mappa_fixture",
-        "points_header": ["Riferimento", "Rete", "X (mm)", "Y (mm)", "Lato", "Diametro (mm)", "Accesso",
-                          "Ago vicino (mm)", "Ago", "Motivo"],
-        "coverage_header": ["Rete", "Letto d'aghi", "Sonde mobili"],
-        (BED, "Bottom"): "LETTO D'AGHI - BOTTOM", (FLYING, "Bottom"): "SONDE MOBILI - BOTTOM",
-        (FLYING, "Top"): "SONDE MOBILI - TOP", "count": "punti: {}",
-    },
-    "en": {
-        "points": "test_points", "coverage": "test_coverage", "map": "fixture_map",
-        "points_header": ["Reference", "Net", "X (mm)", "Y (mm)", "Side", "Diameter (mm)", "Access",
-                          "Nearest nail (mm)", "Nail", "Reason"],
-        "coverage_header": ["Net", "Bed of nails", "Flying probe"],
-        (BED, "Bottom"): "BED OF NAILS - BOTTOM", (FLYING, "Bottom"): "FLYING PROBE - BOTTOM",
-        (FLYING, "Top"): "FLYING PROBE - TOP", "count": "points: {}",
-    },
+    "points": "test_points", "coverage": "test_coverage", "map": "fixture_map",
+    "points_header": ["Reference", "Net", "X (mm)", "Y (mm)", "Side", "Diameter (mm)", "Access",
+                      "Nearest nail (mm)", "Nail", "Reason"],
+    "coverage_header": ["Net", "Bed of nails", "Flying probe"],
+    (BED, "Bottom"): "BED OF NAILS - BOTTOM", (FLYING, "Bottom"): "FLYING PROBE - BOTTOM",
+    (FLYING, "Top"): "FLYING PROBE - TOP", "count": "points: {}",
 }
 
 
@@ -188,13 +178,13 @@ def _drawing(found: dict, points: list[dict], mirror: bool):
     return img.convert("RGBA")
 
 
-def make(install, board: Path, folder: Path, language: str, given: dict | bool | None) -> tuple[dict, dict] | None:
+def make(install, board: Path, folder: Path, given: dict | bool | None) -> tuple[dict, dict] | None:
     """Write the fixture files into `folder`: (files, summary), or None when the board has no test points."""
     rules = criteria(given)
     found = survey(board, rules)
     if found is None:
         return None
-    t = TEXT[language]
+    t = TEXT
     folder.mkdir(parents=True, exist_ok=True)
     stem = board.stem
     bed, bed_summary = _coverage(found, (BED,))
@@ -208,7 +198,7 @@ def make(install, board: Path, folder: Path, language: str, given: dict | bool |
         "fixture_coverage": _write(folder / f"{stem}_{t['coverage']}.csv", t["coverage_header"],
                                    [[net, " ".join(bed[net]), " ".join(flying[net])] for net in found["nets"]]),
     }
-    words = doc.TEXT[language]
+    words = doc.TEXT
     sub = f"{stem} - {datetime.date.today().strftime(words['date'])} - {words['scale']}"
     pages = []
     for access, side in ((BED, "Bottom"), (FLYING, "Bottom"), (FLYING, "Top")):

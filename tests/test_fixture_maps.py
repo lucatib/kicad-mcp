@@ -59,17 +59,17 @@ def flying_board(tmp_path_factory):
 def test_package_includes_the_fixture_files(fixture_package):
     plan, out = fixture_package
     names = set(zipfile.ZipFile(out["files"]["zip"]).namelist())
-    for want in ("fixture_punti_test.csv", "fixture_copertura_test.csv", "fixture_mappa_fixture.pdf",
+    for want in ("fixture_test_points.csv", "fixture_test_coverage.csv", "fixture_fixture_map.pdf",
                  "fixture.d356"):
         assert f"fabrication/fixture/{want}" in names, want
-    rows = {r["Riferimento"]: r for r in read(out["files"]["fixture_points"])}
+    rows = {r["Reference"]: r for r in read(out["files"]["fixture_points"])}
     assert set(rows) == {site["reference"] for site in plan["sites"]}
     for site in plan["sites"]:
         row = rows[site["reference"]]
-        assert row["Rete"] == site["net"]
+        assert row["Net"] == site["net"]
         # same axes as the position file and the Gerbers: Y up
         assert (float(row["X (mm)"]), float(row["Y (mm)"])) == (site["x"], -site["y"])
-        assert (row["Lato"], float(row["Diametro (mm)"]), row["Accesso"]) == ("Bottom", 1.0, "bed_of_nails")
+        assert (row["Side"], float(row["Diameter (mm)"]), row["Access"]) == ("Bottom", 1.0, "bed_of_nails")
     assert out["fixture"]["bed_of_nails"]["coverage_percent"] == 100
     assert Path(out["files"]["fixture_map"]).read_bytes().startswith(b"%PDF")
     assert "TP1" in Path(out["files"]["fixture_netlist"]).read_text()
@@ -98,7 +98,7 @@ def test_points_too_close_for_the_nail_pitch_are_left_to_flying_probes(flying_bo
     board, plan = flying_board
     assert plan["bed_of_nails"] == plan["bottom_flying"] == 1
     out = export(board, fixture={"pitch_mm": 40})
-    access = {r["Riferimento"]: r["Accesso"] for r in read(out["files"]["fixture_points"])}
+    access = {r["Reference"]: r["Access"] for r in read(out["files"]["fixture_points"])}
     assert access == {x["reference"]: "flying_probe" if x["probe"] == "flying" else "bed_of_nails"
                       for x in plan["sites"]}
     assert out["fixture"]["bed_of_nails"]["coverage_percent"] == 50
@@ -107,7 +107,7 @@ def test_points_too_close_for_the_nail_pitch_are_left_to_flying_probes(flying_bo
 
 def test_top_points_never_count_for_the_bottom_bed(tmp_path):
     board, _ = placed(tmp_path, "F.Cu", allow_top=True)
-    out = export(board, language="en")
+    out = export(board)
     assert out["files"]["fixture_points"].endswith("fixture_test_points.csv")
     sides = {r["Net"]: (r["Side"], r["Access"]) for r in read(out["files"]["fixture_points"])}
     assert sides == {"A": ("Bottom", "bed_of_nails"), "B": ("Top", "flying_probe")}
@@ -118,9 +118,9 @@ def test_top_points_never_count_for_the_bottom_bed(tmp_path):
 def test_uncovered_nets_are_reported_by_name(tmp_path):
     board, _ = placed(tmp_path, nets=["A"])
     out = export(board)
-    rows = {r["Rete"]: r for r in read(out["files"]["fixture_coverage"])}
-    assert rows["A"]["Letto d'aghi"] == rows["A"]["Sonde mobili"] == "TP1"
-    assert rows["B"]["Letto d'aghi"] == rows["B"]["Sonde mobili"] == ""
+    rows = {r["Net"]: r for r in read(out["files"]["fixture_coverage"])}
+    assert rows["A"]["Bed of nails"] == rows["A"]["Flying probe"] == "TP1"
+    assert rows["B"]["Bed of nails"] == rows["B"]["Flying probe"] == ""
     assert out["fixture"]["flying_probe"]["uncovered"] == ["B"]
     assert any("B" in w and "test point" in w for w in out["warnings"])
 
@@ -132,7 +132,7 @@ def test_a_pad_under_solder_mask_is_not_a_contact(tmp_path):
     board.write_text(text.replace('(layers "B.Cu" "B.Mask")', '(layers "B.Cu")'), encoding="utf-8")
     out = export(board)
     row, = read(out["files"]["fixture_points"])
-    assert (row["Accesso"], row["Motivo"]) == ("none", "solder mask")
+    assert (row["Access"], row["Reason"]) == ("none", "solder mask")
     assert out["fixture"]["flying_probe"]["covered"] == 0
 
 
@@ -158,13 +158,13 @@ def test_nail_size_follows_the_distance_to_the_next_nail(fixture_package):
     a, b = plan["sites"]
     gap = ((a["x"] - b["x"]) ** 2 + (a["y"] - b["y"]) ** 2) ** .5
     rows = read(out["files"]["fixture_points"])
-    assert [(float(r["Ago vicino (mm)"]), r["Ago"]) for r in rows] == [(round(gap, 3), "100 mil")] * 2
+    assert [(float(r["Nearest nail (mm)"]), r["Nail"]) for r in rows] == [(round(gap, 3), "100 mil")] * 2
 
 
 @pytest.mark.xdist_group("fixture_flying")
 def test_flying_points_get_no_nail_size(flying_board):
     board, _ = flying_board
-    out = export(board, fixture={"pitch_mm": 40}, language="en")
+    out = export(board, fixture={"pitch_mm": 40})
     nails = {r["Access"]: (r["Nearest nail (mm)"], r["Nail"]) for r in read(out["files"]["fixture_points"])}
     assert nails == {"bed_of_nails": ("", "100 mil"), "flying_probe": ("", "")}
 

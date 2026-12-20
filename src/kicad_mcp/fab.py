@@ -472,9 +472,9 @@ def write_cpl(rows: list[dict], out: Path, fab: str) -> Path:
 #   <board>.pdf, <board>_bom.csv               schematic PDF and BOM, beside the board
 #   fabrication/gerber/                        Gerbers, PTH/NPTH Excellon (mm), drill maps
 #                                              (PDF), drill report, job file
-#   fabrication/assembly/<board>_bom.csv       BOM (Riferimenti, Valore, Footprint, Qtà, ...)
-#   fabrication/assembly/<board>_coordinate.csv  pick and place, mm, both sides
-#   fabrication/assembly/<board>_piazzamento.pdf  placement drawing, top and bottom
+#   fabrication/assembly/<board>_bom.csv       BOM (References, Value, Footprint, Qty, ...)
+#   fabrication/assembly/<board>_positions.csv  pick and place, mm, both sides
+#   fabrication/assembly/<board>_placement.pdf  placement drawing, top and bottom
 #   fabrication/assembly/<board>_top_bottom_2D_3D.pdf  2D copper/silk and 3D views
 #   fabrication/panel/gerber/                  the KiKit panel's Gerbers and drill, with
 #                                              User.Comments (V-score lines)
@@ -485,13 +485,9 @@ def write_cpl(rows: list[dict], out: Path, fab: str) -> Path:
 #
 # Schematics never go into fabrication/: they are delivered apart.
 
-BOM_COLUMNS = {
-    "it": (["Reference", "Value", "Footprint", "${QUANTITY}", "Description", "MPN", "Note", "${DNP}"],
-           ["Riferimenti", "Valore", "Footprint", "Qtà", "Descrizione", "MPN", "Note", "DNP"]),
-    "en": (["Reference", "Value", "Footprint", "${QUANTITY}", "Description", "MPN", "Note", "${DNP}"],
-           ["References", "Value", "Footprint", "Qty", "Description", "MPN", "Note", "DNP"]),
-}
-POSITION_NAME = {"it": "coordinate", "en": "positions"}
+BOM_FIELDS = ["Reference", "Value", "Footprint", "${QUANTITY}", "Description", "MPN", "Note", "${DNP}"]
+BOM_LABELS = ["References", "Value", "Footprint", "Qty", "Description", "MPN", "Note", "DNP"]
+POSITION_NAME = "positions"
 PANEL_PRESET = "kikit_panel.json"
 
 
@@ -680,7 +676,7 @@ def drc_gate(install, board: Path, parity: bool = True) -> dict:
 def manufacturing_package(install, board: str | Path, output_dir: str | Path | None = None,
                           fab: str | None = None, variant: str | None = None,
                           check_drc: bool = True, allow_drc_errors: bool = False,
-                          language: str = "it", assembly: bool = True, assembly_pdfs: bool = True,
+                          assembly: bool = True, assembly_pdfs: bool = True,
                           panel: bool | str | dict | None = None, schematic_pdf: bool = True,
                           make_zip: bool = True, revision: str | None = None,
                           step: bool = False, ipc2581: bool = False, odb: bool = False, interactive_bom: bool = True,
@@ -690,8 +686,6 @@ def manufacturing_package(install, board: str | Path, output_dir: str | Path | N
     from . import assembly_doc  # noqa: PLC0415
     if fab not in (None, *FABS):
         raise ToolInputError(f"Unknown fab {fab!r}.", remedy="Use one of: " + ", ".join(FABS))
-    if language not in BOM_COLUMNS:
-        raise ToolInputError(f"Unknown language {language!r}.", remedy="Use 'it' or 'en'.")
     src = _board(board)
     root = Path(output_dir) if output_dir else src.parent
     fab_dir = root / "fabrication"
@@ -722,10 +716,12 @@ def manufacturing_package(install, board: str | Path, output_dir: str | Path | N
     asm = fab_dir / "assembly"
     if assembly:
         asm.mkdir(parents=True, exist_ok=True)
-        stale = [asm / f"{src.stem}_bom.csv", asm / f"{src.stem}_{POSITION_NAME[language]}.csv"]
+        # an earlier package may hold the Italian names this server once wrote
+        stale = [asm / f"{src.stem}_bom.csv", asm / f"{src.stem}_{POSITION_NAME}.csv",
+                 asm / f"{src.stem}_coordinate.csv", asm / f"{src.stem}_piazzamento.pdf"]
         for p in stale:
             p.unlink(missing_ok=True)
-        pos = export_pcb(install, src, "pos", asm / f"{src.stem}_{POSITION_NAME[language]}.csv",
+        pos = export_pcb(install, src, "pos", asm / f"{src.stem}_{POSITION_NAME}.csv",
                          variant=variant, options={"side": "both", "format": "csv", "units": "mm"})
         if pos["ok"]:
             out["files"]["positions"] = pos["output_file"]
@@ -734,7 +730,7 @@ def manufacturing_package(install, board: str | Path, output_dir: str | Path | N
         if sch is None:
             out["warnings"].append("No schematic beside the board: no BOM.")
         else:
-            fields, labels = BOM_COLUMNS[language]
+            fields, labels = BOM_FIELDS, BOM_LABELS
             bom_args = dict(variant=variant, fields=fields, labels=labels,
                             group_by=["Value", "Footprint", "${DNP}"], sort_field="Reference",
                             ref_range_delimiter="")
@@ -762,7 +758,7 @@ def manufacturing_package(install, board: str | Path, output_dir: str | Path | N
                 out["cpl_notes"] = notes
         if assembly_pdfs:
             try:
-                out["files"].update(assembly_doc.make(install, src, asm, language=language, variant=variant))
+                out["files"].update(assembly_doc.make(install, src, asm, variant=variant))
             except ToolInputError as exc:
                 out["warnings"].append(f"Assembly PDFs not made: {exc.message} {exc.remedy}".strip())
         if interactive_bom:
@@ -780,7 +776,7 @@ def manufacturing_package(install, board: str | Path, output_dir: str | Path | N
     if fixture is not False:
         from . import fixture_maps  # noqa: PLC0415
         try:
-            made = fixture_maps.make(install, src, fixture_dir, language, fixture)
+            made = fixture_maps.make(install, src, fixture_dir, fixture)
             if made is None and fixture is not None:
                 raise ToolInputError("The board has no test points.",
                                      remedy="Place them with place_bottom_test_points first.")

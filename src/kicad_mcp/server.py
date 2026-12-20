@@ -918,7 +918,7 @@ def _unsaved_changes(board: str) -> list[str] | None:
 @mcp.tool(annotations=OUTPUT)
 @tool_result
 def export_manufacturing(board: str, output_dir: str | None = None, fab_house: str | None = None,
-                         variant: str | None = None, language: str = "it", check_drc: bool = True,
+                         variant: str | None = None, check_drc: bool = True,
                          allow_drc_errors: bool = False, assembly: bool = True,
                          assembly_pdfs: bool = True, panel: bool | str | dict | None = None,
                          schematic_pdf: bool = True, make_zip: bool = True, revision: str | None = None,
@@ -933,11 +933,11 @@ def export_manufacturing(board: str, output_dir: str | None = None, fab_house: s
                                mask, paste, silk with mask subtracted, outline;
                                zones refilled), PTH and NPTH Excellon in mm,
                                PDF drill maps, drill report, Gerber job file
-      fabrication/assembly/    <board>_bom.csv (Riferimenti, Valore, Footprint,
-                               Qtà, Descrizione, MPN, Note, DNP -- grouped by
-                               value, footprint and DNP), <board>_coordinate.csv
+      fabrication/assembly/    <board>_bom.csv (References, Value, Footprint,
+                               Qty, Description, MPN, Note, DNP -- grouped by
+                               value, footprint and DNP), <board>_positions.csv
                                (pick and place, mm, both sides),
-                               <board>_piazzamento.pdf (placement drawing, top
+                               <board>_placement.pdf (placement drawing, top
                                and bottom), <board>_top_bottom_2D_3D.pdf (2D
                                copper and silk, 3D renders), <board>_ibom.html
                                (interactive BOM for hand assembly; False skips)
@@ -946,9 +946,9 @@ def export_manufacturing(board: str, output_dir: str | None = None, fab_house: s
                                kikit_panel.json is beside the board (or `panel`
                                gives one: a path or a preset dict; False skips;
                                stdio servers only: a preset can run Python)
-      fabrication/fixture/     when the board has test points: <board>_punti_test.csv
-                               (net, position, side, access, nail size), <board>_copertura_test.csv
-                               (nets per method), <board>_mappa_fixture.pdf (bed of
+      fabrication/fixture/     when the board has test points: <board>_test_points.csv
+                               (net, position, side, access, nail size), <board>_test_coverage.csv
+                               (nets per method), <board>_fixture_map.pdf (bed of
                                nails and flying probe drawings), <board>.d356
                                (IPC-D-356 netlist); False skips
       <board>_rev<N>_fabrication.zip  the whole fabrication/ tree, to send
@@ -961,8 +961,7 @@ def export_manufacturing(board: str, output_dir: str | None = None, fab_house: s
     once with accept_drc_violations and no longer blocks. A board open in
     KiCad with unsaved changes is refused: files are made from the saved board.
 
-    `language` "it" (default) or "en" names the BOM columns, files and PDF
-    titles. `revision` overrides the board's title-block revision in the zip
+    `revision` overrides the board's title-block revision in the zip
     name (default 1). `fab_house` "jlcpcb" or "pcbway" adds that house's own
     BOM and CPL to assembly/ (part numbers from LCSC / MPN fields;
     `rotation_offsets` {"SOT-23*": 180} or a "JLCPCB Rotation Offset" field
@@ -980,7 +979,7 @@ def export_manufacturing(board: str, output_dir: str | None = None, fab_house: s
     unchecked = unsaved is None and _board_lock(board) is not None
     result = fab.manufacturing_package(install(), board, output_dir, fab=fab_house, variant=variant,
                                      check_drc=check_drc, allow_drc_errors=allow_drc_errors,
-                                     language=language, assembly=assembly, assembly_pdfs=assembly_pdfs,
+                                     assembly=assembly, assembly_pdfs=assembly_pdfs,
                                      panel=panel, schematic_pdf=schematic_pdf, make_zip=make_zip,
                                      revision=revision, step=step, ipc2581=ipc2581, odb=odb,
                                      interactive_bom=interactive_bom, rotation_offsets=rotation_offsets,

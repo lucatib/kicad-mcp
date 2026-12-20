@@ -59,11 +59,11 @@ def test_default_package_layout(package, shared_demo):
                  "fabrication/gerber/demo-F_Silkscreen.gto", "fabrication/gerber/demo-PTH.drl",
                  "fabrication/gerber/demo-PTH-drl_map.pdf", "fabrication/gerber/demo-drill-report.txt",
                  "fabrication/gerber/demo-job.gbrjob",
-                 "fabrication/assembly/demo_bom.csv", "fabrication/assembly/demo_coordinate.csv"):
+                 "fabrication/assembly/demo_bom.csv", "fabrication/assembly/demo_positions.csv"):
         assert want in names, want
     assert not any(n.endswith((".kicad_sch", ".zip")) for n in names)
     bom = list(csv.reader(open(m["files"]["bom"], encoding="utf-8")))
-    assert bom[0] == ["Riferimenti", "Valore", "Footprint", "Qtà", "Descrizione", "MPN", "Note", "DNP"]
+    assert bom[0] == ["References", "Value", "Footprint", "Qty", "Description", "MPN", "Note", "DNP"]
     r2 = next(row for row in bom if row[0] == "R2")
     assert r2[7] == "DNP"
     pos = list(csv.DictReader(open(m["files"]["positions"], encoding="utf-8")))
@@ -87,7 +87,7 @@ def test_jlcpcb_extras(package):
 
 
 def test_english_names(install, demo):
-    m = fab.manufacturing_package(install, demo / "demo.kicad_pcb", language="en", check_drc=False,
+    m = fab.manufacturing_package(install, demo / "demo.kicad_pcb", check_drc=False,
                                   assembly_pdfs=False, make_zip=False, schematic_pdf=False,
                                   interactive_bom=False)
     assert m["files"]["positions"].endswith("demo_positions.csv")
@@ -154,7 +154,7 @@ def test_assembly_pdfs(install, demo):
         data = open(files[key], "rb").read()
         assert data.startswith(b"%PDF")
         assert len(list(PDFPage.get_pages(io.BytesIO(data)))) == pages
-    assert files["placement_pdf"].endswith("demo_piazzamento.pdf")
+    assert files["placement_pdf"].endswith("demo_placement.pdf")
     assert files["views_pdf"].endswith("demo_top_bottom_2D_3D.pdf")
 
 
