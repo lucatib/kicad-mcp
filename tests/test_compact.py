@@ -50,7 +50,7 @@ def test_compact_stdio(tmp_path):
                 assert json.loads(result.content[0].text)["r_top_ohm"] == 100
                 for name in ("run_kicad_script", "restore_checkpoint", "search_parts"):
                     blocked = await client.call_tool("kicad_read", {"operation": name, "arguments": {}})
-                    assert blocked.is_error
+                    assert blocked.is_error and 'search_tools' in blocked.content[0].text
                 result = await client.call_tool("kicad_read", {"operation": "list_checkpoints",
                     "arguments": {"path": str(tmp_path.parent / "other.kicad_pcb")}})
                 assert "PathOutsideRootsError" in result.content[0].text

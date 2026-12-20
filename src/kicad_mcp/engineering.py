@@ -19,6 +19,8 @@ def inspect(data, expected):
             by_ref[pin["reference"]][pin["pin"]] = name
             if key in expected and expected[key] != name:
                 problems.append(f"{key} expected {expected[key]}, found {name}")
+        if name.startswith("unconnected-"):
+            continue
         if re.search(r"SDA|SCL|MOSI|MISO|UART|CAN[HL]|USB", name, re.I):
             buses.append(name)
             if re.search("SDA|SCL", name, re.I) and not any(p["reference"].startswith("R") for p in nodes):
@@ -34,7 +36,7 @@ def inspect(data, expected):
         text = " ".join(part.get(k, "") for k in ("library", "part", "value"))
         kind = next((name for pattern, name in [
             ("MCU|STM32|ESP32|ATMEGA|RP2040", "microcontroller"),
-            ("Regulator|Converter|LDO|Buck|Boost|LM78", "power supply"),
+            ("Regulator|Converter|LDO|Buck|Boost|LM78|7805|LT1373", "power supply"),
             ("Amplifier|OpAmp|LM358", "amplifier"),
             ("Interface|Connector|Transceiver|USB", "interface")]
             if re.search(pattern, text, re.I)), None)
@@ -43,15 +45,22 @@ def inspect(data, expected):
             blocks.append(dict(reference=ref, kind=kind or "unclassified", value=part["value"], nets=sorted(rails)))
         if ref.startswith("U"):
             for name in sorted(rails):
-                if re.search(r"(?:^|/)(VDD|VCC|AVDD|\+?\d+V\d*)$", name, re.I):
+                if re.search(r"(?:^|/)(VDD(?:A|IO|_\d+V\d+)?|VCC|AVDD|VBAT|\+?\d+(?:\.\d+)?V\d*)$", name, re.I):
                     if not any(name in cap and any(map(ground.search, cap)) for cap in caps):
                         missing.append(f"Check bypass capacitor for {ref} on {name}")
     return dict(blocks=blocks, buses=buses, issues=problems, missing=missing)
 
 
+def require_fields(row, keys):
+    missing = sorted(set(keys) - row.keys())
+    if missing:
+        raise ToolInputError("Missing values: " + ", ".join(missing))
+
+
 def budget(rails):
     rows = []
     for rail in rails:
+        require_fields(rail, ("net", "voltage_v", "capacity_a", "loads_a"))
         v, capacity = rail["voltage_v"], rail["capacity_a"]
         load = sum(rail["loads_a"].values())
         margin = rail.get("margin", .2)
@@ -73,6 +82,9 @@ def voltage(links):
 
 
 def calculate(kind, values):
+    require_fields(values, {"divider": ("vin", "vout", "r_bottom"),
+                            "pullup": ("vcc", "vol", "sink_a", "rise_s", "c_f"),
+                            "filter": ("hz", "c_f"), "rc": ("tau_s", "c_f")}.get(kind, ()))
     if any(v <= 0 or not math.isfinite(v) for v in values.values()):
         raise ToolInputError("Use finite positive SI values.")
     if kind == "divider":

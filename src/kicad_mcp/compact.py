@@ -2,6 +2,7 @@
 from collections import defaultdict
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, ToolAnnotations
 
 INSTRUCTIONS = (
@@ -31,7 +32,7 @@ def register_channel(public, full, name, operations, annotations):
     async def dispatch(operation: str, arguments: dict) -> CallToolResult:
         """Run an operation from search_tools with its exact arguments. Use only its listed channel."""
         if operation not in operations:
-            raise ValueError("Unknown operation for this channel. Look it up with search_tools.")
+            raise ToolError("Unknown operation for this channel. Look it up with search_tools.")
         return await full.call_tool(operation, arguments)
 
 

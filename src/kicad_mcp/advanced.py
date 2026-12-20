@@ -206,7 +206,9 @@ def register(s):
         """Trace likely block functions, interfaces and connected nets from the schematic."""
         result = eng.inspect(circuit(path), {})
         return {"interfaces": result["buses"], "explanation": [
-            f"{b['reference']} ({b['value']}) is a likely {b['kind']} connected to {', '.join(b['nets'])}."
+            f"{b['reference']} ({b['value']}) "
+            + ("has no identified function" if b["kind"] == "unclassified" else f"is a likely {b['kind']}")
+            + (f", connected to {', '.join(b['nets'])}." if b["nets"] else ".")
             for b in result["blocks"]]}
 
     @tool(s.READ)
