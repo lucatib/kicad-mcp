@@ -829,6 +829,8 @@ class _BoardPolicy(autoroute.Policy):
         return self._rules[net]
 
     def clearance(self, net, shape):
+        if shape.tag == "Edge.Cuts":
+            return self.edge(net)
         layer = self.layer_names.get(shape.layers[0]) if len(shape.layers) == 1 else None
         other = shape.tag if isinstance(shape.tag, drc_rules.Item) else self._item("Track", shape.net, layer)
         key = (net, other)
@@ -899,6 +901,23 @@ def _kept_points(net: str, group, shape: autoroute.Shape, grid: float) -> list[a
     ]
 
 
+def _edge_obstacles(api, pcb, bounds, layers):
+    """Block the portion of the routing rectangle outside the board, including cutouts."""
+    import shapely as geo
+    from .layout_review import polygon
+
+    outlines = api.SHAPE_POLY_SET()
+    if not pcb.GetBoardPolygonOutlines(outlines, True):
+        raise ToolInputError("Fix the board outline before routing.")
+    area = polygon(api, outlines)
+    if area.is_empty:
+        raise ToolInputError("Empty board outline.")
+    outside = geo.box(*bounds).difference(area)
+    return [autoroute.Shape("polygon", tuple(tuple(r.coords) for r in (p.exterior, *p.interiors)),
+                            layers, tag="Edge.Cuts")
+            for p in geo.get_parts(outside) if p.area]
+
+
 def _plan_route(pcbnew, pcb, dru_path: Path | None, nets, exclude, first, grid, via_cost, layer_cost,
                 allow_vias, passes, edge_clearance, keep_existing):
     """Route `pcb` in memory. Returns (report, tracks, vias, taken-up tracks)."""
@@ -960,6 +979,7 @@ def _plan_route(pcbnew, pcb, dru_path: Path | None, nets, exclude, first, grid, 
     zone_obstacles = _zone_obstacles(pcbnew, pcb, index)
     graphics = _graphic_obstacles(pcbnew, pcb, index)
     taken_up, fixed, kept = [], list(holes) + zone_obstacles + graphics, {}
+    fixed.extend(_edge_obstacles(pcbnew, pcb, bounds, every))
     for track in list(pcb.GetTracks()):
         net = str(track.GetNetname())
         if net in chosen and not keep_existing and not track.IsLocked():
@@ -973,10 +993,15 @@ def _plan_route(pcbnew, pcb, dru_path: Path | None, nets, exclude, first, grid, 
             ends = [(_mm(pos.x), _mm(pos.y))]
         elif track.GetLayer() in index:
             a, b = track.GetStart(), track.GetEnd()
-            shape = autoroute.Shape("capsule", (_mm(a.x), _mm(a.y), _mm(b.x), _mm(b.y), _mm(track.GetWidth()) / 2),
-                                    (index[track.GetLayer()],), net or None,
-                                    drc_rules.Item("Track", net, nc, layer_names[index[track.GetLayer()]]))
+            layer = index[track.GetLayer()]
+            tag = drc_rules.Item("Track", net, nc, layer_names[layer])
             ends = [(_mm(a.x), _mm(a.y)), (_mm(b.x), _mm(b.y))]
+            if isinstance(track, pcbnew.PCB_ARC):
+                rings, = _graphic_polygons(pcbnew, track, track.GetLayer())
+                shape = autoroute.Shape("polygon", rings, (layer,), net or None, tag)
+            else:
+                shape = autoroute.Shape("capsule", (*ends[0], *ends[1], _mm(track.GetWidth()) / 2),
+                                        (layer,), net or None, tag)
         else:
             continue
         fixed.append(shape)
@@ -993,14 +1018,14 @@ def _plan_route(pcbnew, pcb, dru_path: Path | None, nets, exclude, first, grid, 
         for k, p in enumerate(own):
             if sizes[group[k]] > 1:
                 pads[pads.index(p)] = autoroute.Pad(p.net, p.name, p.x, p.y, p.shape, (net, group[k]))
-        for k, (shape, _) in enumerate(pieces):
+        for k, (shape, endpoints) in enumerate(pieces):
             g = (net, group[len(own) + k])
             if shape.kind == "capsule":
                 pads.extend(_kept_points(net, g, shape, grid))
             else:
-                x, y, _r = shape.geometry
-                pads.append(autoroute.Pad(net, f"~{net}", x, y,
-                                          autoroute.Shape("circle", (x, y, 0.001), shape.layers, net), g))
+                for x, y in endpoints:
+                    anchor = autoroute.Shape("circle", (x, y, 0.001), shape.layers, net)
+                    pads.append(autoroute.Pad(net, f"~{net}", x, y, anchor, g))
 
     by_net: dict[str, list] = {}
     for p in pads:
