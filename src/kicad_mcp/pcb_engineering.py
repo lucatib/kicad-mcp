@@ -139,9 +139,9 @@ def route_pair(path, positive_net, negative_net, layer, width, gap, centerline):
         raise ToolInputError("Choose distinct nets.")
     pcb = pcb_file.load(path)
     names = [positive_net, negative_net]
+    pads = [sorted(xy(p.GetPosition()) for fp in pcb.GetFootprints() for p in fp.Pads()
+                   if p.GetNetname() == n) for n in names]
     if not centerline:
-        pads = [sorted(xy(p.GetPosition()) for fp in pcb.GetFootprints() for p in fp.Pads()
-                       if p.GetNetname() == n) for n in names]
         if any(len(row) != 2 for row in pads):
             raise ToolInputError("Supply a centerline for non-point-to-point nets.")
         a, b = pads
@@ -151,6 +151,17 @@ def route_pair(path, positive_net, negative_net, layer, width, gap, centerline):
         centerline = [starts.mean(axis=0), ends.mean(axis=0)]
         dx, dy = centerline[1]-centerline[0]
         sx, sy = starts[0]-starts[1]
+        if dx*sy-dy*sx < 0:
+            names.reverse()
+    elif all(len(row) == 2 for row in pads):
+        start, end = centerline[0], centerline[-1]
+        for pair in pads:
+            if math.dist(pair[0], end)+math.dist(pair[1], start) < math.dist(pair[0], start)+math.dist(pair[1], end):
+                pair.reverse()
+        a, b = pads
+        # The positive offset is left of the first segment in guide order.
+        dx, dy = np.subtract(centerline[1], start)
+        sx, sy = np.subtract(a[0], b[0])
         if dx*sy-dy*sx < 0:
             names.reverse()
     else:
@@ -254,7 +265,10 @@ def thermal(board, loads, ambient, step, conductance, convection):
         raise ToolInputError("Reduce cell pitch.")
     power = np.zeros_like(xx)
     for ref, watts in loads.items():
-        positive(watts)
+        if ref not in parts:
+            raise ToolInputError(f"Unknown or ambiguous footprint: {ref}")
+        if not math.isfinite(watts) or watts < 0:
+            raise ToolInputError("Use finite, nonnegative watts.")
         (px, py), box, _, _ = parts[ref]
         cells = valid & g.contains_xy(box, xx, yy)
         if not cells.any():

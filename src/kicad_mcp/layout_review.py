@@ -157,8 +157,17 @@ def propose(parts, area, fixed, grid, gap):
             failed.append(ref)
             anchor(ref, 0, 0)
     after = metrics(parts, area, moves, gap)
-    return {"placements": moves, "unplaced": failed, "before": metrics(parts, area, [], gap),
-            "after": after, "complete": not (failed or after["collisions"] or after["outside_or_keepout"])}
+    return placement_result(moves, failed, metrics(parts, area, [], gap), after)
+
+
+def placement_result(moves, failed, before, after):
+    complete = not (failed or after["collisions"] or after["outside_or_keepout"])
+    result = dict(placements=moves, unplaced=failed, before=before, after=after, complete=complete)
+    if after["hpwl_mm"] > before["hpwl_mm"]:
+        result["reason"] = "Estimated wire length increased (HPWL)."
+        if not before["collisions"] and not before["outside_or_keepout"]:
+            result.update(placements=[], complete=False, after=before, rejected=after)
+    return result
 
 
 
@@ -297,9 +306,7 @@ def oriented(board, fixed, grid, gap, rotate, both):
                 m["angle"] = angles[ref]
                 if faces[ref] != "both":
                     m["side"] = faces[ref]
-            complete = not (failed or after["collisions"] or after["outside_or_keepout"])
-            candidates.append(dict(placements=moves, unplaced=failed, complete=complete,
-                                   before=metrics(original, area, [], gap), after=after))
+            candidates.append(placement_result(moves, failed, metrics(original, area, [], gap), after))
     return min(candidates, key=lambda p: (not p["complete"], len(p["unplaced"]), p["after"]["hpwl_mm"]))
 
 
