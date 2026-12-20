@@ -6,7 +6,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-from . import analysis, board_edit, checkpoints, cli, copper, pcb_file
+from . import analysis, board_edit, checkpoints, cli, copper, notify, pcb_file
 from .editor import SchematicEditor
 from .errors import ToolInputError
 
@@ -47,7 +47,7 @@ def publish(src, initial, candidate):
         if key != checkpoints.digest(initial):
             raise ToolInputError("Source changed during evaluation.")
         checkpoints.replace(src, candidate)
-    return {"checkpoint": key, "applied": True, "instruction": "Reload the saved file in KiCad."}
+    return {**notify.reload_notice(src), "checkpoint": key, "applied": True, "instruction": "Reload the saved file in KiCad."}
 
 
 def erc(install, schematic):
@@ -263,4 +263,9 @@ def snapshot(project, restore=None, listing=False):
     for dst, data in updates.items():
         dst.parent.mkdir(parents=True, exist_ok=True)
         checkpoints.replace(dst, data)
-    return dict(previous=current, restored=restore, files=len(updates))
+    notices = [notice["kicad_reload"] for dst in updates if (notice := notify.reload_notice(dst))]
+    result = dict(previous=current, restored=restore, files=len(updates))
+    if notices:
+        result["kicad_reload"] = dict(message="\n".join(n["message"] for n in notices),
+                                      alert_shown=all(n["alert_shown"] for n in notices))
+    return result

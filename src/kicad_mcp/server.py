@@ -2554,13 +2554,8 @@ def alerts_board_edit(fn):
             notify.show("KiCad MCP: board edit failed",
                         "\n\n".join(part for part in (message, remedy) if part))
             raise
-        if out.get("applied", True) and not out.get("live") and _board_lock(board) is not None:
-            message = (f"{board.name} was changed on disk while KiCad has it open. "
-                       "In the PCB editor use File > Revert to reload it. "
-                       "Do not save first: saving overwrites the change. "
-                       "Reloading drops edits not saved in KiCad.")
-            shown = notify.show("KiCad MCP: reload the board", message)
-            out["kicad_reload"] = {"message": message, "alert_shown": shown}
+        if out.get("applied", True) and not out.get("live"):
+            out.update(notify.reload_notice(board))
         return out
 
     return wrapper
@@ -3217,7 +3212,7 @@ def compare_checkpoints(path: str, first: str, second: str | None = None) -> dic
 @tool_result
 def restore_checkpoint(path: str, checkpoint: str) -> dict:
     """Restore one file atomically, snapshotting current bytes first. Close the editor first."""
-    return checkpoints.restore(path, checkpoint)
+    return checkpoints.restore(path, checkpoint) | notify.reload_notice(path)
 
 
 @mcp.tool(annotations=READ)
@@ -3246,7 +3241,7 @@ def auto_place_components(board: str, fixed: list[str] | None = None, grid_mm: f
 @mcp.tool(annotations=READ)
 @tool_result
 def compare_placement(board: str, placements: list[dict], clearance_mm: float = 0.5) -> dict:
-    """Compare saved vs proposed reference,x,y moves by pad half-perimeter wirelength and box conflicts."""
+    """Compare saved vs proposed reference,x,y moves by pad half-perimeter wirelength and same-face courtyard conflicts."""
     from . import layout_review as lr
     if not 0 <= clearance_mm < float("inf"):
         raise ToolInputError("Choose a nonnegative clearance.")

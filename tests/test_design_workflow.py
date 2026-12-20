@@ -367,6 +367,7 @@ def test_dc_limits(monkeypatch):
     result = s.validate_circuit("demo.kicad_sch", dc_limits={"/OUT": [2, 3], "/BAD": [0, 1]})
     assert result["dc"]["/OUT"]["ok"] and not result["dc"]["/BAD"]["ok"]
 
+@pytest.mark.requires_kicad
 def test_ambiguous_parts_are_fixed(tmp_path):
     from kicad_mcp import layout_review as lr
     from test_fixture import make_board

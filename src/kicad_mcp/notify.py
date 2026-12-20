@@ -10,6 +10,19 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
+
+def reload_notice(path):
+    board = Path(path).resolve()
+    if board.suffix.lower() != ".kicad_pcb" or not board.with_name(f"~{board.name}.lck").is_file():
+        return {}
+    message = (f"{board.name} was changed on disk while KiCad has it open. "
+               "In the PCB editor use File > Revert to reload it. "
+               "Do not save first: saving overwrites the change. "
+               "Reloading drops edits not saved in KiCad.")
+    shown = show("KiCad MCP: reload the board", message)
+    return {"kicad_reload": {"message": message, "alert_shown": shown}}
+
 
 # Warning icon, brought to the front, above KiCad.
 _MESSAGE_BOX = ("import ctypes, sys; "
