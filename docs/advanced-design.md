@@ -1,6 +1,8 @@
 # Iterative design with KiCad 10
 
 Work on a saved project in a dedicated directory. Close editors before applying changes.
+A board lock detected after a saved edit or checkpoint restore triggers
+`kicad_reload`. Reload before saving in KiCad to avoid overwriting the change.
 A server restart registers these tools. The mechanical tools need the optional
 dependency installed with `python -m pip install -e ".[mechanical]"`.
 
@@ -22,7 +24,8 @@ dependency installed with `python -m pip install -e ".[mechanical]"`.
    PCB, project and root schematic. Check `schematic_checked` in the metrics.
 4. Inspect the history. Failed trials have a `failure`, refused ones a `reason`. A trial
    may never have more DRC errors, open connections, parity, ERC, DFM or placement
-   conflicts, nor a new type of error or a newly open net. With that kept, fewer of any
+   conflicts. A new DRC error on different items or an increase in open
+   connections on any net also blocks the change. With that kept, fewer of any
    of them is worth extra warnings. Otherwise the warnings may not grow either, and the
    copper has to get cheaper: track length in mm plus five per via, 10% of estimated
    wirelength and an optional via cost penalty. The BOM is fixed during routing.
@@ -47,9 +50,15 @@ Give the directory, project name, dimensions in mm and a list like this one.
 ]
 ```
 
-Check unresolved parts and ERC before fabrication. `auto_layout_schematic` proposes
-a grid ordered by shared nets and delegates to the existing netlist-verified move tool.
-Review the verification result, especially on dense sheets.
+Creation runs in a temporary directory. Unknown pin assignments identify the
+part and pin. Missing footprints also stop creation before any design files
+are published. Correct the specifications and retry with the same name.
+
+`auto_layout_schematic` orders symbols by shared nets and fits the grid to
+their extents, the page margins and the title block. If the rows or columns
+do not fit, adjust `columns` or the paper size. Check `applied`, `reason` and
+`verification`. A changed netlist or an increased ERC count prevents saving.
+Previewing a valid arrangement also leaves the sheet unchanged.
 
 - `identify_circuit_blocks`, `explain_circuit` and `generate_documentation` infer roles
   from part names and list wiring. `check_missing_components` and
@@ -65,9 +74,17 @@ Review the verification result, especially on dense sheets.
 ## Physical layout and verification
 
 - `auto_place_components` can try quarter turns and balance SMD footprints on two
-  faces. Through-hole parts reserve both sides. Inspect orientations and mechanical fit.
+  faces. Through-hole parts reserve both sides during two-face placement.
+  Ambiguous or empty references remain fixed. A longer estimated wire length
+  is reported in `reason`. If the original placement was feasible, the longer
+  proposal is discarded and its metrics appear in `rejected`.
+  `compare_placement` checks courtyard polygons separately on each face.
+  When a footprint lacks courtyards, it uses the footprint box on its mounting
+  face. The default 0.5 mm gap adds space beyond the courtyard. Set
+  `clearance_mm=0` to check overlaps alone. Project DRC exclusions and
+  severity settings do not suppress this geometric check.
 - `route_differential_pair` offsets a supplied centerline or connects two pad pairs
-  on a single layer. It does not negotiate obstacles. `check_differential_pairs`
+  on a single layer. With two pads per net it also joins the guide ends to the pads. It does not negotiate obstacles. `check_differential_pairs`
   approximates arcs with chords and uses equal layer spacing for via spans.
 - `via_stitching` and `via_fencing` use the intersection of saved F.Cu and B.Cu pours.
   `optimize_ground_plane` adds missing pours, refills and optionally stitches.
@@ -82,12 +99,16 @@ Review the verification result, especially on dense sheets.
   requires both `allow_top=True` and `apply=True`. The counts `bed_of_nails`,
   `bottom_flying` and `top_flying` distinguish the three access methods.
   With `allow_vias=True`, front traces can feed bottom contacts through a
-  0.6/0.3 mm via and a short 0.25 mm trace. Review sensitive signals first.
+  via and a short trace. Their dimensions follow the effective net class,
+  raised to board minima including the annular ring. Stitching and fencing
+  use the same via defaults. Review sensitive signals first.
   Coordinates use KiCad board axes in mm, without mirroring. Defaults are 1 mm
   pads, 2.54 mm pitch, 3 mm edge margin, 5 mm bottom component gap and 0.2 mm
   copper clearance. Flying probes use `probe_edge_mm=1`, `probe_gap_mm=1`
   and `probe_pitch_mm=1.27` with a pitch floor of pad diameter plus clearance.
-  Confirm these starting values with the fixture supplier.
+  New sites on the same face stay at least one pad diameter plus 1 mm
+  apart for the courtyard. Copper graphics and nearby off-centre track
+  endpoints constrain via placement. Confirm the limits with the fixture supplier.
   `export_manufacturing` then writes the fixture files to `fabrication/fixture/`.
   It reads the saved test points again with the default limits, so pass the limits
   you placed with as `fixture={"pitch_mm": ...}` when they differ. Only test points
@@ -104,7 +125,8 @@ Review the verification result, especially on dense sheets.
   planar separation using pad bounds and saved copper. It does not model slots,
   barriers, contamination, enclosure paths or insulation standards. Never use these
   results as electrical safety or EMC certification.
-- `thermal_map` solves a homogeneous steady-state mesh with convection on both faces.
+- `thermal_map` accepts finite loads of zero watts or more on known references.
+  It solves a homogeneous steady-state mesh with convection on both faces.
   Inspect convergence. Calibrate conductivity and convection against the actual stack.
 - `import_step_enclosure` reads bounds and applies a translation in KiCad STEP coordinates.
   `check_3d_collisions` intersects exported component solids and optionally a housing.

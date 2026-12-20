@@ -334,7 +334,11 @@ as the pick and place file), side, pad diameter, and whether a bottom nail or a
 flying probe reaches each point, with the largest standard nail (100, 75 or
 50 mil) its nearest neighbour leaves room for. The coverage file lists the nets
 each method reaches. A board without test points gets no `fixture/` folder; nets
-left without a reachable point are named in `warnings`. Pass the fixture maker's
+left without a reachable point are named in `warnings`.
+Preview `place_bottom_test_points` before export. New pads reserve courtyard
+space even for flying probes. The tool takes via and track dimensions from
+the net class and enforces board minima. It writes only a complete plan
+that passes the [DRC checks](docs/advanced-design.md). Pass the fixture maker's
 limits as `fixture={"pitch_mm": 1.91, "edge_mm": 5}`; `fixture=False` skips it.
 
 ### Parts, stock and prices
@@ -480,7 +484,9 @@ filters by reference or net and returns results in pages.
 
 `route_board` defaults to the built-in grid router. It follows net classes, the
 `.kicad_dru` custom rules, zones and keepouts, and routes in parallel on large
-jobs. It does not shove tracks aside.
+jobs. It follows the board outline around cutouts and recesses. Kept arcs,
+copper text, graphics and custom pads constrain the route. The router does
+not shove tracks aside.
 
 `router="freerouting"` exports the board to Specctra DSN, runs
 [Freerouting](https://github.com/freerouting/freerouting) and imports the result.
