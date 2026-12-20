@@ -1,5 +1,6 @@
 """Fixture maps in the production package: which test points, how each is reached, what stays uncovered."""
 import csv
+import shutil
 import zipfile
 from pathlib import Path
 
@@ -30,9 +31,33 @@ def placed(tmp_path, second="B.Cu", **kw):
     return board, result
 
 
-def test_package_includes_the_fixture_files(tmp_path):
-    board, plan = placed(tmp_path)
-    out = export(board)
+@pytest.fixture(scope="module")
+def fixture_board(tmp_path_factory):
+    return placed(tmp_path_factory.mktemp("placed"))
+
+
+@pytest.fixture(scope="module")
+def fixture_package(fixture_board):
+    board, plan = fixture_board
+    return plan, export(board)
+
+
+@pytest.fixture
+def isolated_board(fixture_board, tmp_path):
+    board, _ = fixture_board
+    for name in (board.name, "fp-lib-table", "fixture.kicad_pro"):
+        shutil.copyfile(board.parent / name, tmp_path / name)
+    return tmp_path / board.name
+
+
+@pytest.fixture(scope="module")
+def flying_board(tmp_path_factory):
+    return placed(tmp_path_factory.mktemp("flying"), pitch_mm=40)
+
+
+@pytest.mark.xdist_group("fixture_package")
+def test_package_includes_the_fixture_files(fixture_package):
+    plan, out = fixture_package
     names = set(zipfile.ZipFile(out["files"]["zip"]).namelist())
     for want in ("fixture_punti_test.csv", "fixture_copertura_test.csv", "fixture_mappa_fixture.pdf",
                  "fixture.d356"):
@@ -61,14 +86,16 @@ def test_board_without_test_points_gets_no_fixture_folder(tmp_path):
         export(board, fixture=True)
 
 
-def test_fixture_false_skips_it(tmp_path):
-    board, _ = placed(tmp_path)
+@pytest.mark.xdist_group("fixture_package")
+def test_fixture_false_skips_it(tmp_path, isolated_board):
+    board = isolated_board
     out = export(board, fixture=False)
     assert "fixture" not in out and not (tmp_path / "fabrication/fixture").exists()
 
 
-def test_points_too_close_for_the_nail_pitch_are_left_to_flying_probes(tmp_path):
-    board, plan = placed(tmp_path, pitch_mm=40)
+@pytest.mark.xdist_group("fixture_flying")
+def test_points_too_close_for_the_nail_pitch_are_left_to_flying_probes(flying_board):
+    board, plan = flying_board
     assert plan["bed_of_nails"] == plan["bottom_flying"] == 1
     out = export(board, fixture={"pitch_mm": 40})
     access = {r["Riferimento"]: r["Accesso"] for r in read(out["files"]["fixture_points"])}
@@ -109,30 +136,34 @@ def test_a_pad_under_solder_mask_is_not_a_contact(tmp_path):
     assert out["fixture"]["flying_probe"]["covered"] == 0
 
 
-def test_unknown_criterion_is_refused(tmp_path):
-    board, _ = placed(tmp_path)
+@pytest.mark.xdist_group("fixture_package")
+def test_unknown_criterion_is_refused(tmp_path, isolated_board):
+    board = isolated_board
     with pytest.raises(ToolInputError, match="pitch"):
         export(board, fixture={"pitch": 2})
 
 
-def test_tool_passes_the_criteria(tmp_path):
-    board, _ = placed(tmp_path)
+@pytest.mark.xdist_group("fixture_package")
+def test_tool_passes_the_criteria(tmp_path, isolated_board):
+    board = isolated_board
     out = s.export_manufacturing(str(board), check_drc=False, assembly=False, fixture={"edge_mm": 19.9})
     assert out["fixture"]["criteria"]["edge_mm"] == 19.9, out
     assert out["fixture"]["bed_of_nails"]["covered"] == 0
     assert out["fixture"]["flying_probe"]["covered"] == 2
 
 
-def test_nail_size_follows_the_distance_to_the_next_nail(tmp_path):
-    board, plan = placed(tmp_path)
+@pytest.mark.xdist_group("fixture_package")
+def test_nail_size_follows_the_distance_to_the_next_nail(fixture_package):
+    plan, out = fixture_package
     a, b = plan["sites"]
     gap = ((a["x"] - b["x"]) ** 2 + (a["y"] - b["y"]) ** 2) ** .5
-    rows = read(export(board)["files"]["fixture_points"])
+    rows = read(out["files"]["fixture_points"])
     assert [(float(r["Ago vicino (mm)"]), r["Ago"]) for r in rows] == [(round(gap, 3), "100 mil")] * 2
 
 
-def test_flying_points_get_no_nail_size(tmp_path):
-    board, _ = placed(tmp_path, pitch_mm=40)
+@pytest.mark.xdist_group("fixture_flying")
+def test_flying_points_get_no_nail_size(flying_board):
+    board, _ = flying_board
     out = export(board, fixture={"pitch_mm": 40}, language="en")
     nails = {r["Access"]: (r["Nearest nail (mm)"], r["Nail"]) for r in read(out["files"]["fixture_points"])}
     assert nails == {"bed_of_nails": ("", "100 mil"), "flying_probe": ("", "")}

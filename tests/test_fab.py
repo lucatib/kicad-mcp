@@ -8,6 +8,7 @@ that leave out DNP parts, and a DRC gate that stops a board with errors.
 from __future__ import annotations
 
 import csv
+import io
 import json
 import shutil
 import zipfile
@@ -146,11 +147,13 @@ def test_pcbway_bom_reads_mount_type(install, shared_demo, tmp_path):
 
 @pytest.mark.slow
 def test_assembly_pdfs(install, demo):
+    from pdfminer.pdfpage import PDFPage
     from kicad_mcp import assembly_doc
-    files = assembly_doc.make(install, demo / "demo.kicad_pcb", demo / "asm")
+    files = assembly_doc.make(install, demo / "demo.kicad_pcb", demo / "asm", render_quality="basic")
     for key, pages in (("placement_pdf", 2), ("views_pdf", 4)):
         data = open(files[key], "rb").read()
-        assert data.startswith(b"%PDF") and data.count(b"/Type /Page\n") + data.count(b"/Type /Page\r") >= 0
+        assert data.startswith(b"%PDF")
+        assert len(list(PDFPage.get_pages(io.BytesIO(data)))) == pages
     assert files["placement_pdf"].endswith("demo_piazzamento.pdf")
     assert files["views_pdf"].endswith("demo_top_bottom_2D_3D.pdf")
 

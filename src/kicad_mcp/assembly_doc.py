@@ -154,13 +154,13 @@ class _Pages:
             return 3600, max(600, int(3600 * h / w * 1.15))
         return max(600, int(3600 * w / h * 1.15)), 3600
 
-    def render(self, name: str, side: str):
+    def render(self, name: str, side: str, quality: str):
         Image = _pil()[0]
         out = self.tmp / f"{name}.png"
         width, height = self.frame()
         result = kcli.run_cli(self.install, [
             "pcb", "render", "-o", str(out), "--side", side, "--width", str(width), "--height", str(height),
-            "--quality", "high", "--background", "opaque", "--zoom", "1.0",
+            "--quality", quality, "--background", "opaque", "--zoom", "1.0",
             *kcli._variant_args(self.board, self.variant), str(self.board)], timeout=600)
         if not out.is_file():
             raise ToolInputError(f"kicad-cli could not render the {side}: {result['stderr'][:300]}")
@@ -230,7 +230,7 @@ def _save(pages: list, path: Path) -> Path:
 
 def make(install, board: str | Path, out_dir: str | Path, language: str = "it",
          variant: str | None = None, placement: bool = True, views: bool = True,
-         date: datetime.date | None = None) -> dict:
+         date: datetime.date | None = None, render_quality: str = "high") -> dict:
     """Write the placement PDF and the 2D/3D views PDF for `board` into `out_dir`."""
     if language not in TEXT:
         raise ToolInputError(f"No texts for language {language!r}.", remedy="Use 'it' or 'en'.")
@@ -256,8 +256,8 @@ def make(install, board: str | Path, out_dir: str | Path, language: str = "it",
             theme = ensure_theme(install)
             t2 = pages.svg("2d_top", src, "F.Cu,F.Silkscreen,Edge.Cuts", theme=theme)
             b2 = pages.svg("2d_bot", src, "B.Cu,B.Silkscreen,Edge.Cuts", mirror=True, theme=theme)
-            t3 = _trim(pages.render("3d_top", "top"))
-            b3 = _trim(pages.render("3d_bot", "bottom"))
+            t3 = _trim(pages.render("3d_top", "top", render_quality))
+            b3 = _trim(pages.render("3d_bot", "bottom", render_quality))
 
             def pad(im):
                 return ImageOps.expand(im, 120, fill=DARK + (255,))
