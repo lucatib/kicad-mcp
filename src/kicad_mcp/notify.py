@@ -12,8 +12,23 @@ import subprocess
 import sys
 from pathlib import Path
 
+def schematic_notice(paths):
+    names = [p.name for p in sorted(paths) if p.suffix.lower() == ".kicad_sch"
+             and p.with_name(f"~{p.name}.lck").is_file()]
+    if not names:
+        return {}
+    message = (f"Changed on disk while open in KiCad: {', '.join(names)}. "
+               "In the schematic editor use File > Revert to reload. "
+               "Do not save first: saving overwrites the MCP changes. "
+               "Reverting discards unsaved local edits in KiCad.")
+    shown = show("KiCad MCP: reload the schematic", message)
+    return {"kicad_reload": {"message": message, "alert_shown": shown}}
+
+
 def reload_notice(path):
     board = Path(path).resolve()
+    if board.suffix.lower() == ".kicad_sch":
+        return schematic_notice([board])
     if board.suffix.lower() != ".kicad_pcb" or not board.with_name(f"~{board.name}.lck").is_file():
         return {}
     message = (f"{board.name} was changed on disk while KiCad has it open. "

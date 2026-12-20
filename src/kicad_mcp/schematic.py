@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -92,6 +93,7 @@ def _instance(node: sexpr.SExpr) -> SymbolInstance:
 # tools that pick no reference (route_nets, assign_lcsc_parts) do their work
 # outside it and rely on the check at save.
 EDIT_LOCK = threading.RLock()
+tool_writes: ContextVar[set[Path] | None] = ContextVar("tool_writes", default=None)
 
 
 class StaleSchematicError(ToolInputError):
@@ -121,6 +123,9 @@ def write_checked(path: str | Path, text: str, loaded: str | None) -> None:
             raise StaleSchematicError(f"{Path(path).name} changed on disk after this edit read it "
                                       "(saved in KiCad or by another edit); nothing was written.")
         Path(path).write_text(text, encoding="utf-8")
+        writes = tool_writes.get()
+        if writes is not None and loaded is not None and text_digest(text) != loaded:
+            writes.add(Path(path).resolve())
 
 
 class Schematic:

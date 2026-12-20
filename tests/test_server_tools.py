@@ -45,14 +45,17 @@ def test_explicit_coordinates_are_honoured(sch):
     assert res["position"] == {"x": 50.8, "y": 50.8}
 
 
-def test_wiring_tools_pass_global_nets_through(sch):
+def test_wiring_tools_pass_global_nets_through(sch, monkeypatch):
     placed = server.add_symbol_to_schematic(
         str(sch), "Connector_Generic:Conn_01x03", {"1": "SDA", "2": "GND"},
         reference="J1", global_nets=["SDA"],
     )
     assert "error" not in placed, placed
     assert [c["via"] for c in placed["connected"]] == ["global_label", "power_symbol"]
+    sch.with_name(f"~{sch.name}.lck").touch()
+    monkeypatch.setattr(server.notify, "show", lambda *_: True)
     labelled = server.label_pins(str(sch), "J1", {"3": "SCL"}, global_nets=["SCL"])
+    assert labelled["kicad_reload"]["alert_shown"]
     assert "error" not in labelled, labelled
     assert labelled["connected"][0]["via"] == "global_label"
 

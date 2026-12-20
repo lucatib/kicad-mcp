@@ -43,7 +43,7 @@ from .errors import KicadMcpError, NoEditorOpenError, ToolInputError
 from .footprints import FootprintIndex, footprint_warning
 from .generator import generate_pinout_schematic
 from .library import create_symbol
-from .schematic import EDIT_LOCK as SCHEMATIC_EDIT_LOCK, Schematic, find_project_schematics
+from .schematic import EDIT_LOCK as SCHEMATIC_EDIT_LOCK, Schematic, find_project_schematics, tool_writes
 from .session import SESSION, Session, translate
 from .symbols import SymbolIndex
 from . import pcb_view, sexpr, tidy, tidy_view, wiring
@@ -178,7 +178,18 @@ def tool_result(fn):
     def invoke(*args, **kwargs):
         try:
             access.check_call(fn, args, kwargs)
-            return fn(*args, **kwargs)
+            # Nested tools contribute their saves to the outer call's single alert.
+            if tool_writes.get() is not None:
+                return fn(*args, **kwargs)
+            writes = set()
+            token = tool_writes.set(writes)
+            try:
+                result = fn(*args, **kwargs)
+            finally:
+                tool_writes.reset(token)
+            if writes and isinstance(result, dict) and "error" not in result and "kicad_reload" not in result:
+                result.update(notify.schematic_notice(writes))
+            return result
         except KicadMcpError as exc:
             return _with_stale_hint(exc.as_dict())
         except Exception as exc:  # noqa: BLE001 - boundary: nothing may escape

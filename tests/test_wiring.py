@@ -284,13 +284,16 @@ class TestVerifiedTool:
         return server.route_nets(str(sch), **kwargs)
 
     @pytest.mark.slow  # kicad-cli run: run with -m slow
-    def test_routes_verifies_and_writes(self, install, index, sch):
+    def test_routes_verifies_and_writes(self, install, index, sch, monkeypatch):
         _place(index, sch, CONN, {"1": "LED"}, "J1")
         before = _connectivity(install, sch)
 
+        sch.with_name(f"~{sch.name}.lck").touch()
+        monkeypatch.setattr("kicad_mcp.notify.show", lambda *_: True)
         res = self._tool(sch)
 
         assert "error" not in res, res
+        assert res["kicad_reload"]["alert_shown"]
         assert res["written"] is True
         assert res["verification"].startswith("passed")
         assert res["erc_violations"]["after"] <= res["erc_violations"]["before"]
@@ -298,11 +301,14 @@ class TestVerifiedTool:
         assert len(_labels(sch, "LED")) == 1
 
     @pytest.mark.slow  # kicad-cli run: run with -m slow
-    def test_dry_run_verifies_but_never_writes(self, index, sch):
+    def test_dry_run_verifies_but_never_writes(self, index, sch, monkeypatch):
         _place(index, sch, CONN, {"1": "LED"}, "J1")
         before = sch.read_bytes()
 
+        sch.with_name(f"~{sch.name}.lck").touch()
+        monkeypatch.setattr("kicad_mcp.notify.show", lambda *_: pytest.fail("unexpected popup"))
         res = self._tool(sch, dry_run=True)
+        assert "kicad_reload" not in res
 
         assert res["written"] is False
         assert res["verification"].startswith("passed")

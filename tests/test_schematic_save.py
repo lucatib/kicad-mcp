@@ -117,3 +117,60 @@ def test_checking_and_writing_is_one_step(tmp_path):
     p.write_text("one", encoding="utf-8")
     assert not _finishes_while_locked(lambda: write_checked(p, "two", text_digest("one")))
     assert p.read_text() == "two"  # written once the lock was free
+
+def test_reload_after_nested_saves(sch, monkeypatch):
+    alerts = []
+    monkeypatch.setattr(server.notify, "show", lambda title, message: alerts.append(message) or True)
+
+    @server.tool_result
+    def edit():
+        original = sch.read_text()
+        write_checked(sch, original + " ", text_digest(original))
+        return {}
+
+    @server.tool_result
+    def twice():
+        assert edit() == {}
+        return edit()
+
+    assert edit() == {}
+    sch.with_name(f"~{sch.name}.lck").touch()
+    result = twice()
+    assert result["kicad_reload"] == {"message": alerts[0], "alert_shown": True}
+    assert len(alerts) == 1
+    assert all(s in alerts[0] for s in (sch.name, "File > Revert", "Do not save first", "unsaved"))
+
+    @server.tool_result
+    def fail():
+        edit()
+        raise ValueError("failed")
+
+    assert "error" in fail()
+    assert len(alerts) == 1
+
+
+def test_tool_reload_without_kicad(sch, monkeypatch):
+    alerts = []
+    monkeypatch.setattr(server.notify, "show", lambda title, message: alerts.append(message) or False)
+    monkeypatch.setattr(server, "install", lambda: None)
+    monkeypatch.setattr(server, "symbol_index", lambda *_: None)
+
+    def label(editor, *args, **kwargs):
+        editor.tree.append(schematic.sexpr.make("comment", "test"))
+        return {}
+
+    def route(install, index, path, *, dry_run, **kwargs):
+        if not dry_run:
+            editor = SchematicEditor.load(path)
+            label(editor)
+            editor.save()
+        return {"written": not dry_run}
+
+    monkeypatch.setattr(SchematicEditor, "label_pins", label)
+    monkeypatch.setattr(server.wiring, "route_and_verify", route)
+    sch.with_name(f"~{sch.name}.lck").touch()
+    assert server.route_nets(str(sch), dry_run=True) == {"written": False}
+    assert not alerts
+    assert server.label_pins(str(sch), "J1", {"1": "LED"})["kicad_reload"]["alert_shown"] is False
+    assert server.route_nets(str(sch))["kicad_reload"]["alert_shown"] is False
+    assert len(alerts) == 2

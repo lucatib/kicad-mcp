@@ -525,6 +525,10 @@ it is `up_to_date`. To use another copy, set `KICAD_MCP_FREEROUTING` to a
 - **Schematics are file-based.** KiCad 10 has no schematic API. If a schematic
   is open while a tool edits it, use File > Revert in KiCad, and don't save
   first. Save your own edits before asking for a file-based change.
+  After a successful edit the server checks for `~name.kicad_sch.lck` and
+  sends one reload alert per call. Set `KICAD_MCP_NOTIFY=0` to suppress
+  popups while keeping the `kicad_reload` result. Restart the MCP server
+  after updating its code.
 - **Hierarchy.** Symbols are annotated per sheet use, and references are unique
   across the project. A local label stays on its sheet; rails become power
   symbols, and global nets become global labels.
