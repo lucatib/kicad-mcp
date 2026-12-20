@@ -82,6 +82,18 @@ netlist check (to be factored out, as the image-import design did), plus
 `board_report.json` with `unconfirmed_connections`, `unconfirmed_parts`,
 `to_review`. Runs `schematic_audit` and ERC on the result and includes their output.
 
+### Live photographic scanning
+
+Support live camera acquisition on macOS, Linux and Windows. Let the operator
+start a preview, select the board face, capture a still at full resolution,
+review or retake it and stop the session. Pass the accepted front and back
+images and a known reference length to `prepare_board_photos`. Keep static
+file input available independently of camera access.
+
+The capture protocol is still open. On each desktop OS, verify preview,
+capture of both faces, recovery after disconnection and camera release on
+stop or cancellation. A failed capture must preserve previously accepted images.
+
 ### `prepare_board_photos`
 
 Input: front and back photos, a known length for scale (for example a connector
@@ -101,7 +113,8 @@ count and refuses to continue if more than two are suspected.
 1. Board model and its validation.
 2. `import_continuity_table` and `generate_schematic_from_model` (deterministic, testable).
 3. `prepare_board_photos`.
-4. `propose_connections_from_photo`.
+4. Live photographic scanning on all three desktop platforms.
+5. `propose_connections_from_photo`.
 
 ## Testing
 
