@@ -68,9 +68,10 @@ def test_a_faulty_assembly_shows_its_missing_moved_and_turned_parts(boards, tmp_
     report, sheets = assembly_check.inspect(prepared(boards, "faulty", tmp_path), str(boards["design"]),
                                             install=boards["install"])
     seen = verdicts(report)
-    assert {r for r, v in seen.items() if v == "missing"} == FAULTS["bare"]
+    rows = {r["ref"]: r for r in report["parts"]}
+    assert {r for r, v in seen.items() if v == "missing"} == FAULTS["bare"], rows
     assert {r for r, v in seen.items() if v == "moved"} == {"C1", "D2"}
-    assert {r for r, v in seen.items() if v == "turned"} == {"U2"}
+    assert {r for r, v in seen.items() if v == "turned"} == {"U2"}, str(rows["U2"])
     assert {r for r, v in seen.items() if v == "ok"} == set(PARTS) - FAULTS["bare"] - set(FAULTS["moved"])
     c1 = next(r for r in report["parts"] if r["ref"] == "C1")
     assert c1["shift_mm"] == pytest.approx([.8, .6], abs=.25)

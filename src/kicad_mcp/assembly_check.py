@@ -22,6 +22,7 @@ PX = 20                     # analysis pixels per mm
 PAD_MARGIN_MM = 0.15        # solder spreads this far beyond a pad
 FITTED, MISSING = 0.55, 0.25   # share of a body's free area that is not solder mask
 SHIFT_MM = (0.3, 0.9)       # moved beyond this: SMD, through-hole (tall parts lean in a photo)
+TURN_AREA_MM2 = 4           # smaller bodies show too few edges to tell their angle
 TURN_DEG = 12              # through-hole parts lean too much to tell
 SEARCH_MM = 1.2
 EDGE_MM = 6.0
@@ -272,11 +273,14 @@ def _judge(pic: _Picture, part: dict, matrix, others) -> dict:
     score, dx, dy = best
     allowed = SHIFT_MM[1 if part["through_hole"] else 0]
     turn = None if part["through_hole"] else _skew(pic, sl, pads, frame, corners)
-    if score - here >= BETTER and math.hypot(dx, dy) > allowed:
-        shift = np.array([[ux, vx], [uy, vy]]) @ [dx, dy]
-        return {**out, "verdict": "moved", "shift_mm": [round(float(shift[0]), 2), round(float(shift[1]), 2)]}
-    if turn is not None and abs(turn) >= TURN_DEG:
+    shift = np.array([[ux, vx], [uy, vy]]) @ [dx, dy]
+    moved = score - here >= BETTER and math.hypot(dx, dy) > allowed
+    if moved:
+        out["shift_mm"] = [round(float(shift[0]), 2), round(float(shift[1]), 2)]
+    if turn is not None and abs(turn) >= TURN_DEG:   # a turned body also fits better a little aside
         return {**out, "verdict": "turned", "turn_deg": turn}
+    if moved:
+        return {**out, "verdict": "moved"}
     if covered < FITTED:
         return {**out, "verdict": "unsure", "why": "the body covers only part of its place"}
     return {**out, "verdict": "ok"}
@@ -287,8 +291,9 @@ def _skew(pic: _Picture, sl, pads, frame, corners):
     cv2, np = _cv()
     grey = cv2.cvtColor(pic.img[sl], cv2.COLOR_BGR2GRAY).astype(np.float32)
     gx, gy = cv2.Sobel(grey, cv2.CV_32F, 1, 0), cv2.Sobel(grey, cv2.CV_32F, 0, 1)
-    inner = _fill(grey.shape, [((corners * 1.15) * PX) @ frame[:, :2].T + frame[:, 2]]) & ~pads & ~pic.ink[sl]
-    if inner.sum() < 60:
+    ink = cv2.dilate(pic.ink[sl].astype(np.uint8), np.ones((5, 5), np.uint8)) > 0   # print edges are not the body's
+    inner = _fill(grey.shape, [((corners * 1.15) * PX) @ frame[:, :2].T + frame[:, 2]]) & ~pads & ~ink
+    if inner.sum() < TURN_AREA_MM2 * PX * PX:
         return None
     z = (gx + 1j * gy)[inner]
     power = np.abs(z) ** 2
@@ -297,9 +302,16 @@ def _skew(pic: _Picture, sl, pads, frame, corners):
     four = (power * np.exp(4j * np.angle(z))).sum() / power.sum()
     if abs(four) < 0.25:
         return None
-    seen = math.degrees(np.angle(four) / 4)
+    # the strongest direction, not the mean: edges left at the design's angle would pull a mean towards 0
     axis = math.degrees(math.atan2(frame[1, 0], frame[0, 0]))
-    return round(((seen - axis + 45) % 90) - 45)
+    rel = (np.degrees(np.angle(z)) - axis + 45) % 90 - 45
+    hist = np.bincount(np.floor(rel + 45).astype(int) % 90, power, 90)
+    smooth = np.convolve(np.tile(hist, 3), np.ones(9), "same")[90:180]
+    if smooth[45] >= 0.7 * smooth.max():
+        return 0         # edges as designed are about as strong: not turned (a part turned 25° shows about 0.45)
+    peak = int(smooth.argmax()) - 45 + 0.5
+    near = np.abs((rel - peak + 45) % 90 - 45) <= 4
+    return round(peak + float(((rel - peak + 45) % 90 - 45)[near] @ power[near] / power[near].sum()))
 
 
 # --- what to look at -----------------------------------------------------------------

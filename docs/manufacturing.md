@@ -122,7 +122,8 @@ the prepared folder and the `.kicad_pcb`:
 | `not_visible` | no photo of that face |
 
 Small shifts are allowed: 0.3 mm for SMD parts and 0.9 mm for through-hole
-parts, which lean in a photo. Turns are checked on SMD parts only, from 12°.
+parts, which lean in a photo. Turns are checked from 12°, on SMD parts with a body of at least
+4 mm² (SOIC, QFP and larger): smaller bodies show too few edges to tell.
 
 The tool also returns sheets for every flagged or polarised part. Each sheet
 shows the photo with the pads, body and pin 1 as designed, beside KiCad's 3D
