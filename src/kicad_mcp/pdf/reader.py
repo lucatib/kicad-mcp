@@ -47,6 +47,7 @@ class Text:
     color: tuple = (0.0,)
     drawn: bool = True    # False for the invisible text some plotters add for searching
     stops: list[float] | None = None   # where each character starts along the baseline, then where the last ends
+    paint: tuple | None = None         # (r, g, b) to write it in, in KiCad; None for KiCad's own colour
 
     def span(self, a: float, b: float) -> tuple[int, int] | None:
         """The characters whose middles lie between a and b along the baseline, as a slice."""

@@ -54,8 +54,11 @@ def place(install, circuits: list[Circuit], *, source: Path, mode: str, project:
 
 def write_project(install, circuits: list[Circuit], *, source: Path, out: Path, name: str, net_scope: str,
                   overwrite: bool, skipped: list[dict], extra: dict | None = None,
-                  expected: dict[str, set[tuple[str, str]]] | None = None) -> dict:
-    """Write the project for `circuits` into `out` and return the report (also written as import_report.json).
+                  expected: dict[str, set[tuple[str, str]]] | None = None,
+                  report_name: str = "import_report.json", origin: str = "a PDF schematic",
+                  check_note: str = "KiCad's netlist of the written files against the one read from the page's "
+                                    "geometry: it shows the writing is faithful, not that the reading is.") -> dict:
+    """Write the project for `circuits` into `out` and return the report (also written as `report_name`).
 
     The netlist check compares KiCad's netlist of the written files with `expected`, by default the
     netlist the circuits' own geometry gives.
@@ -69,7 +72,7 @@ def write_project(install, circuits: list[Circuit], *, source: Path, out: Path, 
         for n in c.names:
             pages_of[n.name].add(k)
     shared = {n for n, ks in pages_of.items() if len(ks) > 1} if net_scope == "global" else set()
-    lib = Library(name)
+    lib = Library(name, origin=origin)
     frames = {}
     for c in circuits:
         frame = Frame(c)
@@ -143,8 +146,7 @@ def write_project(install, circuits: list[Circuit], *, source: Path, out: Path, 
         "net_scope": net_scope,
         "aligned": check.get("mismatches") == 0 and "error" not in check,
         "netlist_check": {**check, "issues": check.get("issues", [])[:CAP],
-                          "note": "KiCad's netlist of the written files against the one read from the page's "
-                                  "geometry: it shows the writing is faithful, not that the reading is."},
+                          "note": check_note},
         "erc": erc,
         "assumed_power_sources": sorted(writer.power_sources)[:CAP],
         "to_review": {
@@ -162,8 +164,8 @@ def write_project(install, circuits: list[Circuit], *, source: Path, out: Path, 
         ],
     }
     report.update(extra or {})
-    (out / "import_report.json").write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    report["report_file"] = str(out / "import_report.json")
+    (out / report_name).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    report["report_file"] = str(out / report_name)
     return report
 
 

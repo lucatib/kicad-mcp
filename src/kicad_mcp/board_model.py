@@ -27,6 +27,7 @@ SHAPE = {
     "parts": [{"ref": "designator, no dots, e.g. U1", "package": "e.g. SOIC-8", "position_mm": "[x, y] or null",
                "side": "front or back", "rotation": "degrees", "marking_raw": "the marking exactly as read",
                "candidates": [{"mpn": "part number", "description": "text", "confidence": "0 to 1"}],
+               "function": "the circuit it belongs to, e.g. CAN or Power, optional",
                "confirmed_mpn": "the part number once certain, else null"}],
     "pins": [{"ref": "U1", "pin": "7", "name": "pin name or empty", "net": "net name, or null if unknown",
               "rest_voltage_v": "volts measured at rest, optional",
@@ -118,6 +119,7 @@ def _part(row, where, want, fields) -> None:
     want(_text(row.get("ref")) and "." not in row["ref"], where, "'ref' must be a designator without dots")
     for k in ("package", "marking_raw"):
         want(isinstance(row.get(k, ""), str), where, f"'{k}' must be text")
+    want(row.get("function") is None or isinstance(row["function"], str), where, "'function' must be text")
     want(row.get("position_mm") is None or _numbers(row["position_mm"], 2), where, "'position_mm' must be [x, y]")
     want(row.get("rotation") is None or _number(row["rotation"]), where, "'rotation' must be degrees")
     want(row.get("side") in (None, "front", "back"), where, "'side' must be front or back")

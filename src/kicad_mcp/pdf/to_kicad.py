@@ -83,8 +83,9 @@ def _angle(dx: float, dy_up: float) -> int:
 class Library:
     """One symbol for each distinct drawing; multi-unit parts (U1A, U1B) share one with a unit each."""
 
-    def __init__(self, name: str, reserved=()):
+    def __init__(self, name: str, reserved=(), origin: str = "a PDF schematic"):
         self.lib = name
+        self.origin = origin
         self.reserved = set(reserved)                  # names the library file already holds
         self.nodes: dict[str, sexpr.SExpr] = {}
         self.by_shape: dict[tuple, str] = {}
@@ -155,7 +156,7 @@ class Library:
         node.append(pn)
         node += [make("exclude_from_sim", Sym("no")), make("in_bom", Sym("yes")), make("on_board", Sym("yes"))]
         for field, text, hide in (("Reference", prefix, False), ("Value", name, False), ("Footprint", "", True),
-                                  ("Datasheet", "", True), ("Description", "Drawn from a PDF schematic", True)):
+                                  ("Datasheet", "", True), ("Description", f"Drawn from {self.origin}", True)):
             node.append(make("property", field, text, make("at", 0, 0, 0), _font(hide=hide)))
         for k, (gfx, pins) in enumerate(units, 1):
             node.append(make("symbol", f"{name}_{k}_1", *gfx, *pins))
@@ -224,10 +225,17 @@ class Library:
         return libs
 
 
+def _font_node(size: float, paint: tuple | None = None) -> sexpr.SExpr:
+    node = make("font", make("size", size, size))
+    if paint:
+        node.append(make("color", *paint, 1))
+    return node
+
+
 def _text_node(kind: str, t: Text, frame: Frame, u: str, value: str | None = None) -> sexpr.SExpr:
     x, y = frame.at((t.x, t.y))
     size = frame.size(t.size)
-    eff = make("effects", make("font", make("size", size, size)), [Sym("justify"), Sym("left"), Sym("bottom")])
+    eff = make("effects", _font_node(size, t.paint), [Sym("justify"), Sym("left"), Sym("bottom")])
     if kind == "text":
         return make("text", kicad_text(value or t.text), make("exclude_from_sim", Sym("no")),
                     make("at", x, y, t.angle), eff, make("uuid", u))
@@ -299,7 +307,8 @@ class SheetWriter:
                 if kind == "global_label":
                     node.append(make("fields_autoplaced", Sym("yes")))
                 size = frame.size(n.text.size) if n.text else STEP
-                node.append(make("effects", make("font", make("size", size, size)), [Sym("justify"), Sym(just)]))
+                node.append(make("effects", _font_node(size, n.text.paint if n.text else None),
+                                 [Sym("justify"), Sym(just)]))
                 node.append(make("uuid", u("label", n.name, at)))
                 body.append(node)
         for k, s in enumerate(c.graphics):
@@ -326,6 +335,9 @@ class SheetWriter:
                     else make("property", "Value", value, make("at", *anchor, 0), hidden))
         for field in ("Footprint", "Datasheet"):
             node.append(make("property", field, "", make("at", *anchor, 0), hidden))
+        for field, text, shown in part.fields:
+            node.append(_text_node(field, shown, frame, "", text) if shown
+                        else make("property", field, text, make("at", *anchor, 0), hidden))
         for pin in part.pins:
             node.append(make("pin", pin.number, make("uuid", uid("pdf", path, "pin", ref, unit, pin.number))))
         node.append(make("instances", make("project", self.project,

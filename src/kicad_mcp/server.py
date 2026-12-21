@@ -85,7 +85,7 @@ mcp = MCPServer(
         "To reverse engineer a board without documentation, record parts and connections with "
         "update_board_model (photo readings are guesses, multimeter readings facts), read a "
         "multimeter's table with import_continuity_table, and see what "
-        "is left to measure with check_board_model."
+        "is left to measure with check_board_model; generate_schematic_from_model draws it in KiCad."
     ),
 )
 
@@ -1470,6 +1470,27 @@ def check_board_model(path: str) -> dict:
     `to_measure`: the guessed connections to check with a multimeter, least certain first."""
     from . import board_model  # noqa: PLC0415
     return board_model.check_file(path)
+
+
+@mcp.tool(annotations=EDIT)
+@tool_result
+def generate_schematic_from_model(path: str, output_dir: str | None = None, project_name: str | None = None,
+                                  group_by_function: bool = True, overwrite: bool = False) -> dict:
+    """Draw the board model at `path` (update_board_model) as a new KiCad project. Works with KiCad closed.
+
+    Parts are boxes with the pins the model knows, joined by net labels, framed by their `function`
+    (CAN, Power...) unless `group_by_function` is false. Guesses stay visible: a net that a photo guess
+    helped to make is named with a final "?", the pins only guessed carry it in orange, and a part without
+    a confirmed number has a "?" value and an orange Verify field.
+
+    Returns `unconfirmed_connections`, `unconfirmed_parts`, `unmeasured_pins`, `not_drawn` (guesses that
+    would short two named nets) and `joined_by_name_only`: tell the user how much is still a guess.
+    `aligned` says KiCad's netlist matches the model; `erc` is KiCad's check. The project goes to
+    `output_dir` (default <name>_kicad beside the model), which must be empty unless `overwrite`: that
+    replaces the schematic, edits made in KiCad included. The report is also board_report.json there.
+    """
+    from . import model_schematic  # noqa: PLC0415
+    return model_schematic.generate(install(), path, output_dir, project_name, group_by_function, overwrite)
 
 
 # --- projects ------------------------------------------------------------

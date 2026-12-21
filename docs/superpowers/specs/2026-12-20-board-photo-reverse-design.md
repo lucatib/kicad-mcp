@@ -3,6 +3,7 @@
 Status: the board model and its validation are implemented in
 `src/kicad_mcp/board_model.py` (tools `update_board_model`, `check_board_model`),
 the continuity table in `src/kicad_mcp/continuity.py` (`import_continuity_table`),
+the schematic in `src/kicad_mcp/model_schematic.py` (`generate_schematic_from_model`),
 and live capture in `src/kicad_mcp/board_scan.py`. The rest is a draft; its names
 and module paths are proposals.
 
@@ -90,7 +91,9 @@ Input: model path, `group_by_function`, output directory. Output: a KiCad projec
 written with the same helpers `import_pdf` uses for sheets, library, project and
 netlist check (to be factored out, as the image-import design did), plus
 `board_report.json` with `unconfirmed_connections`, `unconfirmed_parts`,
-`to_review`. Runs `schematic_audit` and ERC on the result and includes their output.
+`unmeasured_pins`, `not_drawn` and `joined_by_name_only`. Parts are grouped by their
+`function` field. ERC runs on the result; `schematic_audit` does not, since the sheet
+is joined by labels and has no wires to judge.
 
 ### Live photographic scanning
 
@@ -121,7 +124,7 @@ count and refuses to continue if more than two are suspected.
 ## Implementation order
 
 1. Board model and its validation (done).
-2. `import_continuity_table` (done) and `generate_schematic_from_model` (deterministic, testable).
+2. `import_continuity_table` and `generate_schematic_from_model` (done).
 3. `prepare_board_photos`.
 4. Live photographic scanning (done; macOS and Linux acceptance runs open).
 5. `propose_connections_from_photo`.

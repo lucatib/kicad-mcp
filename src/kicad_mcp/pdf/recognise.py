@@ -61,6 +61,7 @@ class Part:
     ref_at: Text | None = None
     value_at: Text | None = None
     numbered: bool = True  # False when the page shows no pin numbers
+    fields: list[tuple[str, str, Text | None]] = field(default_factory=list)  # more fields; hidden without a Text
     name_text: int | None = None  # the text already chosen as its net's name, for a symbol split off a stack
 
     @property

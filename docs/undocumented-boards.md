@@ -55,4 +55,17 @@ model:
 
 `Connected to` takes pins, a net name, or `NC` for a pin measured as open. The
 tester wins over a photo guess; every conflict and every row that could not be
-used is listed. Drawing the schematic from the model is not there yet.
+used is listed.
+
+`generate_schematic_from_model` draws the model as a new KiCad project: a box
+for each part with its known pins, joined by net labels and framed by the part's
+`function` (CAN, Power...). What is not confirmed stays visible:
+
+- a net that a photo guess helped to make has a name ending in `?`, and the pins
+  only guessed carry it in orange;
+- a part without a confirmed number has a `?` value and an orange `Verify` field;
+- a guess that would join two differently named nets is not drawn but listed.
+
+The report, also in `board_report.json`, lists the unconfirmed connections and
+parts and the pins nobody measured (ERC shows those as not connected). Measure,
+update the model and generate again; `overwrite` replaces the drawn schematic.
