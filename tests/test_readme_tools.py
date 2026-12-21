@@ -1,11 +1,14 @@
-"""The README lists every tool once, and its counts are right."""
+"""The README lists every tool once, its counts are right, and its example calls are valid."""
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 import re
 from pathlib import Path
 
+from kicad_mcp import server
 from kicad_mcp.server import mcp
 
 README = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
@@ -43,3 +46,12 @@ def test_counts_match_the_lists():
             + ", ".join(f"{g} ({n})" for g, (n, _) in groups.items()) + " |"
             for name, groups in categories.items()]
     assert all(row in SUMMARY for row in rows)
+
+
+def test_example_calls_fit_the_tools():
+    code = "\n".join(re.findall(r"```python\n(.+?)```", README, re.S))
+    calls = [node for node in ast.walk(ast.parse(code)) if isinstance(node, ast.Call)]
+    assert calls
+    for call in calls:
+        tool = inspect.unwrap(getattr(server, call.func.id))
+        inspect.signature(tool).bind(*call.args, **{k.arg: k.value for k in call.keywords})

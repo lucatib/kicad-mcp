@@ -88,8 +88,8 @@ panel/<board>_panel.kicad_pcb   the KiKit panel, V-score lines on User.Comments
 
 It refuses to run when KiCad holds unsaved changes. It also refuses when DRC
 finds errors, unless they were accepted with `accept_drc_violations`; accepted
-violations are kept in `<board>.kicad_mcp.json`. With `fab="jlcpcb"` or
-`fab="pcbway"` it adds that fab's BOM and CPL columns, rotation corrections
+violations are kept in `<board>.kicad_mcp.json`. With `fab_house="jlcpcb"` or
+`fab_house="pcbway"` it adds that fab's BOM and CPL columns, rotation corrections
 included. File names, BOM columns and drawing titles are in English.
 
 `fixture/` is for the test house. The point list gives net, position (same axes
