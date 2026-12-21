@@ -36,8 +36,8 @@ FLIPS = {"left-right": ((-1, 0), (0, 1)), "top-bottom": ((1, 0), (0, -1)),
          "left-right and a quarter turn": ((0, 1), (1, 0)), "top-bottom and a quarter turn": ((0, -1), (-1, 0))}
 HOW = ("Read the tiles: every part's designator, package, marking exactly as printed, side and position_mm "
        "(front_box_mm says where a tile is; positions are mm from the board's top-left corner seen from the front), "
-       "and the connections whose track you can follow from end to end. Save them with update_board_model, "
-       "connections with source photo, a confidence, and the tile as evidence. Never guess under a part.")
+       "saved with update_board_model. Then follow the tracks on view_board_photo and pass their routes to "
+       "propose_connections_from_photo, which saves those that hold. Never guess under a part.")
 
 
 def _cv():
@@ -544,6 +544,7 @@ def prepare(sources: list[str], output_dir: str | None = None, board_size_mm: li
     if "back" in faces:
         out["alignment"], to_front, notes = _align(faces["front"], faces["back"], marks)
         out["warnings"] += notes
+        out["alignment"]["to_front_mm"] = [[round(float(v), 6) for v in row] for row in to_front]
     (folder / "tiles").mkdir(parents=True, exist_ok=True)
     for old in (folder / "tiles").glob("*.png"):
         if old.name.startswith(("front-", "back-")):

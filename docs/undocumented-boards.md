@@ -54,6 +54,28 @@ A blurred, burnt-out, tilted or too small photo is refused with the reason;
 distortion is not removed. The tool recognises nothing: the AI reads the tiles
 and records what it sees as hypotheses.
 
+## Following tracks on the photos
+
+The AI reads a track, the server checks it. `view_board_photo` shows a piece of
+a prepared face enlarged, with more contrast and a grid in millimetres; the AI
+reads where each track goes and passes it to `propose_connections_from_photo`,
+which follows the copper along that route:
+
+| Verdict | Meaning |
+|---|---|
+| `followed` | the copper goes on all along: saved as a hypothesis with a confidence |
+| `interrupted` | the track is cut, runs under a part, or the route slipped onto the next one |
+| `no_via` | no via in the same place on both faces where the route changes face |
+| `hidden` | printed text or glare covers the gaps beside the track |
+| `unreadable` | copper and gaps look the same |
+
+Only `followed` routes are saved, and never over a measurement; the others say
+where they fail. The check is on the copper, not on which pin a route starts
+from, so every proposal still needs the multimeter. Boards recorded with more
+than two layers are refused. On the Raise board true tracks held, and routes
+drawn onto the next track, 0.35 mm away, did not. Tracks as light as the gaps,
+as under black solder mask, cannot be followed.
+
 ## Modelling a board without documentation
 
 `update_board_model` records what is known of a real board in a

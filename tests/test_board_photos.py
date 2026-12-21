@@ -312,3 +312,9 @@ def test_a_real_board_goes_from_photos_to_a_model(tmp_path):
                                                 "landmarks"]
     assert len([t for t in out["tiles"] if t.get("ref")]) == 11
     assert board_model.check_file(str(example / "board_model.json"))["errors"] == []
+
+
+def test_the_report_says_how_the_back_lies_on_the_front(photos, tmp_path):
+    out, _ = prepare(photos, tmp_path)
+    m = np.array(out["alignment"]["to_front_mm"])
+    assert np.allclose(m @ [W - 4, 4, 1], [4, 4], atol=0.1)

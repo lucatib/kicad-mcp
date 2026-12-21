@@ -29,8 +29,8 @@ facts, and the schematic shows which is which.
 - `prepare_board_photos`: deskew and scale front and back photos, cut tiles around
   parts and connectors, and return them with the JSON shape the calling AI fills in
   (the fallback pattern of `import_image`).
-- `propose_connections_from_photo` (later): trace outer-layer copper on aligned
-  front and back photos into `hypothesis` connections.
+- `propose_connections_from_photo`: check tracks the AI read on the aligned front and
+  back photos, and keep those that hold as `hypothesis` connections.
 
 ## Non-goals
 
@@ -117,12 +117,15 @@ model places (packages are not detected), and
 `needs_reading`: the JSON shape for `parts[]` and `connections[]` the AI fills in.
 Rejects photos that are too tilted, blurred or glared, with the reason.
 
-### `propose_connections_from_photo` (later)
+### `propose_connections_from_photo`
 
-Aligns the two faces on through-holes and vias, traces visible copper, emits
-`hypothesis` connections with a confidence. Never proposes a connection through a
-part or an area it cannot see; marks such pins `not_visible`. Estimates the layer
-count and refuses to continue if more than two are suspected.
+Finding the tracks without help was tried on the Raise board and dropped: it found
+none of 11 measured connections and joined neighbouring pins. So the AI reads a
+route on `view_board_photo` (enlarged, grid in mm) and the tool checks it: copper
+without a gap all along, a via in the same place on both faces at each change of
+face. Routes that hold become `hypothesis` connections with a confidence; under a
+part, under print or across a gap they are refused with the place. Refuses boards
+the model says have more than two layers; it does not estimate the layer count.
 
 ## Implementation order
 
@@ -130,7 +133,7 @@ count and refuses to continue if more than two are suspected.
 2. `import_continuity_table` and `generate_schematic_from_model` (done).
 3. `prepare_board_photos` (done; tried on a real board, `examples/raise_fd10`).
 4. Live photographic scanning (done; macOS and Linux acceptance runs open).
-5. `propose_connections_from_photo`.
+5. `propose_connections_from_photo` (done, with `view_board_photo`).
 
 ## Testing
 

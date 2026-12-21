@@ -84,7 +84,8 @@ mcp = MCPServer(
         "capture_board_face and review_board_face for each face, and stop_board_scan. "
         "To reverse engineer a board without documentation, square and tile its photos with "
         "prepare_board_photos, record parts and connections with "
-        "update_board_model (photo readings are guesses, multimeter readings facts), read a "
+        "update_board_model (photo readings are guesses, multimeter readings facts), check the tracks you follow on view_board_photo with "
+        "propose_connections_from_photo, read a "
         "multimeter's table with import_continuity_table, and see what "
         "is left to measure with check_board_model; generate_schematic_from_model draws it in KiCad."
     ),
@@ -1449,6 +1450,41 @@ def prepare_board_photos(sources: list[str], output_dir: str | None = None, boar
     out, pictures = board_photos.prepare(sources, output_dir, board_size_mm, scale_points, length_mm, corners,
                                          landmarks, path, force, overwrite)
     return [out, *(Image(data=p, format="jpeg") for p in pictures)]
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def view_board_photo(source: str, face: str, box_mm: list[float]) -> list[dict | Image]:
+    """Look closely at a prepared photo of a real board: a piece enlarged, with more contrast and a grid in mm.
+
+    `source` is the output folder of prepare_board_photos, `face` front or back, `box_mm` [x0, y0, x1, y1]
+    on that face's own picture; 10 to 18 mm across shows single tracks. Read tracks and pins off the grid
+    to write the routes of propose_connections_from_photo.
+    """
+    from . import board_tracks  # noqa: PLC0415
+    out, picture = board_tracks.view(source, face, box_mm)
+    return [out, Image(data=picture, format="jpeg")]
+
+
+@mcp.tool(annotations=EDIT)
+@tool_result
+def propose_connections_from_photo(source: str, path: str, routes: list[dict]) -> dict:
+    """Check tracks you followed by eye on the photos of a real board; save those that hold as hypotheses.
+
+    You read the route, this checks it. `source` is the output folder of prepare_board_photos, `path` the
+    board model, `routes` a list of {"a": "U1.7", "b": "J1.3", "legs": [{"face": "front", "points":
+    [[x, y], ...]}]}: points in mm on that face's own picture (view_board_photo), one at every bend, within
+    0.2 mm of the track. Start and end where the track leaves the pad. After a via go on with a leg on the
+    other face, from the same via.
+
+    A route is `followed` when the copper goes on all along it; otherwise it is not saved and `at_mm` says
+    where it is `interrupted` (cut, under a part, or slipped onto the next track), `hidden` by print or
+    glare, `unreadable`, or has `no_via` on both faces: look there again, and do not force it. It checks the
+    copper, not that the ends are the pins you name. Measured connections are never changed (`kept_measured`).
+    Boards recorded with more than two layers are refused.
+    """
+    from . import board_tracks  # noqa: PLC0415
+    return board_tracks.propose(source, path, routes)
 
 
 @mcp.tool(annotations=EDIT)
