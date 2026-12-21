@@ -757,6 +757,33 @@ def render_pcb_3d(path: str, output: str | None = None, side: str = "top",
     return result
 
 
+@mcp.tool(annotations=READ)
+@tool_result
+def check_board_assembly(source: str, path: str, refs: list[str] | None = None,
+                         compare: bool = True) -> list[dict | Image]:
+    """Check photos of an assembled board against its design: parts missing, moved or turned.
+
+    `source` is the output folder of prepare_board_photos (photos of the front, and of the back if it has
+    parts, prepared with board_size_mm as the board's outline), `path` the .kicad_pcb. Each part gets a
+    verdict: ok, missing, moved (`shift_mm` along the board's x and y), turned (`turn_deg`), unsure,
+    fitted_but_dnp or not_visible; `to_check` lists all but ok. Works on green, blue or red boards.
+
+    Sheets come back for those parts and for every part with a polarity: the photo with its pads (yellow),
+    body (blue) and pin 1 (red) as designed, beside KiCad's 3D picture of the design (`compare`). Look at
+    them for what colour cannot tell: a diode or chip the wrong way round, a wrong part, a solder bridge.
+    `refs` makes sheets of those parts only. It sees bodies, not joints. Changes nothing.
+    """
+    from . import assembly_check  # noqa: PLC0415
+    inst = None
+    if compare:
+        try:
+            inst = install()
+        except KicadMcpError:
+            inst = None
+    out, sheets = assembly_check.inspect(source, path, refs, compare, inst)
+    return [out, *(Image(data=s, format="jpeg") for s in sheets)]
+
+
 @mcp.tool(annotations=OUTPUT)
 @tool_result
 def export_bom(path: str, output: str | None = None, variant: str | None = None) -> dict:

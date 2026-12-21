@@ -103,3 +103,35 @@ space even for flying probes. The tool takes via and track dimensions from
 the net class and enforces board minima. It writes only a complete plan
 that passes the [DRC checks](advanced-design.md). Pass the fixture maker's
 limits as `fixture={"pitch_mm": 1.91, "edge_mm": 5}`; `fixture=False` skips it.
+
+## Checking assembled boards
+
+`check_board_assembly` compares photos of an assembled board with its design.
+Photograph each face that has parts (`board_scan_guide` gives the setup), run
+`prepare_board_photos` with `board_size_mm` set to the board's outline, then pass
+the prepared folder and the `.kicad_pcb`:
+
+| Verdict | Meaning |
+|---|---|
+| `ok` | the body covers its place |
+| `missing` | the solder mask shows between the pads |
+| `moved` | the body fits better elsewhere; `shift_mm` along the board's x and y |
+| `turned` | the body's edges are turned by `turn_deg` |
+| `unsure` | the body covers only part of its place |
+| `fitted_but_dnp` | the design says not to fit it, and something is there |
+| `not_visible` | no photo of that face |
+
+Small shifts are allowed: 0.3 mm for SMD parts and 0.9 mm for through-hole
+parts, which lean in a photo. Turns are checked on SMD parts only, from 12°.
+
+The tool also returns sheets for every flagged or polarised part. Each sheet
+shows the photo with the pads, body and pin 1 as designed, beside KiCad's 3D
+picture of the design. Use them for what colour cannot show: a diode, LED or
+chip the wrong way round, a wrong part, a solder bridge.
+
+The check sees bodies, not joints. It cannot see solder under parts, cold
+joints, or the colour of a black or white solder mask. It was tested on KiCad
+3D renders of a board with known faults: all missing and moved parts and a 25°
+turn were found, with no false alarm on the good board. A 90° turn of a 0603
+resistor was not found: the body covers almost the same area. It has not yet
+been tried on a photo of a real board.
