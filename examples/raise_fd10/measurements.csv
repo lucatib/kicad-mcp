@@ -1,0 +1,15 @@
+Position,Connected to,Notes
+J3.1,U1.11,5 V
+J3.2,U1.29,SWDIO
+J3.3,U1.31,ground
+J3.4,U1.30,SWCLK
+J3.5,U1.46,nRESET
+U1.17,U2.4,
+U1.18,U2.1,
+J1.1,GND,
+J1.2,12V,
+J1.3,U2.7,CANH
+J1.4,U2.6,CANL
+U2.3,J3.1,
+U2.8,U1.21,standby
+U6.1,GND,

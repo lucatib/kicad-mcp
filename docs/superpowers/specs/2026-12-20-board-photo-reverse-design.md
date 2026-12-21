@@ -128,7 +128,7 @@ count and refuses to continue if more than two are suspected.
 
 1. Board model and its validation (done).
 2. `import_continuity_table` and `generate_schematic_from_model` (done).
-3. `prepare_board_photos` (done; not yet tried on a real board).
+3. `prepare_board_photos` (done; tried on a real board, `examples/raise_fd10`).
 4. Live photographic scanning (done; macOS and Linux acceptance runs open).
 5. `propose_connections_from_photo`.
 
@@ -144,6 +144,7 @@ count and refuses to continue if more than two are suspected.
 
 ## Open questions
 
-- Photo quality limits: set on synthetic pictures, to be checked on real ones.
+- Photo quality: reflections spread over a face and dark areas are not reported.
+- Corners of a blue board with dense silkscreen, or on a blue background, are not found.
 - Alignment of the two faces on boards with few through-holes.
 - Whether the model should be a KiCad project file instead of a separate JSON.

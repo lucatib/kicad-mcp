@@ -31,21 +31,26 @@ and `manifest.json` in a `board-scan-<time>` folder. A score only ranks a
 burst: glare can score well on unreadable markings, so look before accepting.
 RTMP is unencrypted: use a trusted private network.
 
+The [Raise RZ-FD10 example](../examples/raise_fd10/README.md) is a real board
+taken from photos and measurements to a schematic.
+
 ## Preparing the photos
 
 `prepare_board_photos` takes the front and back pictures, or a scan's folder,
 and makes them ready to be read:
 
-- the board's corners are found on a plain background (or given as `corners`),
-  the perspective is removed and the picture put to scale, from
-  `board_size_mm` or from two `scale_points` a known `length_mm` apart;
+- the corners of a green or blue board are found by its colour, also under
+  connectors and on a table, those of others on a plain background. When they
+  are not certain the photo comes back and they are given as `corners`;
+- the perspective is removed and the picture put to scale, from `board_size_mm`
+  or from two `scale_points` a known `length_mm` apart on either face;
 - the two faces are lined up by `landmarks` they share, and
   `back-through-front.png` shows the back as seen through the front;
 - both are cut into `tiles/`, each with its place on the board in mm. With a
   board model as `path`, every part that has a position gets a tile too.
 
 A blurred, burnt-out, tilted or too small photo is refused with the reason;
-`force` uses it anyway. The blur limit was set on synthetic pictures. Lens
+`force` uses it anyway. Reflections spread over a face can go unreported. Lens
 distortion is not removed. The tool recognises nothing: the AI reads the tiles
 and records what it sees as hypotheses.
 
@@ -71,9 +76,12 @@ model:
 | J1.1.1 | GND | 0 | |
 | J1.1.5 | NC | | |
 
-`Connected to` takes pins, a net name, or `NC` for a pin measured as open. The
-tester wins over a photo guess; every conflict and every row that could not be
-used is listed.
+`Connected to` takes pins, a net name, or `NC` for a pin measured as open. A
+bare position (`1.3` or `R1-C3`) belongs to the connector the heading above the
+table names, or gives the size of (`2x10`, `20 pin`). A photo guess is dropped
+when the tester found the pin open or on another named net, and kept as a guess
+otherwise. Every conflict, every row that could not be used and every row still
+empty is listed.
 
 `generate_schematic_from_model` draws the model as a new KiCad project: a box
 for each part with its known pins, joined by net labels and framed by the part's

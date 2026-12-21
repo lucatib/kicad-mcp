@@ -103,55 +103,134 @@ def _ordered(quad):
 
 
 def find_corners(img):
-    """The corners of a rectangular board on a plain background, or None when they are not certain."""
-    cv2, np = _cv()
+    """The corners of a rectangular board, or None when they are not certain.
+
+    The board is looked for by the colour of its solder mask, whatever lies
+    around or over it, then as what stands out from a plain background.
+    """
+    cv2, _ = _cv()
     f = min(1.0, 1600 / max(img.shape[:2]))
     small = cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA) if f < 1 else img
-    lab = cv2.cvtColor(cv2.GaussianBlur(small, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
-    h, w = lab.shape[:2]
-    b = max(2, min(h, w) // 50)
+    for mask in (_solder_mask(small), _foreground(small)):
+        quad = _quad(mask) if mask is not None else None
+        if quad is not None and (quad := _on_the_edges(small, mask, quad)) is not None:
+            return quad / f
+    return None
+
+
+def _solder_mask(img):
+    """Where the picture has the board's green or blue; None when it hardly has any."""
+    cv2, np = _cv()
+    hue, sat, val = cv2.split(cv2.cvtColor(cv2.GaussianBlur(img, (3, 3), 0), cv2.COLOR_BGR2HSV))
+    strong = (sat > 100) & (val > 30) & (hue > 35) & (hue < 135)  # neither wood nor skin
+    if strong.mean() < 0.02:
+        return None
+    main = int(np.convolve(np.bincount(hue[strong], minlength=180), np.ones(9), "same").argmax())
+    near = np.abs(hue.astype(int) - main) <= 16
+    mask = (near & (val > 20) & (sat > max(70, 0.6 * np.median(sat[strong & near])))).astype(np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+    return _closed(mask, max(img.shape[:2]) // 40 | 1)  # over the parts and the silkscreen
+
+
+def _foreground(img):
+    """What differs from the colour along the picture's border."""
+    cv2, np = _cv()
+    lab = cv2.cvtColor(cv2.GaussianBlur(img, (5, 5), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+    b = max(2, min(lab.shape[:2]) // 50)
     border = np.concatenate([lab[:b].reshape(-1, 3), lab[-b:].reshape(-1, 3), lab[:, :b].reshape(-1, 3),
                              lab[:, -b:].reshape(-1, 3)])
     away = np.clip(np.linalg.norm(lab - np.median(border, axis=0), axis=2), 0, 255).astype(np.uint8)
     level, _ = cv2.threshold(away, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    mask = (away > max(12, min(level, 40))).astype(np.uint8)
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((9, 9), np.uint8))
+    return _closed((away > max(12, min(level, 40))).astype(np.uint8), 9)
+
+
+def _closed(mask, n: int):
+    """Holes and gaps up to `n` pixels filled, without pulling the shape out to the picture's edge."""
+    cv2, np = _cv()
+    wide = cv2.copyMakeBorder(mask, n, n, n, n, cv2.BORDER_CONSTANT, value=0)
+    return cv2.morphologyEx(wide, cv2.MORPH_CLOSE, np.ones((n, n), np.uint8))[n:-n, n:-n]
+
+
+def _meet(one, two):
+    """Where two lines (a, b, c), a x + b y = c, cross; None when they hardly do."""
+    (a1, b1, c1), (a2, b2, c2) = one, two
+    det = a1 * b2 - a2 * b1
+    return None if abs(det) < 0.5 else ((c1 * b2 - c2 * b1) / det, (a1 * c2 - a2 * c1) / det)
+
+
+def _quad(mask):
+    """About where the four corners of the mask's largest shape are; None when it is not four-sided.
+
+    The hull bridges what covers an edge, a connector or a finger; its short
+    edges are cut corners, so the four longest are taken to where they meet.
+    """
+    cv2, np = _cv()
+    h, w = mask.shape
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
     if not contours:
         return None
-    contour = max(contours, key=cv2.contourArea)
-    area = cv2.contourArea(contour)
-    x, y, cw, ch = cv2.boundingRect(contour)
-    if not 0.05 * w * h < area or min(x, y) < 2 or x + cw > w - 2 or y + ch > h - 2:
+    hull = cv2.convexHull(max(contours, key=cv2.contourArea))
+    area = cv2.contourArea(hull)
+    x, y, cw, ch = cv2.boundingRect(hull)
+    if area < 0.05 * w * h or min(x, y) < 2 or x + cw > w - 2 or y + ch > h - 2:
         return None  # too small, or cut by the picture's edge
-    hull = cv2.convexHull(contour)
-    quad = None
-    for eps in (0.01, 0.02, 0.03, 0.05):
-        poly = cv2.approxPolyDP(hull, eps * cv2.arcLength(hull, True), True)
-        if len(poly) == 4:
-            quad = _ordered(poly.reshape(-1, 2))
-            break
-    if quad is None or not 0.93 < area / cv2.contourArea(quad.astype(np.float32)) < 1.07:
+    poly = cv2.approxPolyDP(hull, 0.008 * cv2.arcLength(hull, True), True).reshape(-1, 2).astype(np.float64)
+    if len(poly) < 4:
         return None
-    # each edge as the line through its own outline points, then where the lines meet
-    pts = contour.reshape(-1, 2).astype(np.float64)
-    lines = []
+    ends = np.roll(poly, -1, axis=0)
+    longest = sorted(np.argsort(-np.linalg.norm(ends - poly, axis=1))[:4])
+    return _corners([(poly[k], ends[k]) for k in longest], area)
+
+
+def _corners(edges, area: float):
+    """Where four edges, each a pair of points, meet in turn; None unless that covers about `area`."""
+    cv2, np = _cv()
+    lines = [(q[1] - p[1], p[0] - q[0], (q[1] - p[1]) * p[0] + (p[0] - q[0]) * p[1]) for p, q in edges]
+    lines = [np.array(v) / math.hypot(v[0], v[1]) for v in lines]
+    corners = [_meet(lines[k - 1], lines[k]) for k in range(4)]
+    if any(c is None for c in corners):
+        return None
+    quad = _ordered(corners)
+    return quad if 0.92 < area / max(cv2.contourArea(quad.astype(np.float32)), 1) < 1.06 else None
+
+
+def _on_the_edges(img, mask, quad):
+    """`quad` moved onto the edges seen in the picture; None when one of them cannot be seen.
+
+    Glare and shadow change the board's colour, not where it ends. Beside each
+    side the straight line is looked for that has the sharpest change across
+    it and no board beyond it. It must show near both ends of the side: a
+    connector covers the middle, but a hidden corner leaves nothing to find.
+    """
+    cv2, np = _cv()
+    lab = cv2.cvtColor(cv2.GaussianBlur(img, (3, 3), 0), cv2.COLOR_BGR2LAB).astype(np.float32)
+    area = cv2.contourArea(quad.astype(np.float32))
+    reach = max(8, round(0.03 * math.sqrt(area)))
+    n, span = 150, np.arange(-reach, reach + 1)
+    at = np.linspace(0.03, 0.97, n)
+    edges = []
     for p, q in zip(quad, np.roll(quad, -1, axis=0)):
         d = (q - p) / np.linalg.norm(q - p)
-        along = (pts - p) @ d / np.linalg.norm(q - p)
-        off = np.abs((pts - p) @ np.array([-d[1], d[0]]))
-        near = pts[(off < 6) & (along > 0.08) & (along < 0.92)]
-        if len(near) < 20:
+        out = np.array([d[1], -d[0]])  # the corners go clockwise, so this points off the board
+        across = np.arange(-reach - 4, reach + 5)
+        xy = (p + at[:, None, None] * (q - p) + across[None, :, None] * out).astype(np.float32)
+        strip = cv2.remap(lab, xy[..., 0], xy[..., 1], cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        board = cv2.remap(mask, xy[..., 0], xy[..., 1], cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT)
+        change = np.linalg.norm(strip[:, 6:-2] - strip[:, 2:-6], axis=2)  # over 4 pixels, centred on `span`
+        beyond = np.maximum.accumulate(board[:, :7:-1], axis=1)[:, ::-1]  # is there still board further out?
+        change = np.where(beyond > 0, 0, np.minimum(change, 40))
+        # every line from an offset at one end to an offset at the other
+        a, b = np.meshgrid(span, span, indexing="ij")
+        along = np.round(a[..., None] * (1 - at) + b[..., None] * at).astype(int) + reach
+        found = change[np.arange(n), along]
+        seen = found > 12
+        near = np.minimum(seen[..., : n // 6].mean(axis=2), seen[..., -(n // 6):].mean(axis=2))
+        score = np.where((near >= 0.5) & (seen.mean(axis=2) >= 0.18), found.sum(axis=2), 0)
+        k = np.unravel_index(int(score.argmax()), score.shape)
+        if not score[k]:
             return None
-        vx, vy, px, py = cv2.fitLine(near.astype(np.float32), cv2.DIST_HUBER, 0, 0.01, 0.01).ravel()
-        lines.append((float(vy), float(-vx), float(vy * px - vx * py)))
-    out = []
-    for (a1, b1, c1), (a2, b2, c2) in zip([lines[-1], *lines[:-1]], lines):
-        det = a1 * b2 - a2 * b1
-        if abs(det) < 1e-6:
-            return None
-        out.append([(c1 * b2 - c2 * b1) / det / f, (a1 * c2 - a2 * c1) / det / f])
-    return np.array(out)
+        edges.append((p + a[k] * out, q + b[k] * out))
+    return _corners(edges, area)
 
 
 # --- one face ------------------------------------------------------------------------
@@ -160,6 +239,20 @@ def find_corners(img):
 def _edges(quad) -> list[float]:
     """Top, right, bottom and left edges, in the photo's pixels."""
     return [math.dist(quad[i], quad[(i + 1) % 4]) for i in range(4)]
+
+
+def _tilt(quad) -> float:
+    """The longest an edge looks against the one opposite."""
+    top, right, bottom, left = _edges(quad)
+    return max(max(top, bottom) / min(top, bottom), max(left, right) / min(left, right))
+
+
+def _fits(quad, size) -> bool:
+    """Do corners that were found have the proportions of a board of that size, either way up?"""
+    top, right, bottom, left = _edges(quad)
+    if not size or _tilt(quad) > TILT[0]:
+        return True  # nothing to compare; or a tilted photo, refused as such later
+    return abs(abs(math.log((top + bottom) / (left + right))) - abs(math.log(size[0] / size[1]))) < 0.15
 
 
 def _map(m, points) -> list[list[float]]:
@@ -176,7 +269,7 @@ class _Face:
         self.notes: list[str] = []
         top, right, bottom, left = _edges(quad)
         wide, high = (top + bottom) / 2, (left + right) / 2
-        self.tilt = max(max(top, bottom) / min(top, bottom), max(left, right) / min(left, right))
+        self.tilt = _tilt(quad)
         unit = np.float64([[0, 0], [1, 0], [1, 1], [0, 1]])
 
         def square(w, h):
@@ -393,7 +486,7 @@ def prepare(sources: list[str], output_dir: str | None = None, board_size_mm: li
         photos[face] = _load(src["path"])
         if corners and face in corners:
             quads[face] = _ordered(_points(corners[face], 4, f"corners of the {face}")), "given"
-        elif (quad := find_corners(photos[face])) is not None:
+        elif (quad := find_corners(photos[face])) is not None and _fits(quad, board_size_mm):
             quads[face] = quad, "detected"
         else:
             lost.append(face)
@@ -402,19 +495,20 @@ def prepare(sources: list[str], output_dir: str | None = None, board_size_mm: li
         return {"saved": False, "needs_corners": {
             "faces": lost, "photo_size_px": {f: [photos[f].shape[1], photos[f].shape[0]] for f in lost},
             "preview_size_px": {f: list(size) for f, (_, size) in zip(lost, shots)},
-            "how": "The board could not be told from its background. Find its four corners on the picture, scale them "
-                   "from preview_size_px to photo_size_px and call again with corners={face: [[x, y], ...]}."}}, \
+            "how": "The board's corners could not be found with certainty. Find its four corners on the picture, scale "
+                   "them from preview_size_px to photo_size_px and call again with corners={face: [[x, y], ...]}."}}, \
             [data for data, _ in shots]
 
     faces: dict[str, _Face] = {}
     marks: dict[str, dict] = {}
-    for face, src in found.items():
-        scale = _scale_of(face, scale_points or {}, length_mm, src["scale"])
-        size = board_size_mm
-        if size is None and scale is None and "front" in faces:
-            # the back of the same board: the front's size, turned if the photo is
+    scales = {f: _scale_of(f, scale_points or {}, length_mm, src["scale"]) for f, src in found.items()}
+    # a face with a scale of its own first: the other may need its size
+    for face in sorted(found, key=lambda f: (scales[f] is None, FACES.index(f))):
+        src, scale, size = found[face], scales[face], board_size_mm
+        if size is None and scale is None and faces:
+            # the other face of the same board: that one's size, turned if the photo is
             top, right, bottom, left = _edges(quads[face][0])
-            size = faces["front"].size
+            size = next(iter(faces.values())).size
             size = size if (top + bottom > left + right) == (size[0] > size[1]) else size[::-1]
         if size is None and scale is None:
             raise ToolInputError("The scale is not known: it takes board_size_mm, or scale_points and length_mm.",
@@ -428,6 +522,7 @@ def prepare(sources: list[str], output_dir: str | None = None, board_size_mm: li
         given = (landmarks or {}).get(face)
         marks[face] = named_points(given, (w, h)) if given is not None else src["landmarks"]
 
+    faces = {f: faces[f] for f in found}
     out: dict = {"saved": False, "folder": str(folder), "faces": {}, "warnings": [], "rejected": []}
     for name, face in faces.items():
         values, refused, warned = face.quality()

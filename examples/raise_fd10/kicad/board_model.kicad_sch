@@ -1,0 +1,2311 @@
+(kicad_sch
+	(version 20260306)
+	(generator "kicad_mcp")
+	(generator_version "10.0")
+	(uuid "69ea27aa-8526-526c-93c4-6ad9530b46a1")
+	(paper "A3")
+	(title_block
+		(title "board_model")
+		(comment 1 "Read from board_model.json, page 1")
+	)
+	(lib_symbols
+		(symbol "board_model:1x5_2.0_mm"
+			(pin_names
+				(offset 0.508)
+				(hide yes)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(property "Reference" "J"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Value" "1x5_2.0_mm"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(property "Description" "Drawn from a board model"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(symbol "1x5_2.0_mm_1_1"
+				(polyline
+					(pts
+						(xy 2.54 2.54)
+						(xy 10.16 2.54)
+						(xy 10.16 -7.62)
+						(xy 2.54 -7.62)
+						(xy 2.54 2.54)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(pin passive line
+					(at 0 -0 0)
+					(length 2.54)
+					(name "~"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 0 -2.54 0)
+					(length 2.54)
+					(name "~"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 0 -5.08 0)
+					(length 2.54)
+					(name "~"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 12.7 -0 180)
+					(length 2.54)
+					(name "~"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 12.7 -2.54 180)
+					(length 2.54)
+					(name "~"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "5"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+		)
+		(symbol "board_model:2x10_2.0_mm"
+			(pin_names
+				(offset 0.508)
+				(hide yes)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(property "Reference" "J"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Value" "2x10_2.0_mm"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(property "Description" "Drawn from a board model"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(symbol "2x10_2.0_mm_1_1"
+				(polyline
+					(pts
+						(xy 2.54 2.54)
+						(xy 10.16 2.54)
+						(xy 10.16 -5.08)
+						(xy 2.54 -5.08)
+						(xy 2.54 2.54)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(pin passive line
+					(at 0 -0 0)
+					(length 2.54)
+					(name "~"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 0 -2.54 0)
+					(length 2.54)
+					(name "~"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 12.7 -0 180)
+					(length 2.54)
+					(name "~"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 12.7 -2.54 180)
+					(length 2.54)
+					(name "~"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+		)
+		(symbol "board_model:3201-50"
+			(pin_names
+				(offset 0.508)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(property "Reference" "U"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Value" "3201-50"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(property "Description" "Drawn from a board model"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(symbol "3201-50_1_1"
+				(polyline
+					(pts
+						(xy 2.54 2.54)
+						(xy 15.24 2.54)
+						(xy 15.24 -5.08)
+						(xy 2.54 -5.08)
+						(xy 2.54 2.54)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(pin passive line
+					(at 0 -0 0)
+					(length 2.54)
+					(name "GND"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 0 -2.54 0)
+					(length 2.54)
+					(name "IN"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 17.78 -0 180)
+					(length 2.54)
+					(name "OUT"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+		)
+		(symbol "board_model:NUC131"
+			(pin_names
+				(offset 0.508)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(property "Reference" "U"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Value" "NUC131"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(property "Description" "Drawn from a board model"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(symbol "NUC131_1_1"
+				(polyline
+					(pts
+						(xy 3.81 2.54)
+						(xy 27.94 2.54)
+						(xy 27.94 -12.7)
+						(xy 3.81 -12.7)
+						(xy 3.81 2.54)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(pin passive line
+					(at 0 -0 0)
+					(length 3.81)
+					(name "UART1_TXD"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "9"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 0 -2.54 0)
+					(length 3.81)
+					(name "VDD"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "11"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 0 -5.08 0)
+					(length 3.81)
+					(name "VSS"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "12"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 0 -7.62 0)
+					(length 3.81)
+					(name "CAN0_RXD"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "17"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 0 -10.16 0)
+					(length 3.81)
+					(name "CAN0_TXD"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "18"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 31.75 -0 180)
+					(length 3.81)
+					(name "PC3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "21"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 31.75 -2.54 180)
+					(length 3.81)
+					(name "SWDIO"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "29"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 31.75 -5.08 180)
+					(length 3.81)
+					(name "SWCLK"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "30"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 31.75 -7.62 180)
+					(length 3.81)
+					(name "AVSS"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "31"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 31.75 -10.16 180)
+					(length 3.81)
+					(name "nRESET"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "46"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+		)
+		(symbol "board_model:SIT1044T"
+			(pin_names
+				(offset 0.508)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(property "Reference" "U"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Value" "SIT1044T"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(property "Description" "Drawn from a board model"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(symbol "SIT1044T_1_1"
+				(polyline
+					(pts
+						(xy 2.54 2.54)
+						(xy 16.51 2.54)
+						(xy 16.51 -10.16)
+						(xy 2.54 -10.16)
+						(xy 2.54 2.54)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+				(pin passive line
+					(at 0 -0 0)
+					(length 2.54)
+					(name "TXD"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "1"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 0 -2.54 0)
+					(length 2.54)
+					(name "GND"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "2"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 0 -5.08 0)
+					(length 2.54)
+					(name "VCC"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "3"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 0 -7.62 0)
+					(length 2.54)
+					(name "RXD"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "4"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 19.05 -0 180)
+					(length 2.54)
+					(name "CANL"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "6"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 19.05 -2.54 180)
+					(length 2.54)
+					(name "CANH"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "7"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+				(pin passive line
+					(at 19.05 -5.08 180)
+					(length 2.54)
+					(name "STB"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+					(number "8"
+						(effects
+							(font
+								(size 1.27 1.27)
+							)
+						)
+					)
+				)
+			)
+		)
+		(symbol "board_model:TPW4052"
+			(pin_names
+				(offset 0.508)
+				(hide yes)
+			)
+			(exclude_from_sim no)
+			(in_bom yes)
+			(on_board yes)
+			(property "Reference" "U"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Value" "TPW4052"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+				)
+			)
+			(property "Footprint" ""
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(property "Datasheet" ""
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(property "Description" "Drawn from a board model"
+				(at 0 0 0)
+				(effects
+					(font
+						(size 1.27 1.27)
+					)
+					(hide yes)
+				)
+			)
+			(symbol "TPW4052_1_1"
+				(polyline
+					(pts
+						(xy 0 -0)
+						(xy 7.62 -0)
+						(xy 7.62 -5.08)
+						(xy 0 -5.08)
+						(xy 0 -0)
+					)
+					(stroke
+						(width 0)
+						(type default)
+					)
+					(fill
+						(type none)
+					)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "board_model:NUC131")
+		(at 124.46 68.58 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "d225d89c-16c8-56da-819b-ac7e2bb2fd5b")
+		(property "Reference" "U1"
+			(at 128.27 65.405 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Value" "NUC131?"
+			(at 128.27 83.185 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Footprint" ""
+			(at 124.46 68.58 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Datasheet" ""
+			(at 124.46 68.58 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Verify" "Verify: NUC131 60%, marked \"Pocket Link B11 205GAFA 2146B1022 CHN ARM\""
+			(at 128.27 85.725 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+					(color 204 102 0 1)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Package" "LQFP-48"
+			(at 124.46 68.58 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Marking" "Pocket Link B11 205GAFA 2146B1022 CHN ARM"
+			(at 124.46 68.58 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(pin "9"
+			(uuid "05e67b13-9fa3-51f2-a792-ce31602353ec")
+		)
+		(pin "11"
+			(uuid "e9f79886-6973-5de9-82e5-69282d6aa37e")
+		)
+		(pin "12"
+			(uuid "83b912bc-9a35-5328-a0cc-33b0c7bdd2d3")
+		)
+		(pin "17"
+			(uuid "fe1086af-d650-55ed-b215-fc8e57b6a830")
+		)
+		(pin "18"
+			(uuid "b98c94b6-fc72-59b4-a616-1a71dfcb34a4")
+		)
+		(pin "21"
+			(uuid "1966eddd-d394-5118-96a7-502251811b3d")
+		)
+		(pin "29"
+			(uuid "6dd44338-a4c8-527e-aa2b-f46615762e13")
+		)
+		(pin "30"
+			(uuid "982fa050-f7c4-5c13-97b1-80b700b940ed")
+		)
+		(pin "31"
+			(uuid "12aa85dc-c78f-5c77-a4fc-b6d7302b7388")
+		)
+		(pin "46"
+			(uuid "e72b3008-ccc3-55ef-9b7c-60f8d4dba192")
+		)
+		(instances
+			(project "board_model"
+				(path "/69ea27aa-8526-526c-93c4-6ad9530b46a1"
+					(reference "U1")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "board_model:1x5_2.0_mm")
+		(at 123.19 96.52 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "9e264676-2c41-5dbd-8cc8-81ef862f0c62")
+		(property "Reference" "J3"
+			(at 125.73 93.345 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Value" "1x5 2.0 mm?"
+			(at 125.73 106.045 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Footprint" ""
+			(at 123.19 96.52 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Datasheet" ""
+			(at 123.19 96.52 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Verify" "Verify: part unknown"
+			(at 125.73 108.585 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+					(color 204 102 0 1)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Package" "1x5 2.0 mm"
+			(at 123.19 96.52 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(pin "1"
+			(uuid "3d0d830d-cb4e-53c8-a73a-f9b73af7a5b2")
+		)
+		(pin "2"
+			(uuid "0c43b0f2-8bbd-586e-99a1-03a97e8dc603")
+		)
+		(pin "3"
+			(uuid "b9c97624-0bf8-57a2-b2c4-c3b688e55305")
+		)
+		(pin "4"
+			(uuid "a99a9131-982f-5a5e-920f-729c83d05819")
+		)
+		(pin "5"
+			(uuid "a322a856-6e33-54bf-9faa-aa8267bc17af")
+		)
+		(instances
+			(project "board_model"
+				(path "/69ea27aa-8526-526c-93c4-6ad9530b46a1"
+					(reference "J3")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "board_model:SIT1044T")
+		(at 124.46 132.08 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "0ca46962-7918-5856-9b62-e2c40c21d51b")
+		(property "Reference" "U2"
+			(at 127 128.905 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Value" "SIT1044T?"
+			(at 127 144.145 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Footprint" ""
+			(at 124.46 132.08 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Datasheet" ""
+			(at 124.46 132.08 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Verify" "Verify: SIT1044T 90%, marked \"SIT1044T\""
+			(at 127 146.685 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+					(color 204 102 0 1)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Package" "SOIC-8"
+			(at 124.46 132.08 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Marking" "SIT1044T"
+			(at 124.46 132.08 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(pin "1"
+			(uuid "79923315-9264-5430-bd37-582dcac87d56")
+		)
+		(pin "2"
+			(uuid "acfa0eed-8256-57bb-bcc3-be838e3333d0")
+		)
+		(pin "3"
+			(uuid "eb4aedcd-2eeb-5607-9d4c-4c187206df0e")
+		)
+		(pin "4"
+			(uuid "d8cbf5c7-b353-5b1a-b497-b2c47f1a28ac")
+		)
+		(pin "6"
+			(uuid "e7659fe8-f0df-53f8-bee0-e5a302e0ce2d")
+		)
+		(pin "7"
+			(uuid "cf0af662-6cc7-514f-9642-64f58befebdf")
+		)
+		(pin "8"
+			(uuid "7a2bb2bd-ec1e-51bc-a278-1248e19d33c6")
+		)
+		(instances
+			(project "board_model"
+				(path "/69ea27aa-8526-526c-93c4-6ad9530b46a1"
+					(reference "U2")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "board_model:TPW4052")
+		(at 187.96 129.54 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "b4ead291-8d7d-528f-b856-1d9be4984188")
+		(property "Reference" "U3"
+			(at 187.96 128.905 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Value" "TPW4052?"
+			(at 187.96 136.525 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Footprint" ""
+			(at 187.96 129.54 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Datasheet" ""
+			(at 187.96 129.54 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Verify" "Verify: TPW4052 85%, marked \"W4052\""
+			(at 187.96 139.065 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+					(color 204 102 0 1)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Package" "TSSOP-16"
+			(at 187.96 129.54 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Marking" "W4052"
+			(at 187.96 129.54 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(instances
+			(project "board_model"
+				(path "/69ea27aa-8526-526c-93c4-6ad9530b46a1"
+					(reference "U3")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "board_model:TPW4052")
+		(at 187.96 147.32 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "671fa7db-7013-5d19-9505-0d3e89b874fb")
+		(property "Reference" "U4"
+			(at 187.96 146.685 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Value" "JRC4558D?"
+			(at 187.96 154.305 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Footprint" ""
+			(at 187.96 147.32 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Datasheet" ""
+			(at 187.96 147.32 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Verify" "Verify: JRC4558D 80%"
+			(at 187.96 156.845 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+					(color 204 102 0 1)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Package" "SOIC-8"
+			(at 187.96 147.32 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(instances
+			(project "board_model"
+				(path "/69ea27aa-8526-526c-93c4-6ad9530b46a1"
+					(reference "U4")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "board_model:TPW4052")
+		(at 187.96 165.1 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "8468220c-83e4-588c-9153-06d628adbd29")
+		(property "Reference" "U5"
+			(at 187.96 164.465 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Value" "JRC4558D?"
+			(at 187.96 172.085 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Footprint" ""
+			(at 187.96 165.1 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Datasheet" ""
+			(at 187.96 165.1 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Verify" "Verify: JRC4558D 70%"
+			(at 187.96 174.625 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+					(color 204 102 0 1)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Package" "SOIC-8"
+			(at 187.96 165.1 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(instances
+			(project "board_model"
+				(path "/69ea27aa-8526-526c-93c4-6ad9530b46a1"
+					(reference "U5")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "board_model:3201-50")
+		(at 115.57 198.12 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "0daab367-b5f6-542d-9bb6-ccf0d44f1915")
+		(property "Reference" "U6"
+			(at 118.11 194.945 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Value" "3201-50?"
+			(at 118.11 205.105 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Footprint" ""
+			(at 115.57 198.12 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Datasheet" ""
+			(at 115.57 198.12 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Verify" "Verify: 3201-50 60%, marked \"3201-50\""
+			(at 118.11 207.645 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+					(color 204 102 0 1)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Package" "SOT-89"
+			(at 115.57 198.12 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Marking" "3201-50"
+			(at 115.57 198.12 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(pin "1"
+			(uuid "26824859-17f6-5483-817b-a66a7ec61556")
+		)
+		(pin "2"
+			(uuid "4f08f8a0-d709-5923-8d67-b8085cd3382c")
+		)
+		(pin "3"
+			(uuid "df9d2fef-f8b2-5a10-89d9-13e2a8366bd0")
+		)
+		(instances
+			(project "board_model"
+				(path "/69ea27aa-8526-526c-93c4-6ad9530b46a1"
+					(reference "U6")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "board_model:TPW4052")
+		(at 110.49 215.9 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "7b153d92-9f54-52f3-8080-c605efc838e2")
+		(property "Reference" "U7"
+			(at 110.49 215.265 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Value" "78M08?"
+			(at 110.49 222.885 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Footprint" ""
+			(at 110.49 215.9 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Datasheet" ""
+			(at 110.49 215.9 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Verify" "Verify: 78M08 90%, marked \"78M08 FYAI\""
+			(at 110.49 225.425 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+					(color 204 102 0 1)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Package" "TO-252"
+			(at 110.49 215.9 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Marking" "78M08 FYAI"
+			(at 110.49 215.9 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(instances
+			(project "board_model"
+				(path "/69ea27aa-8526-526c-93c4-6ad9530b46a1"
+					(reference "U7")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "board_model:TPW4052")
+		(at 110.49 233.68 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "d3140cee-7e2e-5587-ae68-5c120ad928f3")
+		(property "Reference" "D1"
+			(at 110.49 233.045 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Value" "M7?"
+			(at 110.49 240.665 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Footprint" ""
+			(at 110.49 233.68 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Datasheet" ""
+			(at 110.49 233.68 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Verify" "Verify: M7 90%, marked \"M7\""
+			(at 110.49 243.205 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+					(color 204 102 0 1)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Package" "SMA"
+			(at 110.49 233.68 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Marking" "M7"
+			(at 110.49 233.68 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(instances
+			(project "board_model"
+				(path "/69ea27aa-8526-526c-93c4-6ad9530b46a1"
+					(reference "D1")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "board_model:2x10_2.0_mm")
+		(at 181.61 198.12 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "47e7e822-0be9-52e8-b0e4-da2367a126a0")
+		(property "Reference" "J1"
+			(at 184.15 194.945 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Value" "2x10 2.0 mm?"
+			(at 184.15 205.105 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Footprint" ""
+			(at 181.61 198.12 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Datasheet" ""
+			(at 181.61 198.12 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Verify" "Verify: part unknown"
+			(at 184.15 207.645 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+					(color 204 102 0 1)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Package" "2x10 2.0 mm"
+			(at 181.61 198.12 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(pin "1"
+			(uuid "fb852f35-ff9c-56ce-a6fc-314c13cd761a")
+		)
+		(pin "2"
+			(uuid "5df54d10-c49e-5b93-8d4b-cb66b439a74e")
+		)
+		(pin "3"
+			(uuid "55ef78d2-2a30-569c-ac45-9dff43a72bfa")
+		)
+		(pin "4"
+			(uuid "bfcb55e8-19c7-5927-8e67-ee0a57ee084e")
+		)
+		(instances
+			(project "board_model"
+				(path "/69ea27aa-8526-526c-93c4-6ad9530b46a1"
+					(reference "J1")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "board_model:TPW4052")
+		(at 176.53 215.9 0)
+		(unit 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(dnp no)
+		(uuid "3a00392a-8b94-59ba-8f1e-76e6bcb33dcf")
+		(property "Reference" "J2"
+			(at 176.53 215.265 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Value" "2x8 2.0 mm?"
+			(at 176.53 222.885 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Footprint" ""
+			(at 176.53 215.9 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Datasheet" ""
+			(at 176.53 215.9 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "Verify" "Verify: part unknown"
+			(at 176.53 225.425 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+					(color 204 102 0 1)
+				)
+				(justify left bottom)
+			)
+		)
+		(property "Package" "2x8 2.0 mm"
+			(at 176.53 215.9 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(instances
+			(project "board_model"
+				(path "/69ea27aa-8526-526c-93c4-6ad9530b46a1"
+					(reference "J2")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(label "NET_J3_1?"
+		(at 124.46 71.12 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "9a22c65f-d3b9-5e95-b2b4-cb37cdcbbc69")
+	)
+	(label "NET_U1_12?"
+		(at 124.46 73.66 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+				(color 204 102 0 1)
+			)
+			(justify right)
+		)
+		(uuid "5c763e84-53e8-5e98-81ec-fbac7af6dd3d")
+	)
+	(label "NET_U1_17"
+		(at 124.46 76.2 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "9221af4b-2fdd-5e21-b727-58a1f1ae029f")
+	)
+	(label "NET_U1_18"
+		(at 124.46 78.74 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "d97a96f7-665a-5222-a837-1f3c7be4da95")
+	)
+	(label "NET_U1_21"
+		(at 156.21 68.58 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "4d325303-5129-5e9b-a293-271b310106a5")
+	)
+	(label "NET_J3_2"
+		(at 156.21 71.12 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "d4a12c75-0bbf-56d7-abaa-3f53fef56745")
+	)
+	(label "NET_J3_4"
+		(at 156.21 73.66 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "7532986f-c217-535f-aedb-1e0a11b2c558")
+	)
+	(label "NET_J3_3"
+		(at 156.21 76.2 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "632dd71c-5590-5ec3-b28c-5dc6ab811187")
+	)
+	(label "NET_J3_5"
+		(at 156.21 78.74 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "a452b359-37d2-5f87-9473-3a2da1edfad0")
+	)
+	(label "NET_J3_1?"
+		(at 123.19 96.52 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "450b62a3-7afb-55c4-8f6e-f2d9608850ec")
+	)
+	(label "NET_J3_2"
+		(at 123.19 99.06 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "eeca9279-9cdf-5037-b18d-5f5bbb8c4110")
+	)
+	(label "NET_J3_3"
+		(at 123.19 101.6 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "fb788c02-d001-5be3-be33-03d36f8016d7")
+	)
+	(label "NET_J3_4"
+		(at 135.89 96.52 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "52eb25bd-f941-5559-b4be-82b0b9203b36")
+	)
+	(label "NET_J3_5"
+		(at 135.89 99.06 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "c65f5a9d-6e6e-5eb9-85be-acaa8579f7bb")
+	)
+	(label "NET_U1_18"
+		(at 124.46 132.08 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "73c65b9f-31d9-502a-b1d4-4e498f062f7e")
+	)
+	(label "NET_U1_12?"
+		(at 124.46 134.62 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+				(color 204 102 0 1)
+			)
+			(justify right)
+		)
+		(uuid "fe3203af-1712-51c9-94bb-d7c82b9483a3")
+	)
+	(label "NET_J3_1?"
+		(at 124.46 137.16 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "b4700e42-98b0-5537-8981-39f8187673de")
+	)
+	(label "NET_U1_17"
+		(at 124.46 139.7 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "9be4dfcf-65fb-5b7c-a7f1-68d63e619174")
+	)
+	(label "NET_J1_4"
+		(at 143.51 132.08 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "23929f09-f676-534b-8a62-62c1f82f8f84")
+	)
+	(label "NET_J1_3"
+		(at 143.51 134.62 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "52012443-0b1e-5b4e-b714-5fc00718b653")
+	)
+	(label "NET_U1_21"
+		(at 143.51 137.16 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "7ffd3b85-55d6-55e3-b554-0c4d422aedf2")
+	)
+	(label "GND"
+		(at 115.57 198.12 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "e28a4b03-445b-508a-a34b-e6b60ed3650a")
+	)
+	(label "NET_J3_1?"
+		(at 133.35 198.12 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+				(color 204 102 0 1)
+			)
+			(justify left)
+		)
+		(uuid "94f4daa1-484e-5ac1-afde-2b66c4abc1ee")
+	)
+	(label "GND"
+		(at 181.61 198.12 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "b02bfd2c-4340-56dd-bc30-87dc26556855")
+	)
+	(label "12V"
+		(at 181.61 200.66 180)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify right)
+		)
+		(uuid "863e79fb-c83f-546b-8793-b7f6d4fb3bfc")
+	)
+	(label "NET_J1_3"
+		(at 194.31 198.12 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "bbbf5d49-87d1-548a-a7ba-72b10a05ca4c")
+	)
+	(label "NET_J1_4"
+		(at 194.31 200.66 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+			)
+			(justify left)
+		)
+		(uuid "afec0d44-ce90-5104-910a-c5126ad04751")
+	)
+	(polyline
+		(pts
+			(xy 106.68 54.61)
+			(xy 218.44 54.61)
+			(xy 218.44 114.3)
+			(xy 106.68 114.3)
+			(xy 106.68 54.61)
+		)
+		(stroke
+			(width 0)
+			(type dash)
+		)
+		(uuid "de0a832e-1bbb-5066-8c76-48c76c819e1a")
+	)
+	(polyline
+		(pts
+			(xy 106.68 118.11)
+			(xy 180.34 118.11)
+			(xy 180.34 152.4)
+			(xy 106.68 152.4)
+			(xy 106.68 118.11)
+		)
+		(stroke
+			(width 0)
+			(type dash)
+		)
+		(uuid "30414f10-1833-5fe8-a756-e791d5f7bfa6")
+	)
+	(polyline
+		(pts
+			(xy 184.15 118.11)
+			(xy 236.22 118.11)
+			(xy 236.22 180.34)
+			(xy 184.15 180.34)
+			(xy 184.15 118.11)
+		)
+		(stroke
+			(width 0)
+			(type dash)
+		)
+		(uuid "93551b48-6e6e-532f-a1ee-2df6c1da5d7c")
+	)
+	(polyline
+		(pts
+			(xy 106.68 184.15)
+			(xy 168.91 184.15)
+			(xy 168.91 248.92)
+			(xy 106.68 248.92)
+			(xy 106.68 184.15)
+		)
+		(stroke
+			(width 0)
+			(type dash)
+		)
+		(uuid "a446a478-da2f-57fb-81b3-db65b0b68443")
+	)
+	(polyline
+		(pts
+			(xy 172.72 184.15)
+			(xy 213.36 184.15)
+			(xy 213.36 231.14)
+			(xy 172.72 231.14)
+			(xy 172.72 184.15)
+		)
+		(stroke
+			(width 0)
+			(type dash)
+		)
+		(uuid "90630b48-0fdc-511d-8854-d291c4b1b15c")
+	)
+	(text "MCU"
+		(exclude_from_sim no)
+		(at 107.95 58.42 0)
+		(effects
+			(font
+				(size 2.54 2.54)
+			)
+			(justify left bottom)
+		)
+		(uuid "8bb6a3b6-9706-5a57-9eb5-ae8e03875a29")
+	)
+	(text "CAN"
+		(exclude_from_sim no)
+		(at 107.95 121.92 0)
+		(effects
+			(font
+				(size 2.54 2.54)
+			)
+			(justify left bottom)
+		)
+		(uuid "bfb9b79f-e2bb-5b12-8340-9c7696686186")
+	)
+	(text "Audio"
+		(exclude_from_sim no)
+		(at 185.42 121.92 0)
+		(effects
+			(font
+				(size 2.54 2.54)
+			)
+			(justify left bottom)
+		)
+		(uuid "6b8a3d09-7895-507c-8d43-235d1ad05c16")
+	)
+	(text "Power"
+		(exclude_from_sim no)
+		(at 107.95 187.96 0)
+		(effects
+			(font
+				(size 2.54 2.54)
+			)
+			(justify left bottom)
+		)
+		(uuid "300134f9-d3e5-563f-b2b8-e63df73a865a")
+	)
+	(text "Connectors"
+		(exclude_from_sim no)
+		(at 173.99 187.96 0)
+		(effects
+			(font
+				(size 2.54 2.54)
+			)
+			(justify left bottom)
+		)
+		(uuid "4e2f2211-c94b-5a56-903d-f463f0f5158a")
+	)
+	(text "Drawn from a board model. In this colour: connections guessed from photos (net names ending in \"?\") and parts to verify. Measure them, update the model and generate again."
+		(exclude_from_sim no)
+		(at 106.68 49.53 0)
+		(effects
+			(font
+				(size 1.27 1.27)
+				(color 204 102 0 1)
+			)
+			(justify left bottom)
+		)
+		(uuid "06eed5b3-9e92-525a-9e49-fa050aadfbb9")
+	)
+	(sheet_instances
+		(path "/"
+			(page "1")
+		)
+	)
+)

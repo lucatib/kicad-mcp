@@ -1433,8 +1433,8 @@ def prepare_board_photos(sources: list[str], output_dir: str | None = None, boar
 
     `sources`: [front, back] pictures, [front] alone, or the folder of a board scan, which brings its scale
     and landmarks. The scale comes from `board_size_mm` [width, height] as the front photo shows the board,
-    or from two `scale_points` {"front": [[x, y], [x, y]]} that are `length_mm` apart. The board's corners
-    are found on a plain background; when they are not, the photo comes back with `needs_corners`: call
+    or from two `scale_points` {"front": [[x, y], [x, y]]} (or "back") that are `length_mm` apart. The
+    board's corners are found; when they are not certain, the photo comes back with `needs_corners`: call
     again with `corners` {"front": [[x, y] x 4]}. `landmarks` {"front": {"hole": [x, y]}, "back": {...}}
     line the faces up; without them the back is assumed turned over left to right. All in photo pixels.
 
@@ -1476,15 +1476,16 @@ def import_continuity_table(source: str, path: str, connector: str | None = None
     """Read a multimeter's continuity table (`source`, .md or .csv) into the board model at `path`.
 
     Columns: Position and Connected to, optionally Rest voltage and Notes (Italian headers are read too).
-    A position is REF.PIN (J1.1.3 for row 1, column 3); a bare 1.3 belongs to `connector`, or to the
-    part named in the markdown heading above the table. "Connected to" holds pins (U1.7, U2 pin 3), a net
+    A position is REF.PIN (J1.1.3 for row 1, column 3); a bare 1.3 or R1-C3 belongs to the part the
+    markdown heading above the table names, by designator or by a size only one connector has (2x10,
+    20 pin), or else to `connector`. "Connected to" holds pins (U1.7, U2 pin 3), a net
     name (GND, +3.3V), or NC for a pin measured as open; separate several with commas. Its parts must be
     in the model already (update_board_model).
 
     Measurements are confirmed facts and win over photo guesses. `conflicts` lists what disagreed: a
-    position given twice with different targets (not applied), a photo guess that was dropped, an earlier
-    measurement that was kept, a changed net name. `unresolved` lists the rows that could not be used and
-    why. Show both to the user. If the measurements join two net names, nothing is written.
+    position given twice with different targets (not applied), a photo guess that was dropped because the
+    pin is open or on another named net, an earlier measurement that was kept, a changed net name. `unresolved` lists the rows that could not be used and
+    why. Show both to the user. `not_measured` lists the rows still empty. If the measurements join two net names, nothing is written.
     """
     from . import continuity  # noqa: PLC0415
     return continuity.import_table(source, path, connector)

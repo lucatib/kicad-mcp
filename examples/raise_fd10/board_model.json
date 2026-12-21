@@ -1,0 +1,512 @@
+{
+  "schema": 1,
+  "board": {
+    "name": "Raise RZ-FD10 CAN box (FD_NE(L)05)",
+    "outline_mm": [
+      39.24,
+      65.82
+    ],
+    "scale_mm_per_px": {
+      "front.png": 0.02835,
+      "back.png": 0.04174
+    }
+  },
+  "parts": [
+    {
+      "ref": "U1",
+      "package": "LQFP-48",
+      "position_mm": [
+        18.9,
+        37.1
+      ],
+      "side": "front",
+      "marking_raw": "Pocket Link B11 205GAFA 2146B1022 CHN ARM",
+      "function": "MCU",
+      "confirmed_mpn": null,
+      "candidates": [
+        {
+          "mpn": "NUC131",
+          "description": "Nuvoton Cortex-M0 with CAN, pinout matches the SWD header",
+          "confidence": 0.6
+        }
+      ]
+    },
+    {
+      "ref": "U2",
+      "package": "SOIC-8",
+      "position_mm": [
+        27.5,
+        16.7
+      ],
+      "side": "front",
+      "marking_raw": "SIT1044T",
+      "function": "CAN",
+      "confirmed_mpn": null,
+      "candidates": [
+        {
+          "mpn": "SIT1044T",
+          "description": "CAN transceiver with standby",
+          "confidence": 0.9
+        }
+      ]
+    },
+    {
+      "ref": "U3",
+      "package": "TSSOP-16",
+      "position_mm": [
+        35.7,
+        42.5
+      ],
+      "side": "front",
+      "marking_raw": "W4052",
+      "function": "Audio",
+      "confirmed_mpn": null,
+      "candidates": [
+        {
+          "mpn": "TPW4052",
+          "description": "dual 4:1 analog switch",
+          "confidence": 0.85
+        }
+      ]
+    },
+    {
+      "ref": "U4",
+      "package": "SOIC-8",
+      "position_mm": [
+        13.4,
+        52.1
+      ],
+      "side": "front",
+      "marking_raw": "",
+      "function": "Audio",
+      "confirmed_mpn": null,
+      "candidates": [
+        {
+          "mpn": "JRC4558D",
+          "description": "dual op amp, read on another photo",
+          "confidence": 0.8
+        }
+      ]
+    },
+    {
+      "ref": "U5",
+      "package": "SOIC-8",
+      "position_mm": [
+        27,
+        52.5
+      ],
+      "side": "front",
+      "marking_raw": "",
+      "function": "Audio",
+      "confirmed_mpn": null,
+      "candidates": [
+        {
+          "mpn": "JRC4558D",
+          "description": "dual op amp, read on another photo",
+          "confidence": 0.7
+        }
+      ]
+    },
+    {
+      "ref": "U6",
+      "package": "SOT-89",
+      "position_mm": [
+        36.4,
+        29
+      ],
+      "side": "front",
+      "marking_raw": "3201-50",
+      "function": "Power",
+      "confirmed_mpn": null,
+      "candidates": [
+        {
+          "mpn": "3201-50",
+          "description": "5 V LDO",
+          "confidence": 0.6
+        }
+      ]
+    },
+    {
+      "ref": "U7",
+      "package": "TO-252",
+      "position_mm": [
+        15.6,
+        53
+      ],
+      "side": "back",
+      "marking_raw": "78M08 FYAI",
+      "function": "Power",
+      "confirmed_mpn": null,
+      "candidates": [
+        {
+          "mpn": "78M08",
+          "description": "8 V regulator",
+          "confidence": 0.9
+        }
+      ]
+    },
+    {
+      "ref": "D1",
+      "package": "SMA",
+      "position_mm": [
+        35.5,
+        6.2
+      ],
+      "side": "front",
+      "marking_raw": "M7",
+      "function": "Power",
+      "confirmed_mpn": null,
+      "candidates": [
+        {
+          "mpn": "M7",
+          "description": "1 A rectifier",
+          "confidence": 0.9
+        }
+      ]
+    },
+    {
+      "ref": "J1",
+      "package": "2x10 2.0 mm",
+      "position_mm": [
+        19.7,
+        6.5
+      ],
+      "side": "front",
+      "marking_raw": "",
+      "function": "Connectors",
+      "confirmed_mpn": null,
+      "candidates": []
+    },
+    {
+      "ref": "J2",
+      "package": "2x8 2.0 mm",
+      "position_mm": [
+        19.7,
+        61
+      ],
+      "side": "front",
+      "marking_raw": "",
+      "function": "Connectors",
+      "confirmed_mpn": null,
+      "candidates": []
+    },
+    {
+      "ref": "J3",
+      "package": "1x5 2.0 mm",
+      "position_mm": [
+        18.4,
+        46.9
+      ],
+      "side": "front",
+      "marking_raw": "",
+      "function": "MCU",
+      "confirmed_mpn": null,
+      "candidates": []
+    }
+  ],
+  "pins": [
+    {
+      "ref": "U1",
+      "pin": "9",
+      "name": "UART1_TXD",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "pin": "11",
+      "name": "VDD",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "pin": "12",
+      "name": "VSS",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "pin": "17",
+      "name": "CAN0_RXD",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "pin": "18",
+      "name": "CAN0_TXD",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "pin": "21",
+      "name": "PC3",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "pin": "29",
+      "name": "SWDIO",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "pin": "30",
+      "name": "SWCLK",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "pin": "31",
+      "name": "AVSS",
+      "net": null
+    },
+    {
+      "ref": "U1",
+      "pin": "46",
+      "name": "nRESET",
+      "net": null
+    },
+    {
+      "ref": "U2",
+      "pin": "1",
+      "name": "TXD",
+      "net": null
+    },
+    {
+      "ref": "U2",
+      "pin": "2",
+      "name": "GND",
+      "net": null
+    },
+    {
+      "ref": "U2",
+      "pin": "3",
+      "name": "VCC",
+      "net": null
+    },
+    {
+      "ref": "U2",
+      "pin": "4",
+      "name": "RXD",
+      "net": null
+    },
+    {
+      "ref": "U2",
+      "pin": "6",
+      "name": "CANL",
+      "net": null
+    },
+    {
+      "ref": "U2",
+      "pin": "7",
+      "name": "CANH",
+      "net": null
+    },
+    {
+      "ref": "U2",
+      "pin": "8",
+      "name": "STB",
+      "net": null
+    },
+    {
+      "ref": "U6",
+      "pin": "1",
+      "name": "GND",
+      "net": "GND"
+    },
+    {
+      "ref": "U6",
+      "pin": "2",
+      "name": "IN",
+      "net": null
+    },
+    {
+      "ref": "U6",
+      "pin": "3",
+      "name": "OUT",
+      "net": null
+    },
+    {
+      "ref": "J3",
+      "pin": "1",
+      "name": "",
+      "net": null
+    },
+    {
+      "ref": "J3",
+      "pin": "2",
+      "name": "",
+      "net": null
+    },
+    {
+      "ref": "J3",
+      "pin": "3",
+      "name": "",
+      "net": null
+    },
+    {
+      "ref": "J3",
+      "pin": "4",
+      "name": "",
+      "net": null
+    },
+    {
+      "ref": "J3",
+      "pin": "5",
+      "name": "",
+      "net": null
+    },
+    {
+      "ref": "J1",
+      "pin": "1",
+      "name": "",
+      "net": "GND"
+    },
+    {
+      "ref": "J1",
+      "pin": "2",
+      "name": "",
+      "net": "12V"
+    },
+    {
+      "ref": "J1",
+      "pin": "3",
+      "name": "",
+      "net": null
+    },
+    {
+      "ref": "J1",
+      "pin": "4",
+      "name": "",
+      "net": null
+    }
+  ],
+  "connections": [
+    {
+      "a": "U6.3",
+      "b": "J3.1",
+      "source": "photo",
+      "confidence": 0.6,
+      "evidence": {
+        "photo": "front.jpg"
+      },
+      "status": "hypothesis"
+    },
+    {
+      "a": "U1.12",
+      "b": "U2.2",
+      "source": "photo",
+      "confidence": 0.5,
+      "evidence": {
+        "photo": "front.jpg"
+      },
+      "status": "hypothesis"
+    },
+    {
+      "a": "J3.1",
+      "b": "U1.11",
+      "source": "continuity",
+      "status": "confirmed"
+    },
+    {
+      "a": "J3.2",
+      "b": "U1.29",
+      "source": "continuity",
+      "status": "confirmed"
+    },
+    {
+      "a": "J3.3",
+      "b": "U1.31",
+      "source": "continuity",
+      "status": "confirmed"
+    },
+    {
+      "a": "J3.4",
+      "b": "U1.30",
+      "source": "continuity",
+      "status": "confirmed"
+    },
+    {
+      "a": "J3.5",
+      "b": "U1.46",
+      "source": "continuity",
+      "status": "confirmed"
+    },
+    {
+      "a": "U1.17",
+      "b": "U2.4",
+      "source": "continuity",
+      "status": "confirmed"
+    },
+    {
+      "a": "U1.18",
+      "b": "U2.1",
+      "source": "continuity",
+      "status": "confirmed"
+    },
+    {
+      "a": "J1.3",
+      "b": "U2.7",
+      "source": "continuity",
+      "status": "confirmed"
+    },
+    {
+      "a": "J1.4",
+      "b": "U2.6",
+      "source": "continuity",
+      "status": "confirmed"
+    },
+    {
+      "a": "U2.3",
+      "b": "J3.1",
+      "source": "continuity",
+      "status": "confirmed"
+    },
+    {
+      "a": "U2.8",
+      "b": "U1.21",
+      "source": "continuity",
+      "status": "confirmed"
+    },
+    {
+      "a": "J1.1",
+      "b": "U6.1",
+      "source": "continuity",
+      "status": "confirmed"
+    }
+  ],
+  "notes": [
+    {
+      "text": "J1.16 (serial) does not ring with any MCU pin"
+    },
+    {
+      "text": "J1.2 is the 12 V input: series diode, then 100 uF to ground"
+    },
+    {
+      "text": "The markings of U2, U3, U4 and U5 were read on close-ups that are not in this example"
+    },
+    {
+      "text": "J3.1: 5 V"
+    },
+    {
+      "text": "J3.2: SWDIO"
+    },
+    {
+      "text": "J3.3: ground"
+    },
+    {
+      "text": "J3.4: SWCLK"
+    },
+    {
+      "text": "J3.5: nRESET"
+    },
+    {
+      "text": "J1.3: CANH"
+    },
+    {
+      "text": "J1.4: CANL"
+    },
+    {
+      "text": "U2.8: standby"
+    }
+  ]
+}

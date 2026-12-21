@@ -32,6 +32,9 @@ _TARGETS = re.compile(r"[,;]|<br\s*/?>|\s+(?:and|e)\s+", re.I)
 _SUPPLY_REF = r"(?!V(?:CC|DD|EE|SS|BAT|IN|BUS|OUT|REF))"
 _FOREIGN = re.compile(rf"^{_SUPPLY_REF}([A-Za-z]{{1,3}}\d+[A-Za-z]?)[.\-:/ ]\s*(?:pin\s*)?\w", re.I)
 _NET = re.compile(r"^[\w+\-./#~]+$")
+_ROW_COLUMN = re.compile(r"^(?:R|row|riga)\s*(\d+)[\s.\-:/,]*(?:C|col|column|colonna)\s*(\d+)$", re.I)
+_SIZE = re.compile(r"(?<![\d.,])(\d+)\s*[x×]\s*(\d+)(?!\d|[.,]\d)")
+_PIN_COUNT = re.compile(r"(?<!\w)(\d+)[\s-]*(?:pin|pins|way|holes?|poli|fori|contatti)(?!\w)", re.I)
 _VOLTS = re.compile(r"^[~≈]?\s*([+-]?\d+(?:[.,]\d+)?)\s*(m?)V?$", re.I)
 
 
@@ -143,11 +146,15 @@ def _endpoint(text: str, refs: set[str]) -> str | None:
 
 
 def _position(text: str, refs: set[str], connector: str | None) -> str:
+    cell = _ROW_COLUMN.match(text)
+    if cell:
+        text = f"{cell[1]}.{cell[2]}"
     end = _endpoint(text, refs)
     if end:
         return end
     if not connector:
-        raise _Unusable("no part named: write e.g. J1.1.3, or pass `connector`")
+        raise _Unusable("no part named: write e.g. J1.1.3, name the connector in the table's heading, or pass "
+                        "`connector`")
     if not text or re.search(r"\s", text):
         raise _Unusable(f"{text!r} is not a position")
     return f"{connector}.{text}"
@@ -158,7 +165,7 @@ def _reading(text: str, refs: set[str]) -> tuple[set[str], set[str], bool, list[
     if text.lower() in OPEN:
         return set(), set(), True, []
     if text.lower() in UNREAD:
-        return set(), set(), False, ["not measured yet"]
+        return set(), set(), False, []
     pins, nets, reasons = set(), set(), []
     for item in filter(None, (_clean(t) for t in _TARGETS.split(text))):
         try:
@@ -179,29 +186,50 @@ def _reading(text: str, refs: set[str]) -> tuple[set[str], set[str], bool, list[
     return pins, nets, False, reasons
 
 
-def _heading_connector(heading: str, refs: set[str]) -> str | None:
-    named = [r for r in refs if re.search(rf"(?<!\w){re.escape(r)}(?!\w)", heading, re.I)]
-    return named[0] if len(named) == 1 else None
+def _heading_connector(heading: str, parts: list[dict]) -> str | None:
+    """The one part a heading names, or else the one connector of the size it gives: 2x10, or 20 pins."""
+    named = [p["ref"] for p in parts if re.search(rf"(?<!\w){re.escape(p['ref'])}(?!\w)", heading, re.I)]
+    if named:
+        return named[0] if len(named) == 1 else None
+    sizes = {p["ref"]: (int(m[1]), int(m[2])) for p in parts
+             if re.match(r"(J|P|CN|CON|X)\d", p["ref"], re.I) and (m := _SIZE.search(p.get("package") or ""))}
+    size, count = _SIZE.search(heading), _PIN_COUNT.search(heading)
+    if size:
+        found = [r for r, s in sizes.items() if sorted(s) == sorted((int(size[1]), int(size[2])))]
+    elif count:
+        found = [r for r, (a, b) in sizes.items() if a * b == int(count[1])]
+    else:
+        return None
+    return found[0] if len(found) == 1 else None
 
 
 # --- into the model ------------------------------------------------------------------
 
 
-def _collect(rows: list[dict], refs: set[str], connector: str | None):
-    """Readings by position, plus the conflicts and unusable rows found on the way."""
+def _collect(rows: list[dict], parts: list[dict], connector: str | None):
+    """Readings by position, plus the conflicts, unusable rows and rows still to measure found on the way."""
+    refs = {p["ref"] for p in parts}
     readings: dict[str, dict] = {}
-    conflicts, unresolved = [], []
+    conflicts, unresolved, not_measured = [], [], []
+    owner = {h: _heading_connector(h, parts) for h in {r["heading"] for r in rows}}
+    unnamed = [h for h, ref in owner.items() if ref is None]
     for row in rows:
+        unread = row["target"].lower() in UNREAD
+        if unread and row["voltage"].lower() in UNREAD and not row["note"]:
+            not_measured.append(row["position"])
+            continue
         def skip(reason: str, row=row) -> None:
             unresolved.append({"position": row["position"], "connected_to": row["target"], "reason": reason})
         try:
-            at = _position(row["position"], refs, connector or _heading_connector(row["heading"], refs))
+            at = _position(row["position"], refs, owner[row["heading"]] or (connector if len(unnamed) == 1 else None))
         except _Unusable as exc:
             skip(str(exc))
             continue
         if row["overflow"]:
             skip("the row has more cells than the header: quote a cell that holds the separator")
             continue
+        if unread:
+            not_measured.append(row["position"])  # its voltage and note still count
         pins, nets, is_open, reasons = _reading(row["target"], refs)
         if at in pins:
             pins.discard(at)
@@ -227,7 +255,7 @@ def _collect(rows: list[dict], refs: set[str], connector: str | None):
                               "message": "the table gives this position different targets; neither was applied: "
                                          "measure it again"})
             del readings[at]
-    return readings, conflicts, unresolved
+    return readings, conflicts, unresolved, not_measured
 
 
 def _apply(model: dict, readings: dict[str, dict], conflicts: list[dict]) -> int:
@@ -312,12 +340,17 @@ def _apply(model: dict, readings: dict[str, dict], conflicts: list[dict]) -> int
 
 
 def _drop_guesses(model: dict, applied: dict, pins: dict, conflicts: list[dict], note) -> None:
-    """Photo guesses on a measured position that the measurements do not bear out.
+    """Photo guesses on a measured position that the measurements contradict.
 
-    Only the positions of the table count: a pin that is just somebody's target
-    was not probed for everything it reaches.
+    A row says what the pin reaches, not everything it reaches, so another pin
+    on the same net is no contradiction. A pin measured as open is, and so are
+    two different net names.
     """
     group = {p: i for i, g in enumerate(board_model._groups(model, confirmed_only=True)) for p in g}
+    called: dict[int, set[str]] = {}
+    for end, i in group.items():
+        if pins.get(end, {}).get("net"):
+            called.setdefault(i, set()).add(pins[end]["net"])
     for c in list(model["connections"]):
         if c["status"] == "confirmed":
             continue
@@ -325,9 +358,8 @@ def _drop_guesses(model: dict, applied: dict, pins: dict, conflicts: list[dict],
             r = applied.get(at)
             if r is None or not (r["pins"] or r["nets"] or r["open"]) or group[at] == group[other]:
                 continue
-            net = pins.get(other, {}).get("net")
-            if r["nets"] and (net in r["nets"] or (net is None and not r["pins"])):
-                continue  # the same net by name, or a pin the reading says nothing about
+            if not r["open"] and len(called.get(group[at], set()) | called.get(group[other], set())) < 2:
+                continue
             said = ", ".join(t for t in r["texts"] if t)
             conflicts.append({"kind": "photo_against_tester", "position": at, "photo": other, "table": r["texts"],
                               "message": "the photo guess was dropped: the tester found something else"})
@@ -345,11 +377,11 @@ def import_table(source: str, path: str, connector: str | None = None) -> dict:
         if connector is not None and connector not in refs:
             raise ToolInputError(f"No part {connector!r} in the model.",
                                  remedy="Add the connector with update_board_model first.")
-        readings, conflicts, unresolved = _collect(rows, refs, connector)
+        readings, conflicts, unresolved, not_measured = _collect(rows, model["parts"], connector)
         confirmed = _apply(model, readings, conflicts)
         errors, warnings = board_model.problems(model)
         out = {"saved": not errors, "path": str(p), "rows": len(rows), "conflicts": conflicts,
-               "unresolved": unresolved, "warnings": warnings}
+               "unresolved": unresolved, "not_measured": not_measured, "warnings": warnings}
         if errors:
             return {**out, "errors": errors, "next": "Nothing was written: the measurements contradict each other or "
                                                      "the model. Correct the table or the model, then import again."}

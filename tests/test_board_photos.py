@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -75,6 +76,54 @@ def test_the_board_is_found_made_square_and_scaled(photos, tmp_path):
     assert len(images) == 1
 
 
+def wood(quad=QUAD, board_img=None):
+    """The board on a wooden table, a pale connector and its cable over two edges, a buzzer over a third."""
+    rng = np.random.default_rng(5)
+    img = np.full((1700, 2400, 3), (120, 170, 215), np.uint8)
+    for x in range(0, 2400, 300):
+        cv2.line(img, (x, 0), (x + 90, 1700), (60, 100, 150), 5)
+    img = np.clip(img + rng.normal(0, 6, img.shape), 0, 255).astype(np.uint8)
+    photo = shoot(board() if board_img is None else board_img, quad, background=(0, 0, 0))
+    inside = cv2.fillPoly(np.zeros((1700, 2400), np.uint8), [np.int32(quad)], 1) > 0
+    img[inside] = photo[inside]
+    for x0, x1, y0, y1 in ((900, 1500, 0, 480), (1000, 1400, 1250, 1700)):
+        cv2.rectangle(img, (x0, y0), (x1, y1), (190, 215, 230), -1)
+    cv2.circle(img, (430, 850), 150, (25, 25, 25), -1)
+    return img
+
+
+def test_the_corners_are_found_under_connectors_and_on_a_wooden_table():
+    found = board_photos.find_corners(wood())
+    assert found is not None and np.allclose(found, QUAD, atol=8)
+
+
+def test_a_board_with_cut_corners_is_measured_to_where_its_edges_meet():
+    img = wood()
+    for (x, y), dx, dy in zip(QUAD, (1, -1, -1, 1), (1, 1, -1, -1)):
+        cv2.fillPoly(img, [np.int32([[x - 9 * dx, y - 9 * dy], [x + 45 * dx, y - 9 * dy], [x - 9 * dx, y + 45 * dy]])],
+                     (120, 170, 215))
+    found = board_photos.find_corners(img)
+    assert found is not None and np.allclose(found, QUAD, atol=8)
+
+
+@pytest.mark.parametrize("centre, axes", [((1950, 420), (500, 230)), ((500, 1300), (350, 350)),
+                                          ((2050, 850), (300, 650))])
+def test_a_board_with_a_corner_or_an_edge_out_of_sight_gives_no_corners(centre, axes):
+    img = wood()
+    cv2.ellipse(img, centre, axes, 20, 0, 360, (140, 150, 220), -1)
+    assert board_photos.find_corners(img) is None
+
+
+def test_corners_found_that_do_not_fit_the_size_are_asked_for(tmp_path):
+    """Half the board covered along a straight line looks like a smaller board."""
+    img = wood()
+    cv2.rectangle(img, (300, 200), (1000, 1500), (140, 150, 220), -1)
+    p = tmp_path / "half.png"
+    cv2.imwrite(str(p), img)
+    out, _ = prepare([str(p)], tmp_path)
+    assert out["saved"] is False and out["needs_corners"]["faces"] == ["front"]
+
+
 def test_corners_given_are_used(photos, tmp_path):
     out, _ = prepare(photos[:1], tmp_path, corners={"front": [QUAD[2], QUAD[0], QUAD[3], QUAD[1]]})  # any order
     front = out["faces"]["front"]
@@ -87,6 +136,14 @@ def test_scale_points_give_the_size_when_it_is_not_known(photos, tmp_path):
     assert out["faces"]["front"]["size_mm"] == pytest.approx([W, H], rel=0.03)
     with pytest.raises(ToolInputError, match="board_size_mm"):
         prepare(photos[:1], tmp_path / "x", board_size_mm=None)
+
+
+def test_the_scale_can_be_given_on_the_back_alone(photos, tmp_path):
+    out, _ = prepare(photos, tmp_path, board_size_mm=None, length_mm=52,
+                     scale_points={"back": [seen(4, 20, True), seen(56, 20, True)]})
+    assert list(out["faces"]) == ["front", "back"]
+    for face in out["faces"].values():
+        assert face["size_mm"] == pytest.approx([W, H], rel=0.03)
 
 
 def test_the_back_is_lined_up_by_landmarks(photos, tmp_path):
@@ -236,3 +293,22 @@ def test_the_server_offers_it(photos, tmp_path):
     from kicad_mcp import server
     out = server.prepare_board_photos(photos, str(tmp_path / "o"), board_size_mm=[W, H])
     assert out[0]["saved"] and len(out) == 3  # the report and a picture of each face
+
+
+def test_a_real_board_goes_from_photos_to_a_model(tmp_path):
+    """examples/raise_fd10: a phone's photos on a wooden table, connectors over two edges, glare on a corner."""
+    example = Path(__file__).parents[1] / "examples" / "raise_fd10"
+    out, _ = board_photos.prepare([str(example / "front.jpg"), str(example / "back.jpg")], str(tmp_path / "out"),
+                                  scale_points={"back": [[500, 424], [934, 427]]}, length_mm=18,
+                                  path=str(example / "board_model.json"))
+    # placed by hand on the photos
+    by_hand = {"front": [[301, 205], [1721, 274], [1703, 2498], [368, 2609]],
+               "back": [[243, 235], [1192, 257], [1163, 1821], [236, 1821]]}
+    for face, corners in by_hand.items():
+        assert np.allclose(out["faces"][face]["corners"]["px"], corners, atol=12)  # a third of a mm
+        assert out["faces"][face]["size_mm"] == pytest.approx([39.2, 65.8], abs=0.3)
+    assert out["saved"] and out["warnings"] == ["no landmarks shared by the two faces: the back is taken as turned "
+                                                "over left-right; check a hole on back-through-front.png, or give "
+                                                "landmarks"]
+    assert len([t for t in out["tiles"] if t.get("ref")]) == 11
+    assert board_model.check_file(str(example / "board_model.json"))["errors"] == []
