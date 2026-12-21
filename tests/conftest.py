@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -12,6 +14,28 @@ import pytest
 # OpenBLAS reserves ~30 MB per core in every process that imports numpy, and
 # nothing here does linear algebra. Read when numpy loads, so set before that.
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
+
+def _open_no_windows() -> None:
+    """Hide the console of everything the suite starts on Windows.
+
+    On KiCad's pythonw.exe this process has no console to share, so each of
+    xdist's workers and every ffmpeg, git or kicad-cli a test runs would open a
+    window of its own in front of the developer's work.
+    """
+    start = subprocess.Popen.__init__
+
+    @functools.wraps(start)
+    def hidden(self, *args, creationflags=0, **kwargs):
+        if not creationflags & (subprocess.CREATE_NEW_CONSOLE | subprocess.DETACHED_PROCESS):
+            creationflags |= subprocess.CREATE_NO_WINDOW
+        start(self, *args, creationflags=creationflags, **kwargs)
+
+    subprocess.Popen.__init__ = hidden
+
+
+if os.name == "nt":
+    _open_no_windows()
 
 #: The stock libraries the tests' sheets and boards use. A part from a library
 #: missing here gets a "library not found" warning from ERC or DRC.

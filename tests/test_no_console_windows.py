@@ -9,7 +9,11 @@ someone's desktop.
 from __future__ import annotations
 
 import ast
+import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "kicad_mcp"
 LAUNCHERS = {"run", "Popen", "call", "check_call", "check_output"}
@@ -38,3 +42,18 @@ def test_no_shell_launchers():
     for path in sorted(SRC.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
         assert "os.system(" not in text and "os.startfile(" not in text, path.name
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows opens console windows")
+@pytest.mark.parametrize("asked", [0, subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == "win32" else 0])
+def test_what_the_tests_start_opens_no_window_either(monkeypatch, asked):
+    """pytest's own workers, and the ffmpeg, git and kicad-cli the tests run, on the developer's screen."""
+    seen = []
+
+    def create(*args):
+        seen.append(args[5])  # dwCreationFlags; nothing is started
+        raise OSError("not started")
+    monkeypatch.setattr(subprocess._winapi, "CreateProcess", create)
+    with pytest.raises(OSError, match="not started"):
+        subprocess.Popen(["ffmpeg"], creationflags=asked)
+    assert seen == [asked | subprocess.CREATE_NO_WINDOW]
