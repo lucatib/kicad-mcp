@@ -15,7 +15,7 @@ Ask for a result, for example:
 
 ## Tools
 
-**152 tools in 12 categories.** Each category links to its tools
+**153 tools in 12 categories.** Each category links to its tools
 below. `search_tools` searches them from the client.
 
 | Category | Tools | Groups |
@@ -31,7 +31,7 @@ below. `search_tools` searches them from the client.
 | [Manufacturing and export](#manufacturing-and-export) | 9 | Production package (3), Single exports (6) |
 | [Import](#import) | 5 | CAD files (2), PDFs and pictures (3) |
 | [Firmware](#firmware) | 5 | Pinouts (4), Test programs (1) |
-| [Undocumented boards](#undocumented-boards) | 8 | Phone photographs (6), Board model (2) |
+| [Undocumented boards](#undocumented-boards) | 9 | Phone photographs (6), Board model (3) |
 
 Also four prompts (`new_board`, `design_review`, `prepare_fabrication`,
 `cost_bom`) and four resources (`kicad://status`, `kicad://templates`,
@@ -218,10 +218,10 @@ More: [Firmware](https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-pe
 
 ### Undocumented boards
 
-8 tools. Photograph a real board and record its parts and connections.
+9 tools. Photograph a real board and record its parts and connections.
 
 - **Phone photographs (6):** `board_scan_guide`, `start_board_scan`, `board_scan_status`, `capture_board_face`, `review_board_face`, `stop_board_scan`
-- **Board model (2):** `update_board_model`, `check_board_model`
+- **Board model (3):** `update_board_model`, `import_continuity_table`, `check_board_model`
 
 More: [Undocumented boards](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md)
 

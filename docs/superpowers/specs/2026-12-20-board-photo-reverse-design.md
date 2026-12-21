@@ -2,6 +2,7 @@
 
 Status: the board model and its validation are implemented in
 `src/kicad_mcp/board_model.py` (tools `update_board_model`, `check_board_model`),
+the continuity table in `src/kicad_mcp/continuity.py` (`import_continuity_table`),
 and live capture in `src/kicad_mcp/board_scan.py`. The rest is a draft; its names
 and module paths are proposals.
 
@@ -78,7 +79,10 @@ no connection supports, more than two layers. A model with errors is not written
 Input: the table and the model path. Accepted columns: position, connected to,
 rest voltage, notes. Output: updated model, a list of `conflicts` (photo against
 tester), `unresolved` positions, and `confirmed_count`. A position written twice
-with different targets is a conflict.
+with different targets is a conflict, and neither is applied. Markdown and CSV
+are both read. A photo hypothesis on a measured position is dropped, with a note,
+unless the measurements bear it out; positions that name the same net are joined;
+`NC` marks a pin as open; an earlier measurement that disagrees is kept.
 
 ### `generate_schematic_from_model`
 
@@ -117,7 +121,7 @@ count and refuses to continue if more than two are suspected.
 ## Implementation order
 
 1. Board model and its validation (done).
-2. `import_continuity_table` and `generate_schematic_from_model` (deterministic, testable).
+2. `import_continuity_table` (done) and `generate_schematic_from_model` (deterministic, testable).
 3. `prepare_board_photos`.
 4. Live photographic scanning (done; macOS and Linux acceptance runs open).
 5. `propose_connections_from_photo`.
@@ -136,5 +140,4 @@ count and refuses to continue if more than two are suspected.
 
 - Photo quality limits to enforce on input.
 - Alignment of the two faces on boards with few through-holes.
-- Table format: markdown, CSV or both.
 - Whether the model should be a KiCad project file instead of a separate JSON.

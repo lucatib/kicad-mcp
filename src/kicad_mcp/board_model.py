@@ -28,7 +28,9 @@ SHAPE = {
                "side": "front or back", "rotation": "degrees", "marking_raw": "the marking exactly as read",
                "candidates": [{"mpn": "part number", "description": "text", "confidence": "0 to 1"}],
                "confirmed_mpn": "the part number once certain, else null"}],
-    "pins": [{"ref": "U1", "pin": "7", "name": "pin name or empty", "net": "net name, or null if unknown"}],
+    "pins": [{"ref": "U1", "pin": "7", "name": "pin name or empty", "net": "net name, or null if unknown",
+              "rest_voltage_v": "volts measured at rest, optional",
+              "no_connect": "true once measured as connected to nothing"}],
     "connections": [{"a": "U1.7", "b": "J1.1.3 (connector.row.column)", "source": "photo or continuity",
                      "status": "confirmed or hypothesis (default: by source; a photo cannot confirm)",
                      "confidence": "0 to 1", "evidence": {"photo": "file name", "box": "[x0, y0, x1, y1] pixels"}}],
@@ -136,6 +138,8 @@ def _pin(row, where, want, fields) -> None:
     want(_text(row.get("pin")), where, "'pin' must be the pin's number, as text")
     want(isinstance(row.get("name", ""), str), where, "'name' must be text")
     want(row.get("net") is None or _text(row["net"]), where, "'net' must be a net name or null")
+    want(row.get("rest_voltage_v") is None or _number(row["rest_voltage_v"]), where, "'rest_voltage_v' must be volts")
+    want(isinstance(row.get("no_connect", False), bool), where, "'no_connect' must be true or false")
 
 
 def _connection(row, where, want, fields) -> None:
@@ -195,6 +199,15 @@ def problems(model) -> tuple[list[dict], list[dict]]:
     if errors:
         return errors, warnings
 
+    for p in model.get("pins", []):
+        key = f"{p['ref']}.{p['pin']}"
+        joined = [c for c in model.get("connections", []) if p.get("no_connect") and key in (c["a"], c["b"])]
+        if joined:
+            measured = any(c["status"] == "confirmed" for c in joined)
+            (errors if measured else warnings).append(
+                {"kind": "open_pin_connected", "where": key,
+                 "message": "the pin was measured as connected to nothing, yet a "
+                            + ("measurement" if measured else "hypothesis") + " connects it"})
     names = {f"{p['ref']}.{p['pin']}": p["net"] for p in model.get("pins", []) if p.get("net")}
     reported = []
     for group in _groups(model, confirmed_only=True):
@@ -294,6 +307,27 @@ def _read(p: Path) -> dict:
     return model
 
 
+def _open(path: str) -> tuple[Path, dict]:
+    """An existing model, sound enough to change."""
+    p = _file(path)
+    if not p.is_file():
+        raise ToolInputError(f"No board model at {p}.", remedy="Create it with update_board_model.")
+    model = _read(p)
+    broken = _structure(model)
+    if broken:
+        raise ToolInputError(f"{p.name} has errors, so it cannot be updated: "
+                             + "; ".join(f"{e['where']} {e['message']}" for e in broken[:5]),
+                             remedy="Fix the file by hand, or start a new model.")
+    for k in _LISTS:
+        model.setdefault(k, [])
+    return p, model
+
+
+def _save(p: Path, model: dict) -> None:
+    p.parent.mkdir(parents=True, exist_ok=True)
+    _write_atomic(p, (json.dumps(model, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"))
+
+
 def check_file(path: str) -> dict:
     """The model's problems, nets, and the hypotheses to measure, least certain first."""
     p = _file(path)
@@ -315,14 +349,7 @@ def update(path: str, changes: dict | None = None, remove: list[str] | None = No
     p = _file(path)
     with _LOCK:
         new = not p.is_file()
-        model = {"schema": SCHEMA, "board": {}, **{k: [] for k in _LISTS}} if new else _read(p)
-        broken = _structure(model)
-        if broken:
-            raise ToolInputError(f"{p.name} has errors, so it cannot be updated: "
-                                 + "; ".join(f"{e['where']} {e['message']}" for e in broken[:5]),
-                                 remedy="Fix the file by hand, or start a new model.")
-        for k in _LISTS:
-            model.setdefault(k, [])
+        model = {"schema": SCHEMA, "board": {}, **{k: [] for k in _LISTS}} if new else _open(path)[1]
         removed = _remove(model, remove or [])
         changes = _normal(copy.deepcopy(changes if changes is not None else {}))
         errors = _structure({"schema": SCHEMA, **changes} if isinstance(changes, dict) else changes)
@@ -333,8 +360,7 @@ def update(path: str, changes: dict | None = None, remove: list[str] | None = No
             errors, warnings = problems(model)
         if errors:
             return {"saved": False, "path": str(p), "errors": errors, "warnings": warnings, "shape": SHAPE}
-        p.parent.mkdir(parents=True, exist_ok=True)
-        _write_atomic(p, (json.dumps(model, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8"))
+        _save(p, model)
     out = {"saved": True, "path": str(p), "created": new, "counts": _counts(model), "warnings": warnings}
     if remove:
         out["removed"] = removed

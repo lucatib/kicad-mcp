@@ -83,7 +83,8 @@ mcp = MCPServer(
         "To photograph a real board from a phone, show board_scan_guide, then start_board_scan, "
         "capture_board_face and review_board_face for each face, and stop_board_scan. "
         "To reverse engineer a board without documentation, record parts and connections with "
-        "update_board_model (photo readings are guesses, multimeter readings facts) and see what "
+        "update_board_model (photo readings are guesses, multimeter readings facts), read a "
+        "multimeter's table with import_continuity_table, and see what "
         "is left to measure with check_board_model."
     ),
 )
@@ -1438,6 +1439,26 @@ def update_board_model(path: str, changes: dict | None = None, remove: list[str]
     """
     from . import board_model  # noqa: PLC0415
     return board_model.update(path, changes, remove)
+
+
+@mcp.tool(annotations=EDIT)
+@tool_result
+def import_continuity_table(source: str, path: str, connector: str | None = None) -> dict:
+    """Read a multimeter's continuity table (`source`, .md or .csv) into the board model at `path`.
+
+    Columns: Position and Connected to, optionally Rest voltage and Notes (Italian headers are read too).
+    A position is REF.PIN (J1.1.3 for row 1, column 3); a bare 1.3 belongs to `connector`, or to the
+    part named in the markdown heading above the table. "Connected to" holds pins (U1.7, U2 pin 3), a net
+    name (GND, +3.3V), or NC for a pin measured as open; separate several with commas. Its parts must be
+    in the model already (update_board_model).
+
+    Measurements are confirmed facts and win over photo guesses. `conflicts` lists what disagreed: a
+    position given twice with different targets (not applied), a photo guess that was dropped, an earlier
+    measurement that was kept, a changed net name. `unresolved` lists the rows that could not be used and
+    why. Show both to the user. If the measurements join two net names, nothing is written.
+    """
+    from . import continuity  # noqa: PLC0415
+    return continuity.import_table(source, path, connector)
 
 
 @mcp.tool(annotations=READ)

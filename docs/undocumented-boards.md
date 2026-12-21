@@ -42,5 +42,17 @@ that would leave errors is not written.
 
 `check_board_model` lists errors, warnings, the nets (each confirmed or still a
 hypothesis) and `to_measure`, the guesses to check with the multimeter, least
-certain first. Reading a continuity table and drawing the schematic from the
-model are not there yet.
+certain first.
+
+`import_continuity_table` reads a multimeter's table, markdown or CSV, into the
+model:
+
+| Position | Connected to | Rest voltage | Notes |
+|---|---|---|---|
+| J1.1.3 | U1.7 | 2.5 V | twisted pair |
+| J1.1.1 | GND | 0 | |
+| J1.1.5 | NC | | |
+
+`Connected to` takes pins, a net name, or `NC` for a pin measured as open. The
+tester wins over a photo guess; every conflict and every row that could not be
+used is listed. Drawing the schematic from the model is not there yet.
