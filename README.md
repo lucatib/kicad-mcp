@@ -457,7 +457,8 @@ the Laplacian on the central half). Local (stdio) sessions only.
   the scale. `board_scan_guide` gives the full checklist.
 
 Then `capture_board_face` for `front`, check the preview, and
-`review_board_face` to accept it with `scale_points` and `length_mm`; flip
+`review_board_face` to accept it with `scale_points` and `length_mm`, and
+`landmarks` (holes or pins visible on both faces, same names on each); flip
 the board and do `back`; `stop_board_scan` releases the port. Accepted faces
 are `front-001.png`, `back-001.png` (a retake adds `-002`, never overwrites)
 and `manifest.json` in a `board-scan-<time>` folder. A score only ranks a

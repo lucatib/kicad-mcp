@@ -40,6 +40,7 @@ BURST_TIMEOUT_S = 3.0
 FIRST_FRAME_S = 60
 STALE_S = 5.0
 MAX_LONG, MAX_SHORT = 3840, 2160
+MIN_FREE_BYTES = 200 * 1024 * 1024   # several 4K pictures with their revisions
 WORKING_WIDTH = 1280      # sharpness is measured at one scale throughout a burst
 PREVIEW_WIDTH = 1600
 _INSTALL_REMEDY = ("Install FFmpeg (Windows: winget install Gyan.FFmpeg; macOS: brew install ffmpeg; "
@@ -83,6 +84,8 @@ def guide(destination: str = f"rtmp://<this computer's LAN address>:1935/{APP}/{
             "as scale_points and length_mm when you accept the face. Re-measure after any zoom or move.",
             "Wait until board_scan_status shows a steady stream, keep still, then capture_board_face. "
             "Look at the preview at full size: accept only when the smallest markings are readable.",
+            "Name two or more points visible on both faces (mounting holes, through-hole pins) and give "
+            "them as landmarks, with the same names on both faces.",
             "Flip the board for the back without moving the phone, keeping the same orientation "
             "(e.g. connector to the left), so the faces line up later.",
         ],
@@ -163,6 +166,34 @@ def scale(points, length_mm: float, size: tuple[int, int]) -> float:
     return length_mm / dist
 
 
+def landmarks(points, size: tuple[int, int]) -> dict[str, list[float]]:
+    """Named points {name: [x, y]} inside the picture, to line the two faces up later."""
+    w, h = size
+    if not isinstance(points, dict):
+        raise ToolInputError('landmarks must be named points: {"hole top left": [x, y], ...}.')
+    out = {}
+    for name, point in points.items():
+        try:
+            x, y = (float(v) for v in point)
+        except (TypeError, ValueError) as exc:
+            raise ToolInputError(f"Landmark {name!r} must be [x, y] in image pixels.") from exc
+        if not str(name).strip():
+            raise ToolInputError("A landmark has no name: give the same name to the same point on both faces.")
+        if not (0 <= x < w and 0 <= y < h):
+            raise ToolInputError(f"Landmark {name!r} lies outside the {w} x {h} image.",
+                                 remedy="Give pixel coordinates of the full-resolution picture.")
+        out[str(name).strip()] = [x, y]
+    return out
+
+
+_landmarks = landmarks   # the name is also a parameter of review
+
+
+def dropped(first: float, last: float, received: int) -> int:
+    """Frames short of SAMPLE_HZ between a connection's first and last frame."""
+    return max(0, round((last - first) * SAMPLE_HZ) + 1 - received)
+
+
 def read_bmp_frames(stream):
     """Decoded frames from a stream of concatenated BMP files (FFmpeg's image2pipe)."""
     cv2, np = _cv()
@@ -228,7 +259,8 @@ class Store:
         else:
             self.data = {"schema": SCHEMA, "faces": {f: [] for f in FACES}, "active": {}}
 
-    def accept(self, face: str, img, score: float, warnings: list[str], mm_per_px: float | None) -> dict:
+    def accept(self, face: str, img, score: float, warnings: list[str], mm_per_px: float | None,
+               scale: dict | None = None, landmarks: dict | None = None) -> dict:
         cv2, _ = _cv()
         revisions = self.data["faces"][face]
         revision = max((r["revision"] for r in revisions), default=0) + 1
@@ -245,7 +277,7 @@ class Store:
         row = {"face": face, "revision": revision, "file": name,
                "captured": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                "dimensions": [int(img.shape[1]), int(img.shape[0])], "score": round(score, 2),
-               "warnings": warnings, "mm_per_px": mm_per_px}
+               "warnings": warnings, "mm_per_px": mm_per_px, "scale": scale, "landmarks": landmarks or {}}
         data = json.loads(json.dumps(self.data))
         data["faces"][face].append(row)
         data["active"][face] = revision
@@ -282,6 +314,8 @@ class Session:
         self.newest_at = 0.0
         self.connection = 0           # a new publisher connection starts a new one
         self.frames = 0
+        self.connected_at = 0.0       # the first frame of this connection, and how many came since
+        self.received = 0
         self.rate: deque[float] = deque(maxlen=25)
         self.burst: list | None = None
         self.candidate: dict | None = None
@@ -328,9 +362,12 @@ class Session:
                     if not connected:
                         connected = True
                         self.connection += 1
+                        self.connected_at, self.received = now, 0
+                        self.rate.clear()
                         self.state, self.error = "streaming", None
                     self.newest, self.newest_at = img, now
                     self.frames += 1
+                    self.received += 1
                     self.rate.append(now)
                     if self.burst is not None and self.burst[0] == self.connection:
                         self.burst[1].append(img)
@@ -415,6 +452,8 @@ class Session:
                 h, w = self.newest.shape[:2]
                 out["dimensions"] = [int(w), int(h)]
                 out["frame_age_s"] = round(now - self.newest_at, 2)
+            if self.received:
+                out["dropped_frames"] = dropped(self.connected_at, self.newest_at, self.received)
             if len(self.rate) > 1:
                 span = self.rate[-1] - self.rate[0]
                 out["sample_rate_hz"] = round((len(self.rate) - 1) / span, 2) if span > 0 else None
@@ -472,27 +511,37 @@ class Session:
                  "next": "Look at the preview, then review_board_face with accept true or false. A score only "
                          "ranks this burst: check that the markings are readable."}, jpeg)
 
-    def review(self, candidate_id: str, accept: bool, scale_points=None, length_mm=None) -> dict:
+    def review(self, candidate_id: str, accept: bool, scale_points=None, length_mm=None,
+               landmarks=None) -> dict:
         with self.lock:
             c = self.candidate
             if c is None or c["candidate_id"] != candidate_id:
                 raise ToolInputError("No such candidate: it was reviewed already, replaced by a newer capture, "
                                      "or lost when the stream stopped.",
                                      remedy="Capture the face again with capture_board_face.")
+            img = c["image"]
+            mm_per_px = measured = marks = None
+            if accept:  # a wrong value raises here, while the candidate can still be reviewed again
+                size = (img.shape[1], img.shape[0])
+                if (scale_points is None) != (length_mm is None):
+                    raise ToolInputError("Give both scale_points and length_mm, or neither.")
+                if scale_points is not None:
+                    mm_per_px = scale(scale_points, length_mm, size)
+                    measured = {"points": [[float(p[0]), float(p[1])] for p in scale_points],
+                                "length_mm": float(length_mm)}
+                if landmarks is not None:
+                    marks = _landmarks(landmarks, size)
             self.candidate = None
         if not accept:
             return {"discarded": candidate_id, "face": c["face"]}
-        img = c["image"]
-        mm_per_px = None
-        if scale_points is not None or length_mm is not None:
-            if scale_points is None or length_mm is None:
-                raise ToolInputError("Give both scale_points and length_mm, or neither.")
-            mm_per_px = scale(scale_points, length_mm, (img.shape[1], img.shape[0]))
         try:
-            row = self.store.accept(c["face"], img, c["score"], c["warnings"], mm_per_px)
+            row = self.store.accept(c["face"], img, c["score"], c["warnings"], mm_per_px,
+                                    scale=measured, landmarks=marks)
         except OSError as exc:
             with self.lock:
-                self.candidate = c  # keep it: the operator may free space and accept again
+                # Keep it: the operator may free space and accept again.
+                if self.candidate is None and self.state == "streaming" and self.connection == c["connection"]:
+                    self.candidate = c
             raise ToolInputError(f"The picture could not be saved: {exc}. Earlier pictures are untouched.",
                                  remedy="Free disk space or fix the folder's permissions, then review again.") from exc
         return {**row, "path": str(self.folder / row["file"]),
@@ -512,6 +561,9 @@ class Session:
         out = {"stopped": True, "session_id": self.id, "folder": str(self.folder),
                "manifest": str(self.store.manifest) if self.store.manifest.is_file() else None,
                "accepted": {f: r["file"] for f, r in active.items()}, "missing": missing}
+        if not missing:
+            back = active["back"].get("landmarks") or {}
+            out["shared_landmarks"] = [n for n in active["front"].get("landmarks") or {} if n in back]
         if unscaled:
             out["unscaled"] = unscaled
         return out
@@ -551,6 +603,19 @@ def _check_bind(address: str, port: int) -> None:
                                  remedy="Pass an address of this computer's network interface.") from exc
 
 
+def _check_space(folder: Path) -> None:
+    """Refuse a disk without room for the pictures, before the operator sets up the phone."""
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    try:
+        free = shutil.disk_usage(folder).free
+    except OSError as exc:
+        raise ToolInputError(f"{folder} cannot be used: {exc}.", remedy="Pass another output_dir.") from exc
+    if free < MIN_FREE_BYTES:
+        raise ToolInputError(f"Only {free // 2**20} MB free on the disk of {folder}; a scan needs "
+                             f"{MIN_FREE_BYTES // 2**20} MB.", remedy="Free space or pass another output_dir.")
+
+
 def start(output_dir: str, local_address: str | None = None, port: int = 1935, duration_s: float = 1800) -> dict:
     if not access.POLICY.local:
         raise ToolInputError("Board scanning runs in local (stdio) sessions only: the RTMP listener takes "
@@ -576,7 +641,8 @@ def start(output_dir: str, local_address: str | None = None, port: int = 1935, d
                 raise ToolInputError(f"Session {other.id} is already scanning; one publisher at a time.",
                                      remedy=f"Stop it with stop_board_scan({other.id!r}) first.")
         _check_bind(address, int(port))
-        base = Path(output_dir).expanduser()
+        base = Path(output_dir).expanduser().resolve()
+        _check_space(base)
         folder = base / f"board-scan-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
         n = 1
         while folder.exists():
@@ -631,8 +697,9 @@ def capture_with_preview(session_id: str, face: str):
     return _session(session_id).capture(face)
 
 
-def review(session_id: str, candidate_id: str, accept: bool, scale_points=None, length_mm=None) -> dict:
-    return _session(session_id).review(candidate_id, accept, scale_points, length_mm)
+def review(session_id: str, candidate_id: str, accept: bool, scale_points=None, length_mm=None,
+           landmarks=None) -> dict:
+    return _session(session_id).review(candidate_id, accept, scale_points, length_mm, landmarks)
 
 
 def stop(session_id: str) -> dict:

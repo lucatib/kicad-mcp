@@ -1368,8 +1368,9 @@ def start_board_scan(output_dir: str, local_address: str | None = None, port: in
 @tool_result
 def board_scan_status(session_id: str, preview: bool = False):
     """State of a board scan (listening, streaming, stale, stopped, error), decoded dimensions, frame age,
-    sample rate, the last error and the decoder's last messages. `preview` adds a reduced JPEG of the
-    newest frame, to check framing and light before capturing."""
+    sample rate, dropped frames (short of 5 a second since the phone connected), the last error and the
+    decoder's last messages. `preview` adds a reduced JPEG of the newest frame, to check framing and
+    light before capturing."""
     from . import board_scan  # noqa: PLC0415
     out = board_scan.status(session_id)
     shot = board_scan.preview(session_id) if preview else None
@@ -1391,20 +1392,25 @@ def capture_board_face(session_id: str, face: str):
 @mcp.tool(annotations=ADD)
 @tool_result
 def review_board_face(session_id: str, candidate_id: str, accept: bool,
-                      scale_points: list[list[float]] | None = None, length_mm: float | None = None) -> dict:
+                      scale_points: list[list[float]] | None = None, length_mm: float | None = None,
+                      landmarks: dict[str, list[float]] | None = None) -> dict:
     """Accept or discard a captured candidate. Accepted, it becomes <face>-NNN.png (earlier pictures are
     kept) and the face's active revision in manifest.json. `scale_points` [[x, y], [x, y]] are two points
     in full-resolution pixels a known `length_mm` apart on the board plane (a ruler's ends): they give
-    mm_per_px. Accept only when the smallest markings are readable: a score only ranks a burst."""
+    mm_per_px. `landmarks` {name: [x, y]} are points visible on both faces (mounting holes, through-hole
+    pins), with the same name on each, to line the faces up later. Scale and landmarks are kept in the
+    manifest; a wrong value leaves the candidate to review again. Accept only when the smallest
+    markings are readable: a score only ranks a burst."""
     from . import board_scan  # noqa: PLC0415
-    return board_scan.review(session_id, candidate_id, accept, scale_points, length_mm)
+    return board_scan.review(session_id, candidate_id, accept, scale_points, length_mm, landmarks)
 
 
 @mcp.tool(annotations=OUTPUT)
 @tool_result
 def stop_board_scan(session_id: str) -> dict:
     """Stop a board scan: end FFmpeg, release the port, drop unreviewed candidates. Returns the manifest,
-    the accepted face pictures and the faces still missing or without a scale. Safe to call twice."""
+    the accepted face pictures, the landmarks named on both, and the faces still missing or without a
+    scale. Safe to call twice."""
     from . import board_scan  # noqa: PLC0415
     return board_scan.stop(session_id)
 

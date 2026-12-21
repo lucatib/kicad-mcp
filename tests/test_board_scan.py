@@ -1,11 +1,15 @@
 """Live board photography: an RTMP stream from a phone, the sharpest frame of a burst, reviewed faces."""
 from __future__ import annotations
 
+import errno
 import io
 import json
 import socket
 import subprocess
+import sys
+import threading
 import time
+from collections import namedtuple
 
 import pytest
 
@@ -155,6 +159,174 @@ def test_end_to_end_sharp_frame_wins_and_face_is_saved(tmp_path):
         publisher.wait()
         board_scan.stop(sid)
     with socket.socket() as s:  # the port is released
+        s.bind(("127.0.0.1", port))
+
+
+def _streaming(tmp_path):
+    """A session as it is while a phone streams, without a decoder."""
+    s = board_scan.Session(tmp_path, "127.0.0.1", 1935, 60, "ffmpeg")
+    s.state, s.connection = "streaming", 1
+    return s
+
+
+def _with_candidate(tmp_path):
+    s = _streaming(tmp_path)
+    s.candidate = {"candidate_id": "c1", "face": "front", "image": _board(), "score": 5.0,
+                   "warnings": [], "connection": 1}
+    return s
+
+
+@pytest.mark.parametrize("wrong", [
+    {"scale_points": [[0, 0], [9000, 0]], "length_mm": 30.0},
+    {"scale_points": [[10, 10], [310, 10]]},
+    {"landmarks": {"hole": [9000, 0]}},
+])
+def test_a_wrong_scale_or_landmark_keeps_the_candidate(tmp_path, wrong):
+    s = _with_candidate(tmp_path)
+    with pytest.raises(ToolInputError):
+        s.review("c1", True, **wrong)
+    assert not list(tmp_path.glob("*.png"))
+    saved = s.review("c1", True, scale_points=[[10, 10], [310, 10]], length_mm=30.0)
+    assert saved["file"] == "front-001.png" and saved["mm_per_px"] == pytest.approx(0.1)
+
+
+def test_scale_points_and_landmarks_are_recorded(tmp_path):
+    s = _with_candidate(tmp_path)
+    s.review("c1", True, scale_points=[[10, 10], [310, 10]], length_mm=30.0,
+             landmarks={"hole": [5, 6], "via": [100, 50]})
+    row = json.loads((tmp_path / "manifest.json").read_text(encoding="utf-8"))["faces"]["front"][0]
+    assert row["scale"] == {"points": [[10.0, 10.0], [310.0, 10.0]], "length_mm": 30.0}
+    assert row["landmarks"] == {"hole": [5.0, 6.0], "via": [100.0, 50.0]}
+
+
+def test_landmarks_must_be_named_points():
+    assert board_scan.landmarks({" hole ": [1, 2]}, (640, 480)) == {"hole": [1.0, 2.0]}
+    for bad in ([[1, 2]], {"": [1, 2]}, {"a": [1]}, {"a": ["x", 2]}, {"a": [float("nan"), 2]}, {"a": [640, 2]}):
+        with pytest.raises(ToolInputError):
+            board_scan.landmarks(bad, (640, 480))
+
+
+def test_stop_names_the_landmarks_found_on_both_faces(tmp_path):
+    s = _streaming(tmp_path)
+    for face, marks in (("front", {"hole": [1, 2], "via": [3, 4]}), ("back", {"hole": [9, 9], "tab": [5, 5]})):
+        s.store.accept(face, _board(), 5.0, [], 0.1, landmarks=marks)
+    assert s.stop()["shared_landmarks"] == ["hole"]
+
+
+def test_a_full_disk_keeps_the_candidate_and_earlier_pictures(tmp_path, monkeypatch):
+    s = _with_candidate(tmp_path)
+    s.store.accept("front", _board(seed=9), 4.0, [], None)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    write = board_scan._write_atomic
+
+    def full(path, data):
+        raise OSError(errno.ENOSPC, "No space left on device")
+    monkeypatch.setattr(board_scan, "_write_atomic", full)
+    with pytest.raises(ToolInputError, match="could not be saved"):
+        s.review("c1", True)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+    monkeypatch.setattr(board_scan, "_write_atomic", write)
+    assert s.review("c1", True)["file"] == "front-002.png"
+
+
+def test_a_scan_needs_free_disk_space(tmp_path, monkeypatch):
+    usage = namedtuple("usage", "total used free")
+    monkeypatch.setattr(board_scan.shutil, "disk_usage", lambda p: usage(10**12, 10**12 - 10**6, 10**6))
+    monkeypatch.setattr(board_scan, "find_ffmpeg", lambda: "ffmpeg")
+    with pytest.raises(ToolInputError, match="free"):
+        board_scan.start(str(tmp_path / "new" / "scans"), "127.0.0.1", _free_port())
+    assert not list(tmp_path.iterdir())
+
+
+def test_status_counts_dropped_frames_of_this_connection():
+    # 5 frames a second: after 2 s, 11 frames are due counting the first.
+    assert board_scan.dropped(first=100.0, last=102.0, received=11) == 0
+    assert board_scan.dropped(first=100.0, last=102.0, received=7) == 4
+    assert board_scan.dropped(first=100.0, last=100.1, received=3) == 0  # a burst after a stall
+
+
+def test_a_stream_lost_during_the_burst_captures_nothing(tmp_path):
+    s = _streaming(tmp_path)
+    failed = []
+
+    def capture():
+        try:
+            s.capture("front")
+        except ToolInputError as exc:
+            failed.append(str(exc))
+    t = threading.Thread(target=capture)
+    t.start()
+    deadline = time.monotonic() + 2
+    while s.burst is None and time.monotonic() < deadline:
+        time.sleep(0.01)
+    with s.lock:
+        s.burst[1].append(_board())
+        s._go_stale("The publisher disconnected.")
+    t.join(5)
+    assert failed and "interrupted" in failed[0]
+    assert s.candidate is None and s.burst is None
+
+
+def _publish(destination):
+    return subprocess.Popen(
+        [board_scan.find_ffmpeg(), "-hide_banner", "-loglevel", "error", "-re",
+         "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25", "-t", "60",
+         "-c:v", "libx264", "-preset", "ultrafast", "-g", "25", "-f", "flv", destination],
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def _wait_for(sid, state, seconds=30):
+    deadline = time.monotonic() + seconds
+    while board_scan.status(sid)["state"] != state:
+        assert time.monotonic() < deadline, board_scan.status(sid)
+        time.sleep(0.1)
+
+
+@pytest.mark.skipif(not board_scan.find_ffmpeg(), reason="ffmpeg not installed")
+def test_a_phone_that_reconnects_can_capture_again_and_an_expired_scan_frees_the_port(tmp_path):
+    port = _free_port()
+    session = board_scan.start(str(tmp_path), "127.0.0.1", port, duration_s=120)
+    sid, phone = session["session_id"], _publish(session["destination"])
+    try:
+        _wait_for(sid, "streaming")
+        first = board_scan.capture(sid, "front")
+        board_scan.review(sid, first["candidate_id"], True)
+        lost = board_scan.capture(sid, "back")
+        assert isinstance(board_scan.status(sid)["dropped_frames"], int)
+        phone.kill()
+        phone.wait()
+        _wait_for(sid, "stale")
+        with pytest.raises(ToolInputError, match="candidate"):
+            board_scan.review(sid, lost["candidate_id"], True)
+        with pytest.raises(ToolInputError, match="stale"):
+            board_scan.capture(sid, "back")
+        time.sleep(1)  # the listener is back
+        phone = _publish(session["destination"])
+        _wait_for(sid, "streaming")
+        again = board_scan.capture(sid, "back")
+        assert board_scan.review(sid, again["candidate_id"], True)["file"] == "back-001.png"
+        board_scan._SESSIONS[sid].deadline = time.monotonic()  # its time is up
+        _wait_for(sid, "stopped")
+        assert board_scan.status(sid)["accepted"] == {"front": "front-001.png", "back": "back-001.png"}
+        with pytest.raises(ToolInputError, match="stopped"):
+            board_scan.capture(sid, "front")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", port))
+    finally:
+        phone.kill()
+        phone.wait()
+        board_scan.stop(sid)
+
+
+@pytest.mark.skipif(not board_scan.find_ffmpeg(), reason="ffmpeg not installed")
+def test_a_server_that_exits_releases_the_port(tmp_path):
+    port = _free_port()
+    code = ("import sys; from kicad_mcp import board_scan; "
+            "print(board_scan.start(sys.argv[1], '127.0.0.1', int(sys.argv[2]))['state'])")
+    run = subprocess.run([sys.executable, "-c", code, str(tmp_path), str(port)], capture_output=True,
+                         text=True, timeout=60, stdin=subprocess.DEVNULL)
+    assert run.stdout.strip() == "listening", run.stderr
+    with socket.socket() as s:
         s.bind(("127.0.0.1", port))
 
 

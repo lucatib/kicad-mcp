@@ -52,7 +52,7 @@ confirmation belong to later stages of the board model.
 | start_board_scan | output_dir, local_address, port (1935), duration_s (1800) | session_id, destination, expiry, state |
 | board_scan_status | session_id, preview (false) | state, dimensions, frame age, dropped frames, last error, optional reduced JPEG |
 | capture_board_face | session_id, face (front/back) | candidate_id, score, dimensions, warnings, preview |
-| review_board_face | session_id, candidate_id, accept, optional scale endpoints and length_mm | saved revision or discarded candidate, calibration status |
+| review_board_face | session_id, candidate_id, accept, optional scale endpoints and length_mm, optional landmarks | saved revision or discarded candidate, calibration status |
 | stop_board_scan | session_id | final manifest path, accepted faces, missing inputs |
 
 Start returns immediately in listening state. Wait up to 60 seconds for the
@@ -87,7 +87,8 @@ Create a unique session directory under an allowed output root. Write
 immutable numbered PNGs such as `front-001.png` and `back-001.png`.
 Atomically replace `manifest.json` only after a successful image write.
 Record schema version, face, revision, relative filename, capture time,
-dimensions, score, warnings, scale and active revision per face. Preserve
+dimensions, score, warnings, scale with its endpoints, named landmarks and
+active revision per face. Preserve
 earlier accepted images on retake, disconnect, cancellation or disk errors.
 Do not record continuous video. Return previews only on request or review.
 No schematic or PCB is modified by capture.
