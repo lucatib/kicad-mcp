@@ -136,3 +136,59 @@ joints, or the colour of a black or white solder mask. It was tested on KiCad
 turn were found, with no false alarm on the good board. A 90° turn of a 0603
 resistor was not found: the body covers almost the same area. It has not yet
 been tried on a photo of a real board.
+
+### Judging a supplier's assembly
+
+`review_board_assembly` turns the check into a report for one board: each
+finding has a kind, a status, a confidence and its place in mm of that face's
+prepared picture, and the board gets a score. It writes `<board>.json` and an
+annotated picture per face (red defect, orange difference, yellow unknown,
+green pass).
+
+| Status | Meaning |
+|---|---|
+| `defect` | the photo shows the fault |
+| `pass` | the photo shows it is right |
+| `unknown` | the photo cannot settle it: never counted as a pass |
+| `differs` | without a design: this board differs from the others |
+| `refuted` | a reading the photo contradicts; it counts for nothing |
+
+The program finds missing, moved, turned and wrongly fitted (DNP) parts, and
+bridges between the pins of a part with several pins: a gap where only solder,
+no mask, lies between two pads on different nets. What a phone photo shows
+better to an eye than to a program is read by the assistant and checked here:
+
+- a polarity mark (`{"kind": "polarity", "ref": "D1", "mark_mm": [x, y]}`) must
+  stand out from the part's body and lie at the end, or corner, of the pad the
+  design names (cathode, positive, negative or pin 1). A polarised part with no
+  reading stays unknown;
+- a bridge (`{"kind": "bridge", "pads": ["U1.3", "U1.4"]}`) is refuted where
+  the mask parts the pads;
+- a pad without solder, or with too much (`{"kind": "solder", "pads":
+  ["U1.5"], "seen": "none"}`), must look unlike the part's other pads;
+- a tombstone (`{"kind": "tombstone", "ref": "C3"}`) must leave the mask
+  showing under the part.
+
+Without the design, `compare_board_assemblies` lays photos of several boards of
+the same model over the first one's and reports what differs, board by board.
+With three boards or more, a board that differs where the others agree is the
+odd one out, and that costs it score; with two, a difference belongs to
+neither. Parts whose place is known (`parts`, or the board model of
+`update_board_model`) are also compared one by one: missing or not, turned half
+round, skewed, and against their own symmetry. Readings of a bridge, a
+tombstone or a polarity mark are checked against the same place on the other
+boards. Faults that are the same on every board are not seen this way.
+
+`score_assembly_batch` scores suppliers from the saved reports: mean and worst
+score, share of boards without defects, faults by kind, and `seen`, the share
+of checks the photos settled. A score is 100 less, for each defect, its weight
+times its confidence (missing, polarity and bridge 10; tombstone and DNP fitted
+8; solder 5; moved 4; turned and skewed 3); an odd one out counts half.
+
+Tried on the Raise RZ-FD10 example: from its photos, another photo of the same
+board (other light, noise, sharpness and lie) and boards with painted faults.
+Every fault was found where it was (a missing resistor, an SOIC turned half
+round, a resistor skewed by 15°, a tombstone, a MiniMELF diode turned round, a
+bridge between two SOIC pins) and the two photos of the good board raised
+nothing. Real photos of different boards will also differ in glare and in how
+tall parts lean: look at each difference before calling it a fault.

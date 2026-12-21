@@ -87,7 +87,10 @@ mcp = MCPServer(
         "update_board_model (photo readings are guesses, multimeter readings facts), check the tracks you follow on view_board_photo with "
         "propose_connections_from_photo, read a "
         "multimeter's table with import_continuity_table, and see what "
-        "is left to measure with check_board_model; generate_schematic_from_model draws it in KiCad."
+        "is left to measure with check_board_model; generate_schematic_from_model draws it in KiCad. "
+        "To judge how a supplier assembled boards, prepare their photos with prepare_board_photos, then with the "
+        "design use check_board_assembly and review_board_assembly (pass what you read: polarity marks, bridges, "
+        "solder), without it compare_board_assemblies across several boards; score_assembly_batch scores suppliers."
     ),
 )
 
@@ -782,6 +785,71 @@ def check_board_assembly(source: str, path: str, refs: list[str] | None = None,
             inst = None
     out, sheets = assembly_check.inspect(source, path, refs, compare, inst)
     return [out, *(Image(data=s, format="jpeg") for s in sheets)]
+
+
+@mcp.tool(annotations=OUTPUT)
+@tool_result
+def review_board_assembly(source: str, path: str, readings: list[dict] | None = None,
+                          output_dir: str | None = None, board: str | None = None,
+                          supplier: str | None = None) -> list[dict | Image]:
+    """Judge how well one board was assembled against its design: a report with a score and an annotated picture.
+
+    `source` is the output folder of prepare_board_photos (board_size_mm as the design's outline), `path`
+    the .kicad_pcb. Each finding has a kind, a status (defect, pass, unknown; refuted for a reading the photo
+    contradicts), a confidence and where it is (at_mm, box_mm, in mm of that face's picture). Found by the
+    program: parts missing, moved, turned or fitted where the design says DNP (as check_board_assembly), and
+    bridges between pins of a part with several pins, where one gap shows solder and the others mask.
+    Polarity and solder are read by you, on check_board_assembly's sheets or view_board_photo, and checked
+    here against the design and the photo; pass them as `readings`:
+      {"kind": "polarity", "ref": "D1", "mark_mm": [x, y], "means": "cathode"|"positive"|"negative"|"pin1"}
+        (mark_mm null when no mark is seen; means defaults to cathode for D/LED, pin1 for chips),
+      {"kind": "bridge", "pads": ["U1.3", "U1.4"]}, {"kind": "solder", "pads": ["U1.5"], "seen":
+      "none"|"too_much"|"good"}, {"kind": "tombstone", "ref": "C3"}.
+    A polarised part with no reading stays unknown, never pass. Writes <board>.json and <board>-<face>.jpg to
+    output_dir (default: an assembly folder in source); `supplier` groups boards in score_assembly_batch.
+    """
+    from . import assembly_review  # noqa: PLC0415
+    out, pictures = assembly_review.review(source, path, readings, output_dir, board, supplier)
+    return [out, *(Image(data=p, format="jpeg") for p in pictures)]
+
+
+@mcp.tool(annotations=OUTPUT)
+@tool_result
+def compare_board_assemblies(sources: list[str], labels: list[str] | None = None, parts: list[dict] | None = None,
+                             path: str | None = None, readings: list[dict] | None = None,
+                             output_dir: str | None = None, supplier: str | None = None) -> list[dict | Image]:
+    """Compare photos of boards of the same model without their design: what differs, board by board.
+
+    `sources` are prepare_board_photos folders, one per board, the first the reference; `labels` name them.
+    The photos are laid over each other and every place where one board differs from the others is reported
+    in mm of that board's own picture. With three boards or more, a board that differs where the others
+    agree is the odd one out (odd_one_out: true, and it costs score); with two, a difference belongs to
+    neither. Never a verdict on which board is right. Parts whose place is known, from `parts`
+    ([{"ref", "face", "at_mm", "size_mm": [along x, along y], "package"}], in mm of the first board's
+    picture) or from a board model at `path`, are also compared: there or not, turned half round, skewed,
+    and against their own symmetry (a tombstone). `readings` are what you saw on a board, checked against the
+    same place on the others: {"board", "kind": "bridge", "face", "between_mm": [[x, y], [x, y]]},
+    {"board", "kind": "tombstone", "ref" or "at_mm"}, {"board", "kind": "polarity", "ref" or "at_mm",
+    "mark_mm"}, in mm of that board's picture. Writes a report and annotated pictures per board and scores
+    the batch.
+    """
+    from . import assembly_compare  # noqa: PLC0415
+    out, pictures = assembly_compare.compare(sources, labels, parts, path, readings, output_dir, supplier)
+    return [out, *(Image(data=p, format="jpeg") for p in pictures[:8])]
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def score_assembly_batch(reports: list[str], supplier: str | None = None) -> dict:
+    """Score suppliers from the reports of review_board_assembly and compare_board_assemblies.
+
+    `reports` are the .json files, one per board; boards are grouped by the supplier each report names, or
+    all under `supplier`. For each: mean and worst score, share of boards without defects, defects per
+    board, faults by kind, and `seen`, the share of checks the photos settled: a high score on little seen
+    says little. With several suppliers, a ranking. Changes nothing.
+    """
+    from . import assembly_quality  # noqa: PLC0415
+    return assembly_quality.batch(reports, supplier)
 
 
 @mcp.tool(annotations=OUTPUT)

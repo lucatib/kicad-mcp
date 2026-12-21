@@ -23,6 +23,7 @@ PAD_MARGIN_MM = 0.15        # solder spreads this far beyond a pad
 FITTED, MISSING = 0.55, 0.25   # share of a body's free area that is not solder mask
 SHIFT_MM = (0.3, 0.9)       # moved beyond this: SMD, through-hole (tall parts lean in a photo)
 TURN_AREA_MM2 = 4           # smaller bodies show too few edges to tell their angle
+COPPER_HUES = (8, 24)       # OpenCV hues of copper and gold
 TURN_DEG = 12              # through-hole parts lean too much to tell
 SEARCH_MM = 1.2
 EDGE_MM = 6.0
@@ -78,7 +79,8 @@ def design(path: str) -> dict:
                 if pad.IsOnLayer(copper):
                     ps = pcbnew.SHAPE_POLY_SET()
                     pad.TransformShapeToPolygon(ps, copper, 0, 5000, pcbnew.ERROR_INSIDE)
-                    pads.append({"number": str(pad.GetNumber()), "poly": _ring(pcbnew, ps),
+                    pads.append({"number": str(pad.GetNumber()), "net": str(pad.GetNetname()),
+                                 "poly": _ring(pcbnew, ps),
                                  "hole": pad.GetAttribute() in (pcbnew.PAD_ATTRIB_PTH, pcbnew.PAD_ATTRIB_NPTH)})
             body = []
             for item in fp.GraphicalItems():
@@ -95,6 +97,7 @@ def design(path: str) -> dict:
             parts.append({"ref": ref, "value": str(fp.GetValue()), "side": "back" if back else "front",
                           "at": [fp.GetPosition().x / 1e6 - x0, fp.GetPosition().y / 1e6 - y0],
                           "angle": fp.GetOrientationDegrees(), "body": shift,
+                          "footprint": str(fp.GetFPID().GetLibItemName()),
                           "through_hole": any(p["hole"] for p in pads),
                           "dnp": bool(fp.IsDNP()) if hasattr(fp, "IsDNP") else False,
                           "pads": [{**p, "poly": [[x - x0, y - y0] for x, y in p["poly"]]} for p in pads]})
@@ -119,16 +122,32 @@ def _local_box(part) -> tuple[list[float], list[float]]:
 # --- the photos ----------------------------------------------------------------------
 
 
-def _mask(img):
-    """Where the picture shows solder mask: the board's own colour, light or in shadow. None if it has no colour."""
+def _mask(img, board=None):
+    """Where the picture shows solder mask: the board's own colour, light or in shadow. None if it has no colour.
+
+    `board` is (x0, y0, x1, y1), the board's own pixels: its colour is taken from there, not from the table
+    it lies on, which in a photo can be as large and as coloured as the board.
+    """
     cv2, np = _cv()
     hue, sat, val = cv2.split(cv2.cvtColor(cv2.GaussianBlur(img, (3, 3), 0), cv2.COLOR_BGR2HSV))
     strong = (sat > 60) & (val > 25)
-    if strong.mean() < 0.2:
+    if board is not None:
+        x0, y0, x1, y1 = (int(v) for v in board)
+        own = np.zeros(strong.shape, bool)
+        own[max(0, y0):max(0, y1), max(0, x0):max(0, x1)] = True
+        if own.any():
+            strong &= own
+    if strong.mean() < 0.2 * (1 if board is None else own.mean()):
         return None
-    main = int(np.convolve(np.bincount(hue[strong], minlength=180), np.ones(9), "same").argmax())
+    counts = np.convolve(np.bincount(hue[strong], minlength=180), np.ones(9), "same")
+    # copper, gold and a wooden table are orange: a mask of that colour is rare, so it wins only when nothing else
+    # is anywhere near as common
+    other = counts.copy()
+    other[COPPER_HUES[0]:COPPER_HUES[1] + 1] = 0
+    main = int(other.argmax() if other.max() >= .25 * counts.max() else counts.argmax())
     near = np.minimum(np.abs(hue.astype(int) - main), 180 - np.abs(hue.astype(int) - main)) <= 14
-    return near & (sat > 0.45 * np.median(sat[strong & near])) & (val > 12)
+    # a black body seen through a green cast is dark: the mask is at least half as light as most of it
+    return near & (sat > 0.45 * np.median(sat[strong & near])) & (val > max(12, .45 * np.median(val[strong & near])))
 
 
 class _Picture:
@@ -142,7 +161,8 @@ class _Picture:
         self.img = cv2.copyMakeBorder(img, edge, edge, edge, edge, cv2.BORDER_REPLICATE)
         self.origin = np.array(origin_px) * f + edge
         self.size = size
-        mask = _mask(self.img)
+        inner = np.concatenate([self.origin + PX, self.origin + (np.array(size) - 1) * PX])
+        mask = _mask(self.img, inner)
         if mask is None:
             raise ToolInputError("The photo shows no coloured solder mask, so missing parts cannot be told apart.",
                                  remedy="This check needs a green, blue or red board; on black or white ones look "
@@ -386,8 +406,8 @@ def _render(install, path: str, side: str, size):
     return _Picture(face.img, 1 / face.k, [3 * face.k] * 2, list(face.size))
 
 
-def inspect(source: str, path: str, refs: list[str] | None = None, compare: bool = True,
-            install=None) -> tuple[dict, list[bytes]]:
+def prepared(source: str) -> tuple[Path, dict]:
+    """The folder of prepare_board_photos and its report."""
     folder = Path(source).expanduser().resolve()
     try:
         report = json.loads((folder / "board_photos.json").read_text(encoding="utf-8"))
@@ -395,6 +415,22 @@ def inspect(source: str, path: str, refs: list[str] | None = None, compare: bool
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise ToolInputError(f"{folder} holds no photos prepared by prepare_board_photos.",
                              remedy="Prepare the photos first, with board_size_mm as the design's outline.") from exc
+    return folder, report
+
+
+def judge_all(pic: _Picture, plan: dict, face: str, matrix) -> list[dict]:
+    """The verdict on each part of one face: a row per part, in the order of the design."""
+    rows = []
+    mine = [p for p in plan["parts"] if p["side"] == face]
+    for p in mine:
+        others = [q["poly"] for o in mine if o is not p for q in o["pads"]]
+        rows.append({"ref": p["ref"], "value": p["value"], "side": face, **_judge(pic, p, matrix, others)})
+    return rows
+
+
+def inspect(source: str, path: str, refs: list[str] | None = None, compare: bool = True,
+            install=None) -> tuple[dict, list[bytes]]:
+    folder, report = prepared(source)
     plan = design(path)
     out: dict = {"faces": {}, "parts": [], "warnings": []}
     cells = []
@@ -423,10 +459,8 @@ def inspect(source: str, path: str, refs: list[str] | None = None, compare: bool
         elif compare:
             out["warnings"].append(f"{face}: KiCad's 3D picture of the design could not be made, so the sheets show "
                                    "the photo alone")
-        for p in mine:
-            others = [q["poly"] for o in plan["parts"] if o["side"] == face and o is not p for q in o["pads"]]
-            v = _judge(pic, p, matrix, others)
-            row = {"ref": p["ref"], "value": p["value"], "side": face, **v}
+        for p, row in zip(mine, judge_all(pic, plan, face, matrix)):
+            v = row
             out["parts"].append(row)
             look = v["verdict"] not in ("ok",) or _polarised(p)
             if (wanted and p["ref"] in wanted) or (not wanted and look and v["verdict"] != "not_visible"):
