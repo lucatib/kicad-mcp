@@ -52,8 +52,12 @@ def _plain(value):
     return value
 
 
-def score(findings: list[dict], unchecked: int = 0) -> dict:
-    """100 less the weighted defects; `seen` is the share of checks the photos settled."""
+def score(findings: list[dict], unchecked: int = 0, compared: bool = False) -> dict:
+    """100 less the weighted defects; `seen` is the share of checks the photos settled.
+
+    `compared`: the board was set against something (other boards, peers of its package), so no finding means
+    nothing differed; otherwise a board with no finding at all was not judged.
+    """
     off = 0.0
     counts = {s: 0 for s in STATUSES}
     for f in findings:
@@ -65,9 +69,12 @@ def score(findings: list[dict], unchecked: int = 0) -> dict:
             off += DIFFERS_SHARE * w
     settled = counts["pass"] + counts["defect"]
     total = settled + counts["unknown"] + counts["differs"] + unchecked
-    return {"score": max(0, round(100 - off)), "defects": counts["defect"], "differs": counts["differs"],
-            "unknown": counts["unknown"] + unchecked, "passed": counts["pass"],
-            "seen": round(settled / total, 2) if total else 0.0}
+    out = {"score": max(0, round(100 - off)), "judged": True, "defects": counts["defect"],
+           "differs": counts["differs"], "unknown": counts["unknown"] + unchecked, "passed": counts["pass"],
+           "seen": round(settled / total, 2) if total else 0.0}
+    if not total and not compared:   # 100 would read as a perfect board
+        out.update(score=None, judged=False, why="nothing could be checked on these photos: no score")
+    return out
 
 
 def number(findings: list[dict]) -> list[dict]:
@@ -211,28 +218,35 @@ def batch(reports: list[str], supplier: str | None = None) -> dict:
         groups.setdefault(who, []).append(r)
     out = {"kind": "batch", "suppliers": {}}
     for who, rows in sorted(groups.items()):
-        scores = [r["summary"]["score"] for r in rows]
+        judged = [r for r in rows if r["summary"]["score"] is not None]
+        scores = [r["summary"]["score"] for r in judged]
         kinds: dict[str, int] = {}
         for r in rows:
             for f in r["findings"]:
                 if f["status"] == "defect" or (f["status"] == "differs" and f.get("odd_one_out")):
                     kinds[f["kind"]] = kinds.get(f["kind"], 0) + 1
-        clean = [r for r in rows if not r["summary"]["defects"]]
+        clean = [r for r in judged if not r["summary"]["defects"]]
         seen = [r["summary"]["seen"] for r in rows]
         out["suppliers"][who] = {
-            "boards": len(rows), "score": round(sum(scores) / len(scores), 1), "worst": min(scores),
-            "worst_board": min(rows, key=lambda r: r["summary"]["score"]).get("board"),
-            "boards_without_defects": round(len(clean) / len(rows), 2),
+            "boards": len(rows), "boards_judged": len(judged),
+            "score": round(sum(scores) / len(scores), 1) if scores else None, "worst": min(scores, default=None),
+            "worst_board": min(judged, key=lambda r: r["summary"]["score"]).get("board") if judged else None,
+            "boards_without_defects": round(len(clean) / len(judged), 2) if judged else None,
             "defects_per_board": round(sum(r["summary"]["defects"] for r in rows) / len(rows), 2),
             "faults_by_kind": dict(sorted(kinds.items(), key=lambda kv: -kv[1])),
             "seen": round(sum(seen) / len(seen), 2),
             "boards_scored": {r.get("board"): r["summary"]["score"] for r in rows},
         }
-        if min(seen) < .5:
+        if len(judged) < len(rows):
+            out["suppliers"][who]["not_judged"] = [r.get("board") for r in rows if r not in judged]
+        if not judged:
+            out["suppliers"][who]["note"] = "The photos settled nothing on these boards: no score."
+        elif min(seen) < .5:
             out["suppliers"][who]["note"] = ("The photos settled less than half of the checks on some boards: the "
                                              "score says little about what they could not show.")
     if len(out["suppliers"]) > 1:
-        out["ranking"] = sorted(out["suppliers"], key=lambda w: -out["suppliers"][w]["score"])
+        out["ranking"] = sorted((w for w in out["suppliers"] if out["suppliers"][w]["score"] is not None),
+                                key=lambda w: -out["suppliers"][w]["score"])
     out["how"] = ("score: 100 less, for each defect, its weight times its confidence (missing, polarity and bridge "
                   "10; tombstone and fitted_but_dnp 8; solder 5; moved 4; turned and skewed 3); a difference most "
                   "boards disagree with counts half. seen: share of checks the photos settled. Unknowns cost "

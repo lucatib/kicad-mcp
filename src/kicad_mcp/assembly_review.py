@@ -593,7 +593,7 @@ def review(source: str, path: str, readings: list[dict] | None = None, output_di
                              "them.", "limits": LIMITS}
     images = {}
     for face, (pic, _) in pictures.items():
-        title = (f"{label} {face}: score {summary['score']}, {summary['defects']} defects, "
+        title = (f"{label} {face}: score {summary['score'] if summary['judged'] else 'none (nothing checked)'}, {summary['defects']} defects, "
                  f"{summary['unknown']} unknown, seen {round(100 * summary['seen'])}%")
         images[face] = aq.annotate(pic.img, pic.px, pic.size, findings, face, title)
     aq.save(out_dir, label, result, images)

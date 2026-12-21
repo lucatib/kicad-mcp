@@ -705,6 +705,12 @@ def compare(sources: list[str], labels: list[str] | None = None, parts: list[dic
                 row = (face, status, kind, conf, centre, why + "; see the reading of it", None, kw)
             kept.append(row)
         rows[k] = kept + items
+    # something to set each board against: other boards, or on one board parts of a package with peers
+    packages: dict[str, int] = {}
+    for p in places_list:
+        if p["face"] in warped and _two_ends(p):
+            packages[p["package"].upper() or "?"] = packages.get(p["package"].upper() or "?", 0) + 1
+    compared = bool(warped) and (len(boards) > 1 or max(packages.values(), default=0) >= 4)
     reports, images = [], []
     for b in boards:
         findings = []
@@ -716,7 +722,7 @@ def compare(sources: list[str], labels: list[str] | None = None, parts: list[dic
                 extra["box_mm"] = [*corners.min(0), *corners.max(0)]
             findings.append(aq.finding(kind, status, conf, face, own, why, odd_one_out=odd, **extra))
         aq.number(findings)
-        summary = aq.score(findings)
+        summary = aq.score(findings, compared=compared)
         report = {"kind": "board", "mode": "without_design", "board": b.label, "supplier": supplier,
                   "photos": str(b.folder), "compared_with": [o.label for o in boards if o is not b],
                   "summary": summary, "faces": fits[b.label], "findings": findings,
@@ -729,7 +735,7 @@ def compare(sources: list[str], labels: list[str] | None = None, parts: list[dic
         for face, pic in b.faces.items():
             if pic is None or face not in b.fit:
                 continue
-            title = (f"{b.label} {face}: score {summary['score']}, {summary['defects']} defects, "
+            title = (f"{b.label} {face}: score {summary['score'] if summary['judged'] else 'none (nothing checked)'}, {summary['defects']} defects, "
                      f"{summary['differs']} differences")
             pics[face] = aq.annotate(pic.img, pic.px, pic.size, findings, face, title)
         aq.save(out_dir, b.label, report, pics)
