@@ -1,0 +1,46 @@
+# Undocumented boards
+
+Photograph a real board from a phone, then record its parts and connections.
+
+## Photographing a board from a phone
+
+A phone streams video to the computer over RTMP; FFmpeg decodes 5 frames a
+second and the server keeps, from each burst of 5, the sharpest (variance of
+the Laplacian on the central half). Local (stdio) sessions only.
+
+- On the computer: FFmpeg (`winget install Gyan.FFmpeg`, `brew install
+  ffmpeg`, `sudo apt install ffmpeg`, or `KICAD_MCP_FFMPEG`) and
+  `pip install -e ".[image]"`. Allow inbound TCP 1935 on the private network
+  only; nothing changes firewall rules for you.
+- On the phone: AnyCamera RTMP Streamer (iOS), tested on iPhone with a real
+  board; it streams every camera mode the phone has. Any RTMP publisher works,
+  such as Larix Broadcaster (iOS and Android). Stream to the `destination`
+  `start_board_scan` returns (`rtmp://<address>:1935/live/iphone`).
+- For the best pictures: rear main or telephoto camera, 4K H.264 at
+  25-40 Mbit/s, keyframe 1 s, audio, overlays and stabilisation off. Phone on
+  a stand, parallel to the board and square above it; diffuse light from two
+  sides, no flash; focus and exposure locked; a ruler in the board plane for
+  the scale. `board_scan_guide` gives the full checklist.
+
+Then `capture_board_face` for `front`, check the preview, and
+`review_board_face` to accept it with `scale_points` and `length_mm`, and
+`landmarks` (holes or pins visible on both faces, same names on each); flip
+the board and do `back`; `stop_board_scan` releases the port. Accepted faces
+are `front-001.png`, `back-001.png` (a retake adds `-002`, never overwrites)
+and `manifest.json` in a `board-scan-<time>` folder. A score only ranks a
+burst: glare can score well on unreadable markings, so look before accepting.
+RTMP is unencrypted: use a trusted private network.
+
+## Modelling a board without documentation
+
+`update_board_model` records what is known of a real board in a
+`board_model.json`: parts, pins, connections and notes. A connection from a
+multimeter (`source: continuity`) is a confirmed fact; one read from a photo is
+a hypothesis with a confidence, and never confirms or replaces a measured one.
+Ends are `REF.PIN`, or `J1.1.3` for row 1, column 3 of a connector. A change
+that would leave errors is not written.
+
+`check_board_model` lists errors, warnings, the nets (each confirmed or still a
+hypothesis) and `to_measure`, the guesses to check with the multimeter, least
+certain first. Reading a continuity table and drawing the schematic from the
+model are not there yet.

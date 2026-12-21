@@ -1,0 +1,77 @@
+# Importing designs
+
+Schematic PDFs and pictures, OrCAD, and adding to an existing project. For Altium 3D models see [Altium 3D import](altium-3d.md).
+
+## Schematic PDFs
+
+`import_pdf` rebuilds a KiCad project when a schematic exists only as a PDF,
+whichever program printed it: it reads the drawing, not a file format. It
+needs a vector PDF (as CAD programs print them); scans go to `import_pdf_image`. The page's
+grid is measured, so the drawing's own pitch need not be KiCad's: straight
+strokes on that grid are wires and pins, anything else is symbol drawing, and
+where the PDF is coloured the wires' colour settles it. Designators, values,
+pin numbers and names come from the text beside each part; ground and supply
+symbols, ports and labels name nets; junction dots and no-connect crosses are
+kept. Each part becomes a project-library symbol drawn as the PDF drew it, at
+its place, with the wiring moved onto KiCad's 1.27 mm grid. KiCad's netlist of
+the result is compared with the netlist read from the page (which proves the
+writing, not the reading), and `to_review` lists what was uncertain: guessed
+pin numbers, parts without a designator, unnamed ground symbols. Hidden pins
+and footprints are not in a PDF. Text extraction uses
+[pdfminer.six](https://github.com/pdfminer/pdfminer.six) (MIT).
+
+## Schematic images
+
+`import_image` (PNG, JPEG, BMP, TIFF, WebP) and `import_pdf_image` (scanned
+PDFs) rebuild a project from a picture of a schematic. The picture is
+straightened, its text read by OCR (RapidOCR) and its lines traced into the
+strokes a vector PDF would hold, then read and written as `import_pdf` does.
+A page the tracer cannot follow (a photo, a hand drawing, a poor scan) comes
+back as an image with `needs_reading`; the AI client reads it and calls again
+with `circuit` (each part's designator, value and pins with their nets), and
+those pages are drawn as boxes joined by net labels. The report's `reading`
+says which way each page was read. OCR'd values and names deserve a check.
+
+## Importing into an existing project
+
+`import_pdf`, `import_image` and `import_pdf_image` take `mode`: `new` makes a
+new project, `add` adds each page as a new sheet under the root of an existing
+project (`project`, or the one open in KiCad), and `auto` (default) adds a
+single page to the project open in KiCad and makes a new project otherwise.
+The open project is the PCB editor's, or one a running KiCad window names.
+Added sheets keep their symbols in the project library `<project>_imported`;
+designators the project already uses move to 9xx, supply symbols join the
+project's supplies and net labels become global labels. Save in KiCad before
+importing, then reload the schematic there (File > Revert).
+
+## OrCAD Capture and Layout
+
+`import_orcad` reads a Capture `.DSN` (the OLE file Capture saves) without
+Capture: every page becomes a sheet under a root sheet, packages become KiCad
+symbols with their units, Capture's invisible power pins become hidden power
+pins, globals become power symbols, ports and off-page connectors global
+labels. OrCAD Layout footprint names (`SM/R_0603`, `SOG.050/8/...`,
+`CPCYL1/D.650/LS.300/...`) map to KiCad's libraries where a rule knows them;
+the rest are listed, with the OrCAD name kept in an `OrCAD_Footprint` field.
+The result is checked against Capture's own connectivity, pin by pin, and
+`aligned` says whether every net matches. The record layout follows
+[OpenOrCadParser](https://github.com/Werni2A/OpenOrCadParser) (MIT, Dominik Wernberger).
+
+The OrCAD Layout board (`.MAX`, the one beside the `.DSN`, or `board=`) comes
+too, read directly (the format was worked out for this project and checked
+against Layout's own Gerbers and drill file: every pad, via and hole lands
+where Layout put it, at its size). Each part keeps its own pads, padstacks
+(mask and paste openings included), silkscreen, assembly drawing and place
+outline (as courtyard); tracks, vias, free vias, copper areas and pours, the
+outline and the free drawing follow, and the project takes Layout's spacing
+rule. The footprints go into `<name>.pretty` and the schematic points at
+them. Pads take their nets from the schematic; where Layout's copper joins
+pads the schematic keeps apart, the report says so, with KiCad's parity and
+DRC beside it.
+
+## Import workflow
+
+Public installations complete imports with the available converters and report limitations.
+For internal development set `KICAD_MCP_IMPORT_MODE=internal` in the server environment.
+When `import_policy.blocked` is true, treat output as diagnostic only. Stop downstream work,
+fix and test the MCP, restart it and repeat the import. Review source disagreements separately.

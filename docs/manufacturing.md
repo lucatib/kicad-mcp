@@ -1,0 +1,105 @@
+# Checks, parts and manufacturing
+
+From a finished board to the files and parts a fab needs.
+
+## Checks beyond DRC
+
+- `check_dfm` runs KiCad's DRC on a copy whose rules are the fab's minimums
+  (JLCPCB or PCBWay, 2-layer or multilayer, `overrides` for advanced
+  processes). It reports only what the fab cannot make.
+- `calculate_impedance` reads the height, εr and copper thickness from the
+  board's stackup. It gives Z0 and Zdiff, or the width for a target impedance.
+- `simulate_spice` exports the SPICE netlist with kicad-cli and runs it in
+  ngspice (`.op`, `.tran`, `.ac`, `.dc`). Install ngspice from the distro, or
+  set `KICAD_MCP_NGSPICE`. The analysis is one line and probes are vector
+  names, so neither can add a `.control` block. The tool writes its own block,
+  which saves the results. A `.control` block in the schematic's text runs
+  before it over stdio, and is shown under `schematic_control`: a `quit` in it
+  stops ngspice before the results are saved. Over HTTP/SSE the schematic's
+  block is not run, a `.spiceinit` is ignored and an included `.control` block
+  is refused, unless the server runs with `--trust-project-code` (see
+  [What clients may reach](server.md#what-clients-may-reach)).
+- KiKit drives the panel; set `KICAD_MCP_KIKIT` if it is not on `PATH`.
+  Over stdio, or HTTP/SSE with `--trust-project-code` (see [What clients may reach](server.md#what-clients-may-reach)).
+- `check_datasheet_pins` reads the pin table in a part's datasheet PDF and
+  compares it with the symbol's pins and the footprint's pads. It reports
+  pins that are swapped, named differently, missing from the symbol or
+  absent from the datasheet, and pads with no pin. The datasheet comes from
+  the call, the symbol's Datasheet field or its LCSC part. Datasheets with a
+  column or a table per package get the footprint's package, or the one
+  passed as `package`. Names compare loosely: `DO/IO_{1}` = `DO (IO1)`,
+  `~{CS}` = `/CS` = `CS#`, GND = VSS. Only pin tables are read: a pinout that
+  is only drawn, or a scanned datasheet, gives `no_pin_table`. A long
+  datasheet takes some seconds the first time (about 20 s for 200 pages);
+  downloads and readings are cached.
+
+## Parts, stock and prices
+
+LCSC/JLCPCB needs no key. `search_parts` matches resistors and capacitors by
+value and package, and lists JLCPCB basic parts first. `assign_lcsc_parts`
+fills the LCSC field of every BOM line from its value and footprint package.
+`price_bom` costs the design for N boards at the quantity actually bought.
+Each priced line includes its currency. `totals_by_currency` returns separate
+subtotals without conversion. For mixed currencies, `currency`, `total` and
+`per_board` are null.
+
+`import_lcsc_part` turns an LCSC number into a part ready to place: the
+schematic symbol, the footprint and the STEP model, converted from the
+JLCEDA/EasyEDA official library into the project's `LCSC.kicad_sym`,
+`LCSC.pretty` and `LCSC.3dshapes`, registered in the project's library
+tables. The symbol carries Datasheet, LCSC, MPN, Manufacturer and the JLCPCB
+part class, so the BOM and the manufacturing package pick them up. With
+`place` it also puts the part on a schematic, wired to its nets. Each part
+names its source, JLCEDA/EasyEDA official library (https://lceda.cn/,
+https://easyeda.com), as that library's terms ask.
+
+For other distributors, set these in the server's `env`:
+
+| Provider | Variables |
+|---|---|
+| Octopart (Nexar) | `KICAD_MCP_NEXAR_CLIENT_ID`, `KICAD_MCP_NEXAR_CLIENT_SECRET` |
+| Mouser | `KICAD_MCP_MOUSER_API_KEY` |
+| Digi-Key | `KICAD_MCP_DIGIKEY_CLIENT_ID`, `KICAD_MCP_DIGIKEY_CLIENT_SECRET` |
+
+Queries carry only the part number or value searched.
+
+## Manufacturing package
+
+`export_manufacturing` writes everything a board needs to go to production,
+in one call, beside the board:
+
+```
+fabrication/
+  gerber/        every copper, mask, paste, silk and edge layer, drill files
+                 (Excellon, PTH/NPTH separate), drill map PDF, drill report
+  assembly/      <board>_bom.csv (grouped), <board>_positions.csv (pick and
+                 place), <board>_placement.pdf (placement drawing, top and
+                 bottom), <board>_top_bottom_2D_3D.pdf, <board>_ibom.html
+                 (interactive BOM: click a line, see its parts on the board)
+  fixture/       when the board has test points: <board>_test_points.csv,
+                 <board>_test_coverage.csv, <board>_fixture_map.pdf,
+                 <board>.d356 (IPC-D-356 netlist)
+  panel/gerber/  the panel's Gerbers and drill, when kikit_panel.json is there
+  mechanical/    STEP, IPC-2581, ODB++ on request
+panel/<board>_panel.kicad_pcb   the KiKit panel, V-score lines on User.Comments
+<board>.pdf                     the schematic (never inside fabrication/)
+<board>_rev<N>_fabrication.zip  fabrication/ zipped, ready to upload
+```
+
+It refuses to run when KiCad holds unsaved changes. It also refuses when DRC
+finds errors, unless they were accepted with `accept_drc_violations`; accepted
+violations are kept in `<board>.kicad_mcp.json`. With `fab="jlcpcb"` or
+`fab="pcbway"` it adds that fab's BOM and CPL columns, rotation corrections
+included. File names, BOM columns and drawing titles are in English.
+
+`fixture/` is for the test house. The point list gives net, position (same axes
+as the pick and place file), side, pad diameter, and whether a bottom nail or a
+flying probe reaches each point, with the largest standard nail (100, 75 or
+50 mil) its nearest neighbour leaves room for. The coverage file lists the nets
+each method reaches. A board without test points gets no `fixture/` folder; nets
+left without a reachable point are named in `warnings`.
+Preview `place_bottom_test_points` before export. New pads reserve courtyard
+space even for flying probes. The tool takes via and track dimensions from
+the net class and enforces board minima. It writes only a complete plan
+that passes the [DRC checks](advanced-design.md). Pass the fixture maker's
+limits as `fixture={"pitch_mm": 1.91, "edge_mm": 5}`; `fixture=False` skips it.
