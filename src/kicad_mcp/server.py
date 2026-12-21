@@ -51,7 +51,7 @@ from . import moves as moves_mod
 
 mcp = MCPServer(
     name="kicad",
-    version="0.4.1",
+    version="0.5.0",
     instructions=(
         "Tools for KiCad 10. Live PCB access needs KiCad running with the PCB "
         "editor open; schematic tools work on files and need neither. "
