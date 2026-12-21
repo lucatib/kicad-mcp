@@ -338,6 +338,16 @@ More: [Firmware](https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-pe
 
 More: [Undocumented boards](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md)
 
+## Contributing
+
+Have a Mac or Linux machine, a phone and a spare board?
+[Try live board capture and share your results](https://github.com/lucatib/kicad-mcp/issues/18).
+Even a short report confirming that the preview and saved photo worked helps.
+You can keep your board photos private.
+
+For other problems, [open an issue](https://github.com/lucatib/kicad-mcp/issues/new)
+with your OS, KiCad and server versions, the steps you took and what you expected.
+
 ## Tests
 
 ```powershell
