@@ -1,7 +1,9 @@
 # Board photo reverse: from photos and measurements to a KiCad schematic
 
-Status: draft, not implemented. The design is untested against this repository's
-code; names and module paths are proposals.
+Status: the board model and its validation are implemented in
+`src/kicad_mcp/board_model.py` (tools `update_board_model`, `check_board_model`),
+and live capture in `src/kicad_mcp/board_scan.py`. The rest is a draft; its names
+and module paths are proposals.
 
 ## Intent
 
@@ -64,8 +66,12 @@ facts, and the schematic shows which is which.
   `source`, `confidence`, optional `evidence` (photo name and pixel box).
 - `notes[]`: free text with a photo reference.
 
-The model is validated on load (unknown refs, duplicate pins, a pin on two nets
-without a connection chain) and reports the problems it finds.
+A connector position is the pin `row.column` of its part, so every end is
+`ref.pin` with the pin after the first dot. The model is validated before each
+write and on `check_board_model`. Errors: wrong fields or values, unknown refs,
+duplicate pins or connections, a photo marked as confirming, measurements that
+join two net names. Warnings: a hypothesis that joins two net names, a net name
+no connection supports, more than two layers. A model with errors is not written.
 
 ### `import_continuity_table`
 
@@ -110,10 +116,10 @@ count and refuses to continue if more than two are suspected.
 
 ## Implementation order
 
-1. Board model and its validation.
+1. Board model and its validation (done).
 2. `import_continuity_table` and `generate_schematic_from_model` (deterministic, testable).
 3. `prepare_board_photos`.
-4. Live photographic scanning on all three desktop platforms.
+4. Live photographic scanning (done; macOS and Linux acceptance runs open).
 5. `propose_connections_from_photo`.
 
 ## Testing

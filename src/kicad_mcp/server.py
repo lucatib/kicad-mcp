@@ -81,7 +81,10 @@ mcp = MCPServer(
         "two revisions (files or git revisions) use diff_revisions. "
         "New projects start with create_project. "
         "To photograph a real board from a phone, show board_scan_guide, then start_board_scan, "
-        "capture_board_face and review_board_face for each face, and stop_board_scan."
+        "capture_board_face and review_board_face for each face, and stop_board_scan. "
+        "To reverse engineer a board without documentation, record parts and connections with "
+        "update_board_model (photo readings are guesses, multimeter readings facts) and see what "
+        "is left to measure with check_board_model."
     ),
 )
 
@@ -1413,6 +1416,39 @@ def stop_board_scan(session_id: str) -> dict:
     scale. Safe to call twice."""
     from . import board_scan  # noqa: PLC0415
     return board_scan.stop(session_id)
+
+
+# --- board model: reverse engineering a board without documentation ------------------
+
+
+@mcp.tool(annotations=EDIT)
+@tool_result
+def update_board_model(path: str, changes: dict | None = None, remove: list[str] | None = None) -> dict:
+    """Record what is known of a real board without documentation in its model, a .json file (made when missing).
+
+    `changes` holds any of board, parts, pins, connections and notes. Parts merge by `ref`, pins by `ref`
+    and `pin`, connections by their two ends; only the fields given change. A connection is {a, b, source}
+    with ends REF.PIN (U1.7; J1.1.3 for a connector's row 1, column 3): source `continuity` (a multimeter
+    reading) is a confirmed fact, `photo` a hypothesis with a `confidence` 0 to 1 and `evidence`. A photo
+    cannot confirm a connection nor replace a measured one (listed in `kept_measured`). `remove` drops
+    parts ("U2"), pins ("U2.5"), with their connections, or connections ("U1.7 - J1.1.3").
+
+    The result is checked first: with errors nothing is written, and they are returned with the `shape`
+    of a model. Call it with no changes on a new file for an empty model. Changes no schematic or board.
+    """
+    from . import board_model  # noqa: PLC0415
+    return board_model.update(path, changes, remove)
+
+
+@mcp.tool(annotations=READ)
+@tool_result
+def check_board_model(path: str) -> dict:
+    """Check a board model (update_board_model): errors such as unknown parts, pins listed twice or
+    measurements joining two net names; warnings such as a net name no connection supports. Also its
+    nets, each confirmed or still a hypothesis, the parts without a confirmed part number, and
+    `to_measure`: the guessed connections to check with a multimeter, least certain first."""
+    from . import board_model  # noqa: PLC0415
+    return board_model.check_file(path)
 
 
 # --- projects ------------------------------------------------------------

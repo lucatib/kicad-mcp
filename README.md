@@ -298,6 +298,7 @@ before a tool changes or removes what a design already has.
 | Libraries | `list_symbol_libraries`, `search_symbols`, `get_symbol_pins`, `create_library_symbol`, `search_footprints`, `get_library_footprint`, `create_library_footprint`, `check_datasheet_pins` (pins and pads against the datasheet's pin table) |
 | Import | `import_altium` (`.SchDoc`/`.PcbDoc`/`.PrjPcb` to a linked KiCad project, variants included), `import_orcad` (Capture `.DSN` and Layout `.MAX` to a KiCad project, checked net by net), `import_pdf` (a schematic PDF from any CAD program to a KiCad project), `import_image` and `import_pdf_image` (a schematic picture or scanned PDF to a KiCad project) |
 | Board photography | `board_scan_guide`, `start_board_scan`, `board_scan_status`, `capture_board_face`, `review_board_face`, `stop_board_scan` (a phone streams RTMP; the sharpest frame of each burst, reviewed, becomes the face's picture) |
+| Reverse engineering | `update_board_model`, `check_board_model` (parts, pins and connections of a real board, measured facts apart from photo guesses) |
 | Escape hatch | `run_kicad_script` (stdio only, unless `--allow-script`) |
 
 Resources: `kicad://status`, `kicad://templates`, `kicad://fab-capabilities`,
@@ -464,6 +465,20 @@ are `front-001.png`, `back-001.png` (a retake adds `-002`, never overwrites)
 and `manifest.json` in a `board-scan-<time>` folder. A score only ranks a
 burst: glare can score well on unreadable markings, so look before accepting.
 RTMP is unencrypted: use a trusted private network.
+
+### Modelling a board without documentation
+
+`update_board_model` records what is known of a real board in a
+`board_model.json`: parts, pins, connections and notes. A connection from a
+multimeter (`source: continuity`) is a confirmed fact; one read from a photo is
+a hypothesis with a confidence, and never confirms or replaces a measured one.
+Ends are `REF.PIN`, or `J1.1.3` for row 1, column 3 of a connector. A change
+that would leave errors is not written.
+
+`check_board_model` lists errors, warnings, the nets (each confirmed or still a
+hypothesis) and `to_measure`, the guesses to check with the multimeter, least
+certain first. Reading a continuity table and drawing the schematic from the
+model are not there yet.
 
 ### Importing into an existing project
 
