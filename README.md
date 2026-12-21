@@ -234,6 +234,12 @@ More: [Undocumented boards](https://github.com/lucatib/kicad-mcp/blob/main/docs/
 `requires_kicad` tests need a KiCad install. `slow` tests are skipped by default:
 `-m slow` runs only them, `-m ""` runs everything.
 
+## Releasing
+
+Set the new version in `pyproject.toml`, `server.json` (twice) and
+`src/kicad_mcp/server.py`, then publish a GitHub release tagged `v<version>`.
+`.github/workflows/publish.yml` uploads it to PyPI and the MCP Registry.
+
 ## License
 
 MIT

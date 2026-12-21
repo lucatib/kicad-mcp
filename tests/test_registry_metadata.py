@@ -30,3 +30,8 @@ def test_readme_names_the_registry_server():
     server = json.loads((ROOT / "server.json").read_text(encoding="utf-8"))
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     assert f"mcp-name: {server['name']}" in readme
+
+
+def test_server_reports_the_package_version():
+    source = (ROOT / "src" / "kicad_mcp" / "server.py").read_text(encoding="utf-8")
+    assert f'version="{_project()["version"]}"' in source

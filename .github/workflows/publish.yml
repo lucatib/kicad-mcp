@@ -1,0 +1,114 @@
+name: Publish
+
+# Publishing a GitHub release puts that version on PyPI, then in the MCP
+# Registry, which reads the package's README on PyPI to check who owns it.
+# Neither step stores a secret: both log in with GitHub's OIDC token. PyPI must
+# list this repository, publish.yml and the `pypi` environment as a publisher.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check that the tag is the package version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::Release $TAG does not match version $version in pyproject.toml"
+            exit 1
+          fi
+
+      - name: Test the metadata
+        run: |
+          pip install pytest pytest-xdist
+          pip install -e .
+          pytest -q -n0 tests/test_registry_metadata.py
+
+      - name: Build
+        run: |
+          pip install build twine
+          python -m build
+          twine check --strict dist/*
+
+      - name: Start the built wheel in a clean environment
+        run: |
+          python -m venv "$RUNNER_TEMP/clean"
+          "$RUNNER_TEMP/clean/bin/pip" install dist/*.whl
+          cd "$RUNNER_TEMP"
+          clean/bin/qbtapp-kicad-mcp --help
+          clean/bin/python -c 'import kicad_mcp.server'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  pypi:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+      - uses: pypa/gh-action-pypi-publish@release/v1
+
+  registry:
+    needs: pypi
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      MCP_PUBLISHER_VERSION: v1.8.28
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Wait until PyPI serves the version
+        run: |
+          url=$(jq -r '.packages[0] | "https://pypi.org/pypi/\(.identifier)/\(.version)/json"' server.json)
+          for _ in $(seq 30); do
+            curl -fsS -o /dev/null "$url" && exit 0
+            sleep 10
+          done
+          echo "::error::$url is still missing"
+          exit 1
+
+      - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Download and verify mcp-publisher
+        run: |
+          archive=mcp-publisher_linux_amd64.tar.gz
+          base_url="https://github.com/modelcontextprotocol/registry/releases/download/$MCP_PUBLISHER_VERSION"
+          for file in "$archive" "$archive.sigstore.json"; do
+            curl -fsSL -o "$file" "$base_url/$file"
+          done
+          cosign verify-blob \
+            --bundle "$archive.sigstore.json" \
+            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/$MCP_PUBLISHER_VERSION" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$archive"
+          tar xzf "$archive" mcp-publisher
+
+      - name: Publish server.json
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing
