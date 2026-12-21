@@ -39,8 +39,42 @@ Also four prompts (`new_board`, `design_review`, `prepare_fabrication`,
 
 ## Install
 
-The server runs in a virtual environment built from KiCad's own Python, the only
-one that can load `pcbnew`:
+You need KiCad 10 and [uv](https://docs.astral.sh/uv/getting-started/installation/).
+Run this once:
+
+```powershell
+uvx qbtapp-kicad-mcp doctor
+```
+
+It finds KiCad, prepares an environment on KiCad's own Python, the only one that can
+load `pcbnew`, and checks the setup, with a remedy for each failure. The first run
+downloads the packages and can take a minute. Then add the server to your client:
+
+```json
+{
+  "mcpServers": {
+    "kicad": {
+      "command": "uvx",
+      "args": ["qbtapp-kicad-mcp"]
+    }
+  }
+}
+```
+
+Verified with KiCad 10.0.6, 10.0.7 and 10.0.8.
+
+- **KiCad somewhere else:** set `KICAD_MCP_KICAD_ROOT` to the folder that contains
+  `bin`. Flatpak and AppImage builds are not supported.
+- **Pictures and scans:** `import_image`, `import_pdf_image` and board photography
+  need `uvx "qbtapp-kicad-mcp[image]"` (Python 3.12 or older: add `--python 3.12`).
+- **Update:** `uvx qbtapp-kicad-mcp@latest doctor`, then reconnect the server.
+- **Fewer tokens:** add `"--compact"` to `args` for clients that load every tool at
+  the start.
+- **HTTP, OAuth and access limits:** see [Running the server](https://github.com/lucatib/kicad-mcp/blob/main/docs/server.md).
+
+### From a checkout
+
+To work on the server, build the environment yourself from KiCad's Python:
 
 | Platform | KiCad's Python |
 |---|---|
@@ -53,37 +87,12 @@ one that can load `pcbnew`:
 git clone https://github.com/lucatib/kicad-mcp.git
 cd kicad-mcp
 & "C:\Program Files\KiCad\10.0\bin\python.exe" -m venv --system-site-packages .venv
-.venv\Scripts\python.exe -m pip install -e .
+.venv\Scripts\python.exe -m pip install -e ".[dev,image]"
 .venv\Scripts\python.exe -m kicad_mcp doctor
 ```
 
-On Linux and macOS use `.venv/bin/python`. `doctor` checks the setup and gives a
-remedy for each failure. Verified with KiCad 10.0.6, 10.0.7 and 10.0.8.
-
-- **KiCad somewhere else:** set `KICAD_MCP_KICAD_ROOT` to the folder that contains
-  `bin`. Flatpak and AppImage builds are not supported.
-- **Pictures and scans:** `import_image`, `import_pdf_image` and board photography
-  need `pip install -e ".[image]"` (Python 3.12 or older).
-- **Update:** `git pull`, `pip install -e .` again, then reconnect the server.
-
-## Connect a client
-
-Use the path of your own checkout:
-
-```json
-{
-  "mcpServers": {
-    "kicad": {
-      "command": "C:\\Workspace\\mcp_kicad\\.venv\\Scripts\\python.exe",
-      "args": ["-m", "kicad_mcp"],
-      "env": {}
-    }
-  }
-}
-```
-
-Add `"--compact"` to `args` for clients that load every tool at the start.
-For HTTP, OAuth and access limits see [Running the server](https://github.com/lucatib/kicad-mcp/blob/main/docs/server.md).
+The client's `command` is then that `python.exe`, with `"args": ["-m", "kicad_mcp"]`.
+On Linux and macOS use `.venv/bin/python`.
 
 ## Before you start
 

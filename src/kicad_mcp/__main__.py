@@ -6,6 +6,12 @@ import sys
 
 
 def main() -> None:
+    from .handoff import hand_off
+
+    code = hand_off(sys.argv[1:])
+    if code is not None:
+        raise SystemExit(code)
+
     if len(sys.argv) > 1 and sys.argv[1] == "doctor":
         from .doctor import main as doctor_main
 

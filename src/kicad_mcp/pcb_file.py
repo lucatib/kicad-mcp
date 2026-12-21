@@ -157,8 +157,10 @@ def _pcbnew():
     try:
         import pcbnew  # noqa: PLC0415 - heavy, optional
     except Exception as exc:  # noqa: BLE001
+        from . import handoff  # noqa: PLC0415
+        why = f" KiCad's Python could not be used: {handoff.failure}" if handoff.failure else ""
         raise ToolInputError(
-            f"pcbnew is not importable, so board files cannot be read: {exc}",
+            f"pcbnew is not importable, so board files cannot be read: {exc}.{why}",
             remedy="Run the server with KiCad's own Python (see the README), "
                    "or open the board in KiCad and omit `path`.",
         ) from exc
