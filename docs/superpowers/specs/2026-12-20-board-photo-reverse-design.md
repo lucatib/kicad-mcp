@@ -4,6 +4,7 @@ Status: the board model and its validation are implemented in
 `src/kicad_mcp/board_model.py` (tools `update_board_model`, `check_board_model`),
 the continuity table in `src/kicad_mcp/continuity.py` (`import_continuity_table`),
 the schematic in `src/kicad_mcp/model_schematic.py` (`generate_schematic_from_model`),
+photo preparation in `src/kicad_mcp/board_photos.py` (`prepare_board_photos`),
 and live capture in `src/kicad_mcp/board_scan.py`. The rest is a draft; its names
 and module paths are proposals.
 
@@ -110,7 +111,9 @@ stop or cancellation. A failed capture must preserve previously accepted images.
 ### `prepare_board_photos`
 
 Input: front and back photos, a known length for scale (for example a connector
-pitch), optional outline. Output: rectified images, tiles around every package, and
+pitch) or the board's size, the corners when they cannot be found. Output: rectified
+images, the back seen through the front, a grid of tiles and one around every part the
+model places (packages are not detected), and
 `needs_reading`: the JSON shape for `parts[]` and `connections[]` the AI fills in.
 Rejects photos that are too tilted, blurred or glared, with the reason.
 
@@ -125,7 +128,7 @@ count and refuses to continue if more than two are suspected.
 
 1. Board model and its validation (done).
 2. `import_continuity_table` and `generate_schematic_from_model` (done).
-3. `prepare_board_photos`.
+3. `prepare_board_photos` (done; not yet tried on a real board).
 4. Live photographic scanning (done; macOS and Linux acceptance runs open).
 5. `propose_connections_from_photo`.
 
@@ -141,6 +144,6 @@ count and refuses to continue if more than two are suspected.
 
 ## Open questions
 
-- Photo quality limits to enforce on input.
+- Photo quality limits: set on synthetic pictures, to be checked on real ones.
 - Alignment of the two faces on boards with few through-holes.
 - Whether the model should be a KiCad project file instead of a separate JSON.

@@ -24,7 +24,7 @@ SOURCES = ("photo", "continuity")
 SHAPE = {
     "board": {"name": "text", "outline_mm": "[width, height] or null", "layers": "copper layers, or null if unknown",
               "scale_mm_per_px": {"front-001.png": "mm per pixel of that photo"}},
-    "parts": [{"ref": "designator, no dots, e.g. U1", "package": "e.g. SOIC-8", "position_mm": "[x, y] or null",
+    "parts": [{"ref": "designator, no dots, e.g. U1", "package": "e.g. SOIC-8", "position_mm": "[x, y] mm from the board's top-left corner seen from the front, or null",
                "side": "front or back", "rotation": "degrees", "marking_raw": "the marking exactly as read",
                "candidates": [{"mpn": "part number", "description": "text", "confidence": "0 to 1"}],
                "function": "the circuit it belongs to, e.g. CAN or Power, optional",

@@ -31,6 +31,24 @@ and `manifest.json` in a `board-scan-<time>` folder. A score only ranks a
 burst: glare can score well on unreadable markings, so look before accepting.
 RTMP is unencrypted: use a trusted private network.
 
+## Preparing the photos
+
+`prepare_board_photos` takes the front and back pictures, or a scan's folder,
+and makes them ready to be read:
+
+- the board's corners are found on a plain background (or given as `corners`),
+  the perspective is removed and the picture put to scale, from
+  `board_size_mm` or from two `scale_points` a known `length_mm` apart;
+- the two faces are lined up by `landmarks` they share, and
+  `back-through-front.png` shows the back as seen through the front;
+- both are cut into `tiles/`, each with its place on the board in mm. With a
+  board model as `path`, every part that has a position gets a tile too.
+
+A blurred, burnt-out, tilted or too small photo is refused with the reason;
+`force` uses it anyway. The blur limit was set on synthetic pictures. Lens
+distortion is not removed. The tool recognises nothing: the AI reads the tiles
+and records what it sees as hypotheses.
+
 ## Modelling a board without documentation
 
 `update_board_model` records what is known of a real board in a

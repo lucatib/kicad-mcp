@@ -82,7 +82,8 @@ mcp = MCPServer(
         "New projects start with create_project. "
         "To photograph a real board from a phone, show board_scan_guide, then start_board_scan, "
         "capture_board_face and review_board_face for each face, and stop_board_scan. "
-        "To reverse engineer a board without documentation, record parts and connections with "
+        "To reverse engineer a board without documentation, square and tile its photos with "
+        "prepare_board_photos, record parts and connections with "
         "update_board_model (photo readings are guesses, multimeter readings facts), read a "
         "multimeter's table with import_continuity_table, and see what "
         "is left to measure with check_board_model; generate_schematic_from_model draws it in KiCad."
@@ -1420,6 +1421,34 @@ def stop_board_scan(session_id: str) -> dict:
 
 
 # --- board model: reverse engineering a board without documentation ------------------
+
+
+@mcp.tool(annotations=EDIT)
+@tool_result
+def prepare_board_photos(sources: list[str], output_dir: str | None = None, board_size_mm: list[float] | None = None,
+                         scale_points: dict | None = None, length_mm: float | None = None,
+                         corners: dict | None = None, landmarks: dict | None = None, path: str | None = None,
+                         force: bool = False, overwrite: bool = False) -> dict | list[dict | Image]:
+    """Make photos of a real board ready to be read: square, to scale, lined up and cut into tiles.
+
+    `sources`: [front, back] pictures, [front] alone, or the folder of a board scan, which brings its scale
+    and landmarks. The scale comes from `board_size_mm` [width, height] as the front photo shows the board,
+    or from two `scale_points` {"front": [[x, y], [x, y]]} that are `length_mm` apart. The board's corners
+    are found on a plain background; when they are not, the photo comes back with `needs_corners`: call
+    again with `corners` {"front": [[x, y] x 4]}. `landmarks` {"front": {"hole": [x, y]}, "back": {...}}
+    line the faces up; without them the back is assumed turned over left to right. All in photo pixels.
+
+    A blurred, burnt-out, tilted or too small photo is refused with the reason (`rejected`) unless `force`.
+    Writes front.png, back.png, back-through-front.png (the back seen through the front, to follow tracks
+    across vias) and tiles/ in `output_dir` (default prepared/ beside the photo; must be empty unless
+    `overwrite`). Each tile says where it is in mm; with `path`, a board model, every part with a
+    position also gets its own. Then read the tiles as `needs_reading` says and save what you see with
+    update_board_model. Look at the pictures returned first: is the whole board there, square?
+    """
+    from . import board_photos  # noqa: PLC0415
+    out, pictures = board_photos.prepare(sources, output_dir, board_size_mm, scale_points, length_mm, corners,
+                                         landmarks, path, force, overwrite)
+    return [out, *(Image(data=p, format="jpeg") for p in pictures)]
 
 
 @mcp.tool(annotations=EDIT)
