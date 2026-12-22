@@ -116,9 +116,22 @@ def _sheet_path(path: str, sheets: list[str]) -> str:
     return _sheet_path(parent, sheets) + path[len(parent):-1].replace("/", "{slash}") + "/"
 
 
-def pad_pin_differences(pads: dict[str, set[str]], nets: dict[str, PadSet]) -> list[dict]:
-    """Parts whose footprint and symbol do not have the same numbers, as the source draws them."""
-    pins: dict[str, set[str]] = {}
+def lone_pins(nets: dict[str, PadSet], exclude_refs: set[str]) -> dict[tuple[str, str], str]:
+    """The pins alone on their net once the parts missing from one side are left out -> the net."""
+    out = {}
+    for name, pads in nets.items():
+        kept = [p for p in pads if p[0] not in exclude_refs]
+        if len(kept) == 1:
+            out[kept[0]] = name
+    return out
+
+
+def pad_pin_differences(pads: dict[str, set[str]], nets: dict[str, PadSet],
+                        drawn: set[str] = frozenset()) -> list[dict]:
+    """Parts whose footprint and symbol do not have the same numbers, as the source draws them.
+
+    `drawn` are the schematic's parts: one whose symbol has no pins is in no net."""
+    pins: dict[str, set[str]] = {ref: set() for ref in drawn}
     for joined in nets.values():
         for ref, pin in joined:
             pins.setdefault(ref, set()).add(pin)
@@ -154,8 +167,11 @@ def refs_in(item: dict) -> set[str]:
 _PAD_PIN = re.compile(r"No pad found for pin |No corresponding pin found")
 
 
-def summarize_parity(report: dict, known_refs: set[str], pad_refs: set[str] = frozenset()) -> dict:
-    """Counts by kind, and the entries no known source disagreement explains."""
+def summarize_parity(report: dict, known_refs: set[str], pad_refs: set[str] = frozenset(),
+                     padless: set[str] = frozenset()) -> dict:
+    """Counts by kind, and the entries no known source disagreement explains.
+
+    `padless` footprints are drawings: two of one name join nothing wrongly."""
     entries = report.get("schematic_parity", [])
     counts = {"missing_footprint": 0, "extra_footprint": 0, "duplicate_footprints": 0}
     other: dict[str, int] = {}
@@ -168,6 +184,8 @@ def summarize_parity(report: dict, known_refs: set[str], pad_refs: set[str] = fr
             other[kind] = other.get(kind, 0) + 1
         refs = set().union(*(refs_in(i) for i in e.get("items", []))) | refs_in(e)
         if refs and refs <= pad_refs and _PAD_PIN.search(e.get("description", "")):
+            continue
+        if kind == "duplicate_footprints" and refs and refs <= padless:
             continue
         if not refs or not refs <= known_refs:
             unexplained.append({"type": kind, "description": e.get("description", ""),
@@ -197,7 +215,7 @@ PHYSICAL_CHECKS = (
 
 
 def parity(install, pcb: Path, known_refs: set[str], output: Path | None = None,
-           timeout: int = 900, pad_refs: set[str] = frozenset()) -> dict:
+           timeout: int = 900, pad_refs: set[str] = frozenset(), padless: set[str] = frozenset()) -> dict:
     """KiCad's schematic parity, run on a copy whose project ignores every physical check.
 
     `pad_refs` are the parts whose pads and pins are already known to differ."""
@@ -226,7 +244,7 @@ def parity(install, pcb: Path, known_refs: set[str], output: Path | None = None,
         return {"error": f"kicad-cli wrote no DRC report: {why}", "missing": None, "extra": None,
                 "duplicates": None, "other": {},
                 "unexplained": [{"type": "parity_not_run", "description": why, "refs": []}]}
-    summary = summarize_parity(report, known_refs, pad_refs)
+    summary = summarize_parity(report, known_refs, pad_refs, padless)
     summary["unconnected"] = len(report.get("unconnected_items", []))
     summary["report_file"] = str(out)
     return summary

@@ -138,3 +138,26 @@ def test_a_global_net_that_starts_with_a_slash_is_no_sheet_path(tmp_path):
     assert names == {"/CS_EXP1", "/CS/2"}
     assert verify.kicad_net_name("/CS_EXP1", ["/"], names) == "{slash}CS_EXP1"
     assert verify.kicad_net_name("/OTHER", ["/"], names) == "/OTHER"
+
+
+def test_a_symbol_without_pins_still_shows_its_boards_pads():
+    # A screw drawn without pins whose pad the board ties to GND.
+    pads = {"V6": {"1"}, "V5": set(), "LOGO": {"1"}}
+    assert verify.pad_pin_differences(pads, {}, drawn={"V6", "V5"}) == [
+        {"kind": "pad_without_pin", "ref": "V6", "pads": ["1"]}]
+
+
+def test_a_duplicated_footprint_without_pads_is_no_net_question():
+    twice = {"schematic_parity": [
+        {"type": "duplicate_footprints", "description": "Duplicate footprints",
+         "items": [{"description": f"Footprint {ref}"}] * 2} for ref in ("TITLE", "R1")]}
+    out = verify.summarize_parity(twice, set(), padless={"TITLE"})
+    assert out["duplicates"] == 2
+    assert [e["refs"] for e in out["unexplained"]] == [["R1"]]
+
+
+def test_a_net_whose_other_parts_are_not_on_the_board_leaves_a_lone_pin():
+    nets = {"UHCONX": {("U2", "43"), ("R28", "1")}, "unconnected-(U2-Pad5)": {("U2", "5")},
+            "GND": {("U2", "1"), ("C1", "2")}, "B": {("R28", "2"), ("Q1", "1")}}
+    assert verify.lone_pins(nets, {"R28", "Q1"}) == {
+        ("U2", "43"): "UHCONX", ("U2", "5"): "unconnected-(U2-Pad5)"}
