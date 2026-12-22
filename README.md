@@ -4,7 +4,7 @@
 
 An MCP server that lets an AI assistant work in **KiCad 10**, from an idea to the
 files a fab needs: schematics, boards, routing, checks, real parts with prices,
-manufacturing files, and import from Altium, OrCAD, PDFs and pictures.
+manufacturing files and panels, and import from Altium, OrCAD, PDFs and pictures.
 Windows, Linux and macOS.
 
 Ask your assistant for a result: it picks the tools. See the [examples](#examples).
@@ -61,6 +61,19 @@ export_manufacturing("amp.kicad_pcb", fab_house="jlcpcb")
 ```
 
 Gerbers, drill, BOM, placement files, assembly drawings and a zip to upload.
+
+**Panelize for production**
+
+> Panelize the board 2 by 3 with V-scores and check the panel files.
+
+```python
+export_manufacturing("amp.kicad_pcb", fab_house="jlcpcb",
+                     panel={"layout": {"rows": 2, "cols": 3}, "cuts": {"type": "vcuts"}})
+verify_panel_package("amp.kicad_pcb", "amp_rev1_fabrication.zip")
+```
+
+KiKit builds the panel; its Gerbers go into the same zip, V-score lines included.
+A `kikit_panel.json` beside the board is used without asking.
 
 **What changed since the last commit**
 
