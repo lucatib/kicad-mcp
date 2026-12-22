@@ -16,6 +16,10 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
         python-version: ["3.11", "3.12"]
+        # macOS runners are scarce: a job that never gets one fails the whole run.
+        exclude:
+          - os: macos-latest
+            python-version: "3.11"
     steps:
       - uses: actions/checkout@v4
 
