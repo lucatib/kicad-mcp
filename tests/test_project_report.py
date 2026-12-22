@@ -95,7 +95,19 @@ def test_a_connector_or_library_name_is_not_a_function():
 
 def test_unnamed_inputs_and_outputs_are_not_told_as_zero():
     e = _ics({"CONN1": "8P"})
-    assert (e["Inputs"], e["Outputs"]) == ("?", "?")
+    assert "Inputs" not in e and "Outputs" not in e
+    assert e["Direction unknown"] == "4"
+
+
+def test_connector_direction_uses_board_pin_types_once_per_net():
+    types = {"a": "input", "b": "output", "c": "bidirectional", "d": "passive",
+             "e": "power_in", "GND": "input", "+5V": "output", "RESET_IN": "passive"}
+    nets = {n: circuit.Net(n, "", [circuit.Node("U1", "1", "", t),
+                                  circuit.Node("J1", "1", "", "output")]) for n, t in types.items()}
+    c = circuit.Circuit("x", {}, nets, {})
+    assert project_report._connector_io(c, set(nets), {"J1"}) == {
+        "Inputs": 2, "Outputs": 1, "Bidirectional": 1, "Direction unknown": 1}
+
 
 
 def test_many_values_are_cut_short():
@@ -257,3 +269,15 @@ def test_tool_on_a_real_project(tmp_path):
     out = server.project_report(str(tmp_path))
     assert out["added"] == 1 and "problems" not in out
     assert "**Power supplies:**" in Path(out["report"]).read_text(encoding="utf-8")
+
+
+def test_preview_only_omits_wholly_external_pads():
+    corners = ["0 0", "10 0", "10 10", "0 10"]
+    board = "".join(f'\t(gr_line (start {a}) (end {b}) (layer "Edge.Cuts")\n\t)\n'
+                    for a, b in zip(corners, corners[1:] + corners[:1]))
+    for ref, angle in [("R1", 0), ("R2", 90)]:
+        board += (f'\t(footprint "R"\n\t\t(at 5 12 {angle})\n\t\t(property "Reference" "{ref}")\n'
+                  '\t\t(pad "1" smd rect (at 3 0))\n\t)\n')
+    preview, outside = project_report._preview_board(board)
+    assert outside == ["R1"] and "R1" not in preview and "R2" in preview
+    assert project_report._preview_board(BOARD) == (BOARD, [])

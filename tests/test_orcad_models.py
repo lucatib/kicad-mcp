@@ -71,3 +71,20 @@ def test_finds_models_in_the_kicad_library():
            [(str(8 - i), False, 1.27 * i, -4.98) for i in range(4)]
     key, placed, _ = models.find("SOG.050/8/WG.244/L.200", soic, ROOT)
     assert key.startswith("Package_SO:SOIC-8") and placed[0]["rotate"][2] == pytest.approx(270)
+
+
+def test_elstmux_u4_mirrored_instance_keeps_library_model():
+    pads = [(str(i+1), True, 2.54*i, 0) for i in range(14)] + [
+        (str(28-i), True, 2.54*i, -15.24) for i in range(14)]
+    original = [{"rotate": (0, 0, 270), "offset": (0, 0, 0)}]
+    mirrored = [(n, t, -x, y) for n, t, x, y in pads]
+    model, = models.for_instance(original, pads, mirrored)
+    assert model["rotate"] == (0, 180, 90)
+    assert model["offset"] == (0, 0, -1.6)
+    assert original[0]["rotate"] == (0, 0, 270)
+    back = [(n, t, x, -y) for n, t, x, y in pads]
+    assert models.for_instance(original, pads, back, bottom=True) == original
+    assert not models.for_instance(original, pads, mirrored[:-1])
+    rotated, = models.for_instance(original, pads, turned(pads, 90, (3, 4)))
+    assert rotated["rotate"] == (0, 0, 0)
+    assert rotated["offset"] == (3, -4, 0)

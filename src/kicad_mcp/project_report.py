@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import tempfile
 from collections import defaultdict
+from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -26,7 +28,7 @@ from .errors import KicadMcpError, ToolInputError
 
 ISOMETRIC = "-45,0,45"
 IMAGES = "report_images"
-_FORMAT = 4  # raise it when the text or the picture changes, so old sections are redone
+_FORMAT = 5  # raise it when the text or the picture changes, so old sections are redone
 _WORKERS = 3
 _SECTION = re.compile(r"<!-- kicad-project (?P<key>\S+) (?P<stamp>\w+) -->\n.*?<!-- /kicad-project -->", re.S)
 _DRAWN = re.compile(r'\(footprint\s|\(layer\s+"?Edge\.Cuts"?\s*\)')
@@ -145,6 +147,35 @@ def _purpose(c: circuit.Circuit, kinds: dict[str, list[str]], text: dict[str, st
     return what + (" with " + (", ".join(extras[:-1]) + " and " if len(extras) > 1 else "") + extras[-1] if extras else "")
 
 
+def _connector_io(c: circuit.Circuit, ports: set[str], connectors: set[str]) -> dict[str, int]:
+    """Count distinct external nets. A board-side receiver indicates an input."""
+    counts = {"Inputs": 0, "Outputs": 0, "Bidirectional": 0, "Direction unknown": 0}
+    for path in ports:
+        name = path.rsplit("/", 1)[-1].upper()
+        if not name or _SUPPLY.search(name) or re.match(
+                r"^(?:[+-]?\d+(?:[.]\d+)?V\d*|[ADP]?GND\d*|EARTH|NC|UNCONNECTED-.*)$", name):
+            continue
+        net = c.nets.get(path)
+        types = {node.type.split("+")[0].lower() for node in net.nodes
+                 if node.reference not in connectors} if net else set()
+        if types & {"power_in", "power_out"}:
+            continue
+        if _INPUT.match(name) or re.match(r"^(?:INPUT|INGRESSO|[AD]?IN)[_-].+|^.+[_-]IN\d*$", name):
+            key = "Inputs"
+        elif _OUTPUT.match(name) or re.match(r"^(?:OUTPUT|USCITA|[AD]?OUT)[_-].+|^.+[_-]OUT\d*$", name):
+            key = "Outputs"
+        elif types & {"output", "open_collector", "open_emitter"}:
+            key = "Outputs"
+        elif "bidirectional" in types:
+            key = "Bidirectional"
+        elif "input" in types and not types & {"tri_state", "unspecified"}:
+            key = "Inputs"
+        else:
+            key = "Direction unknown"
+        counts[key] += 1
+    return {key: count for key, count in counts.items() if count}
+
+
 def summarize(c: circuit.Circuit) -> tuple[str, dict[str, object]]:
     """What the circuit is for ("" if unknown), and what it has as short entries: counts, and yes or no.
 
@@ -157,9 +188,7 @@ def summarize(c: circuit.Circuit) -> tuple[str, dict[str, object]]:
 
     ports = {n for ref in kinds["connector"] for n in c.pin_nets.get(ref, {}).values()}
     names = [n.rsplit("/", 1)[-1] for n in ports]
-    signals = [n for n in names if not _SUPPLY.search(n)]
-    inputs = sum(bool(_INPUT.match(n)) for n in signals)
-    outputs = sum(bool(_OUTPUT.match(n)) for n in signals) or len(kinds["relay"])
+    io = _connector_io(c, ports, set(kinds["connector"]))
     motor = [r for r, s in text.items() if _MOTOR.search(s) and r not in kinds["connector"]]
     isolated = kinds["optocoupler"] + [r for r, s in text.items() if _ISOLATED.search(s)]
     clock = (kinds["crystal"] + kinds["real-time clock"]
@@ -172,8 +201,7 @@ def summarize(c: circuit.Circuit) -> tuple[str, dict[str, object]]:
     entries = [
         ("Power supplies", len(kinds["regulator"])),
         ("Amplifiers", len(kinds["amplifier"])),
-        ("Inputs", inputs or "?"),
-        ("Outputs", outputs or "?"),
+        *io.items(),
         ("Relays", len(kinds["relay"])),
         ("Transistors", len(kinds["switch"])),
         ("Opto-isolated", yes(isolated)),
@@ -252,6 +280,44 @@ def _stamp(pro: Path) -> str:
     return hashlib.sha1(repr(state).encode()).hexdigest()[:12]
 
 
+def _preview_board(board: str) -> tuple[str, list[str]]:
+    """Omit parked footprints only in the render copy of a rectangular PCB."""
+    edges = [g for g in re.findall(r"(?ms)^\t\(gr_\w+.*?^\t\)", board) if '(layer "Edge.Cuts")' in g]
+    if len(edges) != 4 or any(not g.startswith("\t(gr_line") for g in edges):
+        return board, []
+    points = [tuple(map(float, xy)) for g in edges
+              for xy in re.findall(r"\((?:start|end) ([-.\d]+) ([-.\d]+)\)", g)]
+    if len(points) != 8 or len(set(points)) != 4 or any(points.count(p) != 2 for p in points):
+        return board, []
+    xs, ys = map(set, zip(*points))
+    if len(xs) != 2 or len(ys) != 2 or any(a[0] != b[0] and a[1] != b[1]
+                                           for a, b in zip(points[::2], points[1::2])):
+        return board, []
+    outside = []
+
+    def keep(match):
+        fp = match[0]
+        ref = re.search(r'\(property "Reference" "([^"]+)"', fp)
+        at = re.search(r'^\t\t\(at ([^)]*)\)', fp, re.M)
+        pads = re.findall(r'\(pad "[^"]*" \w+ \w+\s+\(at ([-.\d]+) ([-.\d]+)', fp)
+        if not ref or not at or not pads or len(pads) != fp.count("\n\t\t(pad "):
+            return fp
+        x, y, *angle = map(float, at[1].split())
+        th = math.radians(angle[0] if angle else 0)
+        co, si = math.cos(th), math.sin(th)
+        centres = [(x + u*co + v*si, y - u*si + v*co) for u, v in
+                   (map(float, pair) for pair in pads)]
+        for axis, bounds in enumerate((xs, ys)):
+            coords = [pt[axis] for pt in centres]
+            if min(coords) > max(bounds) + 0.1 or max(coords) < min(bounds) - 0.1:
+                outside.append(ref[1])
+                return ""
+        return fp
+
+    preview = re.sub(r"(?ms)^\t\(footprint .*?^\t\)", keep, board)
+    return preview, sorted(outside, key=natural_key)
+
+
 def _section(install, pro: Path, key: str, stamp: str, image: Path, base: Path) -> tuple[str, dict]:
     """One project's Markdown, and what could not be done for it."""
     sch, pcb = pro.with_suffix(".kicad_sch"), pro.with_suffix(".kicad_pcb")
@@ -263,14 +329,22 @@ def _section(install, pro: Path, key: str, stamp: str, image: Path, base: Path) 
     elif not _DRAWN.search(board):
         picture = "*The board is empty.*"
     else:
+        preview, outside = _preview_board(board)
         try:
-            result = kcli.render_pcb(install, pcb, output=image, rotate=ISOMETRIC, width=1200, height=900)
+            with (tempfile.TemporaryDirectory() if outside else nullcontext()) as tmp:
+                source = pcb
+                if outside:
+                    source = Path(tmp) / pcb.name
+                    source.write_text(preview.replace("${KIPRJMOD}", pcb.parent.as_posix()), encoding="utf-8")
+                result = kcli.render_pcb(install, source, output=image, rotate=ISOMETRIC, width=1200, height=900)
             if not result.get("output_file"):
                 problems["image"] = (result.get("stderr") or result.get("stdout") or "no image").strip()[-300:]
         except (KicadMcpError, OSError) as exc:
             problems["image"] = str(exc)
         picture = ("*The 3D view could not be rendered.*" if "image" in problems
                    else f"![{_escape(pro.stem)} isometric 3D view]({_link(image, base)})")
+        if outside:
+            picture += "\n\n**Outside board (omitted from preview):** " + _escape(", ".join(outside))
     if not sch.is_file():
         text = "No schematic file."
     else:

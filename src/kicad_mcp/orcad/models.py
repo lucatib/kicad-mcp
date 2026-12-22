@@ -21,7 +21,7 @@ from .footprints import map_footprint
 
 _PAD = re.compile(r'\(pad\s+"([^"]*)"\s+(\w+)\s+\w+\s*\(at\s+([-\d.]+)\s+([-\d.]+)')
 _MODEL = re.compile(r'\(model\s+"([^"]+)"(.*?)\n\t\)', re.S)
-_XYZ = re.compile(r'\((offset|scale|rotate)\s*\(xyz\s+([-\d.e]+)\s+([-\d.e]+)\s+([-\d.e]+)\)\)')
+_XYZ = re.compile(r'\((offset|scale|rotate)\s*\(xyz\s+([-\d.e]+)\s+([-\d.e]+)\s+([-\d.e]+)\s*\)\s*\)')
 
 TOL_THT = 0.35      # mm: a lead must still reach its hole
 TOL_SMD = 1.6       # mm: Layout's hand-solder pads run well past the package
@@ -192,3 +192,33 @@ def place(models: list[dict], fit) -> list[dict]:
         out.append({**m, "offset": (round(nx, 4), round(-ny, 4), oz),
                     "rotate": (rx, ry, round(rz + math.degrees(th), 3) % 360)})
     return out
+
+
+def for_instance(models, library, placed, *, bottom=False, thickness=1.6):
+    """Align a cached library model with the actual footprint's local pad axes.
+
+    KiCad already flips back-side models. Undo that reflection on the target
+    pads before fitting. Some Layout THT instances instead mirror their pins
+    on the front (e.g. a DIP mounted underneath another IC).
+    """
+    if bottom:
+        placed = [(n, t, x, -y) for n, t, x, y in placed]
+    if library == placed:
+        return models
+    fit = _fit_numbered(placed, library)
+    if fit is None:
+        return models if sorted(p[2:] for p in placed) == sorted(p[2:] for p in library) else []
+    if fit[2] <= TOL_THT:
+        return place(models, fit)
+    if not all(t for _, t, _, _ in library + placed):
+        return []
+    fit = _fit_numbered(placed, [(n, t, -x, y) for n, t, x, y in library])
+    if fit[2] > TOL_THT:
+        return []
+    flipped = []
+    for model in models:
+        x, y, z = model["offset"]
+        rx, ry, rz = model["rotate"]
+        flipped.append({**model, "offset": (-x, y, -thickness - z),
+                        "rotate": (rx, (ry + 180) % 360, -rz)})
+    return place(flipped, fit)

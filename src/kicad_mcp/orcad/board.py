@@ -160,6 +160,7 @@ class BoardWriter:
         self.L = board
         self.footprint_root = footprint_root    # KiCad's footprint libraries, to borrow 3D models from
         self._models: dict[str, list] = {}
+        self._model_pads: dict[str, list] = {}
         self.fields = fields or {}          # reference -> the schematic's Value and OrCAD_Footprint
         self.project = project
         self.pin_nets = pin_nets
@@ -175,6 +176,7 @@ class BoardWriter:
             xs = [c.x for c in board.components] or [0]
             ys = [c.y for c in board.components] or [0]
         self.x0, self.y1 = min(xs), max(ys)
+        self.outline_bounds = (min(xs), min(ys), max(xs), max(ys)) if o is not None else None
         self.copper = self._copper_layers()
         self.net_names = self._net_map()
         names = sorted(set(pin_nets.values()) | set(self.net_names.values()) - {""})
@@ -433,7 +435,13 @@ class BoardWriter:
                 node += self._graphic(o, GRAPHIC_LAYERS[o.layer], True, (*key, "ob", i))
         node += pads
         self._turn = False
-        node += [_model_node(m) for m in self.models(comp, name, node if local and not bottom else None)]
+        models = self.models(comp, name, node if local and not bottom else None)
+        if models and not local:
+            actual = fp_models.pads(sexpr.dumps(node))
+            models = fp_models.for_instance(models, self._model_pads[name], actual, bottom=bottom)
+            if not models:
+                self.report.setdefault("model_pad_mismatches", []).append(ref)
+        node += [_model_node(m) for m in models]
         return node
 
     def models(self, comp: lay.Component, name: str, local_node=None) -> list[dict]:
@@ -449,7 +457,8 @@ class BoardWriter:
                 local_node = self.footprint(base, local=True, lib_name=name)
             lib = self.L.library_footprint(comp)
             orcad = self.L.footprints[lib if lib is not None else comp.footprint].name
-            hit = fp_models.find(orcad, fp_models.pads(sexpr.dumps(local_node)), self.footprint_root, comp.package)
+            self._model_pads[name] = fp_models.pads(sexpr.dumps(local_node))
+            hit = fp_models.find(orcad, self._model_pads[name], self.footprint_root, comp.package)
             self._models[name] = hit[1] if hit else []
             self.report["models_from" if hit else "footprints_without_3d_model"].append(
                 f"{name} <- {hit[0]}" if hit else name)
@@ -481,6 +490,15 @@ class BoardWriter:
             doc.append(make("net", i, name))
         for comp in L.components:
             if 0 <= comp.footprint < len(L.footprints) and not self.free_via(comp):
+                if self.outline_bounds:
+                    x0, y0, x1, y1 = self.outline_bounds
+                    centres = [xy for _, xy in self.pad_world(comp)]
+                    margin = 0.1 / K
+                    if centres and (all(x < x0 - margin for x, y in centres)
+                                    or all(x > x1 + margin for x, y in centres)
+                                    or all(y < y0 - margin for x, y in centres)
+                                    or all(y > y1 + margin for x, y in centres)):
+                        self.report["pads_outside_board_bounds"].append(comp.reference)
                 doc.append(self.footprint(comp))
         # outline and free drawing
         for i, o in enumerate(L.obstacles):
