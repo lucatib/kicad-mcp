@@ -114,6 +114,13 @@ def test_purpose_is_told_from_the_most_telling_parts(values, purpose):
     assert project_report.describe(c)[0] == purpose
 
 
+def test_explain_circuit_brief_gives_the_same_summary(node, rendered):
+    out = server.explain_circuit("board.kicad_sch", brief=True)
+    assert out["function"] == "Microprocessor control with CAN"
+    assert out["entries"]["Power supplies"] == 2 and out["entries"]["Sensors"] == "yes (BME280)"
+    assert "blocks" not in out and "explanation" not in out
+
+
 def test_markdown_characters_in_names_are_escaped():
     assert project_report._escape("A_B *x* ~{RST}\n<b>") == r"A\_B \*x\* \~{RST} \<b\>"
 

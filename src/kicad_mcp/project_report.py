@@ -145,12 +145,12 @@ def _purpose(c: circuit.Circuit, kinds: dict[str, list[str]], text: dict[str, st
     return what + (" with " + (", ".join(extras[:-1]) + " and " if len(extras) > 1 else "") + extras[-1] if extras else "")
 
 
-def describe(c: circuit.Circuit) -> tuple[str, str]:
+def summarize(c: circuit.Circuit) -> tuple[str, dict[str, object]]:
     """What the circuit is for ("" if unknown), and what it has as short entries: counts, and yes or no.
 
-    An entry is "?" where the names do not tell."""
+    An entry is "?" where the names do not tell. No entries for a schematic without components."""
     if not c.parts:
-        return "", "The schematic has no components."
+        return "", {}
     out = explain.explain(c)
     kinds = _kinds(c, out["blocks"])
     text = {ref: f"{p.value} {p.lib_id} {p.description}" for ref, p in c.parts.items()}
@@ -188,8 +188,15 @@ def describe(c: circuit.Circuit) -> tuple[str, str]:
         ("Components", len(c.parts)),
     ]
     has_motor = bool(motor) or any(_MOTOR_NET.match(n) for n in names)
-    return (_purpose(c, kinds, text, has_motor, bool(isolated), out["summary"]["buses"]),
-            " · ".join(f"**{name}:** {_escape(str(value))}" for name, value in entries))
+    return _purpose(c, kinds, text, has_motor, bool(isolated), out["summary"]["buses"]), dict(entries)
+
+
+def describe(c: circuit.Circuit) -> tuple[str, str]:
+    """`summarize` as Markdown: the purpose and one line of entries."""
+    purpose, entries = summarize(c)
+    if not entries:
+        return purpose, "The schematic has no components."
+    return purpose, " · ".join(f"**{name}:** {_escape(str(value))}" for name, value in entries.items())
 
 
 def _escape(text: str) -> str:

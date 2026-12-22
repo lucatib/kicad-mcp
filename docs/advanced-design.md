@@ -82,7 +82,8 @@ power symbols and free text are not independently rearranged.
   and their drivers, dividers (ratio and voltage), RC filters (cut-off), pull-ups,
   protection, connectors, ICs with their supplies, and buses (I2C, SPI, UART, CAN,
   USB, SWD) with devices and pull-ups. `identify_circuit_blocks` returns the same
-  blocks alone; parts no block explains are listed in `unexplained`. Roles are
+  blocks alone; `explain_circuit` with `brief` gives only the function and the short
+  entries of `project_report`. Parts no block explains are listed in `unexplained`. Roles are
   inferred from references, values, descriptions and pin names: check them.
   `generate_documentation` infers roles from part names. `check_missing_components` and
   `suggest_improvements` flag topology patterns such as missing I²C pull-ups.

@@ -94,6 +94,7 @@ What you ask, and the calls the assistant makes. File names are placeholders.
 
 ```python
 explain_circuit("amp.kicad_sch")            # supplies, blocks, buses, in sentences
+explain_circuit("amp.kicad_sch", brief=True)  # its function and a short checklist
 circuit_around("amp.kicad_sch", reference="U3")
 find_parts("amp.kicad_sch", "current sense amplifier")
 ```

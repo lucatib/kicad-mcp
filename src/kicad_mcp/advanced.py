@@ -246,7 +246,7 @@ def register(s):
         return {"blocks": out["blocks"], "unexplained": out["unexplained"], "notes": out["notes"]}
 
     @tool(s.READ)
-    def explain_circuit(path: str, variant: str | None = None) -> dict:
+    def explain_circuit(path: str, variant: str | None = None, brief: bool = False) -> dict:
         """Explain what a schematic does: its supplies, its functional blocks and its buses, from the wiring.
 
         `path` is the root .kicad_sch; every sheet of the hierarchy is read. Blocks are recognised by
@@ -258,8 +258,18 @@ def register(s):
         decoupling; `buses` groups I2C, SPI, UART, CAN, USB, SWD... with their devices and pull-ups;
         `explanation` says it in sentences; `unexplained` lists parts no block took.
         Then circuit_around on a part or net shows its wiring in detail.
+
+        `brief` gives only a short review instead: `function`, what the circuit is for, and `entries`
+        (power supplies, amplifiers, inputs, outputs, isolation, motor driver, processor, memory,
+        clock, buses, components...), counts and yes or no, "?" where the names do not tell.
         """
-        return explain.explain(netlist.load(s.install(), path, variant=variant))
+        loaded = netlist.load(s.install(), path, variant=variant)
+        if brief:
+            from . import project_report as reports  # noqa: PLC0415
+            function, entries = reports.summarize(loaded)
+            return {"source": loaded.source, "function": function, "entries": entries,
+                    "notes": ["Inferred from part values, net names and wiring: check against the schematic."]}
+        return explain.explain(loaded)
 
     @tool(s.READ)
     def validate_circuit(path: str, expected: dict[str, str] | None = None,
