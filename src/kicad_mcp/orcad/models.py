@@ -2,8 +2,8 @@
 
 Layout keeps no 3D data, so each Layout footprint borrows the model of a
 KiCad library footprint for the same package: the one footprints.map_footprint
-names from the OrCAD footprint name, or else one whose pads sit where the Layout
-footprint's do. The model goes on with the turn and shift that bring the KiCad
+names from the OrCAD footprint name, or else one of the kind its name hints at
+(_HINTS) whose pads sit where the Layout footprint's do. The model goes on with the turn and shift that bring the KiCad
 footprint's pads onto the Layout pads, found by their numbers (or, where the
 numbering differs, by position in quarter turns). A candidate whose pads do not
 land within tolerance lends nothing: no model is better than one in the wrong
@@ -35,14 +35,19 @@ _HINTS = [
     (r"RELAY", ["Relay_THT"], ["Finder"]),
     (r"DIPSW", ["Button_Switch_THT"], ["Slide"]),
     (r"B3F|B3S", ["Button_Switch_THT", "Button_Switch_SMD"], ["Omron_B3F-40", "B3S"]),
-    (r"^(0612|1220|0603|1206)_?\d+P", ["Resistor_SMD"], ["Convex"]),
+    (r"^(0612|1220|0603|1206)[/_]?\d+P", ["Resistor_SMD"], ["Convex"]),
     (r"^SM/SOT23", ["Package_TO_SOT_SMD"], ["SOT-23"]),
+    (r"^SM/SOT223", ["Package_TO_SOT_SMD"], ["SOT-223"]),
     (r"^SM/SOD80", ["Diode_SMD"], ["MiniMELF"]),
     (r"^SOG|SOIC", ["Package_SO"], ["SOIC"]),
     (r"QUAD|QFP", ["Package_QFP"], ["LQFP"]),
     (r"MODU2|WALCON|IDC", ["Connector_IDC", "Connector_PinHeader_2.54mm"], ["IDC-Header", "Vertical"]),
     (r"POLCON\.156", ["Connector_Molex", "Connector_JST"], ["KK-396", "Vertical"]),
-    (r"POLCON\.100|BLKCON\.100", ["Connector_PinHeader_2.54mm", "Connector_Molex"], ["Vertical"]),
+    (r"POLCON\.080", ["Connector_JST"], ["PH", "Vertical"]),
+    (r"MODU1", ["Connector_JST"], ["VH", "Vertical"]),
+    (r"CVILUX", ["Connector_Molex"], ["Mini-Fit", "Vertical"]),
+    (r"COMBICON", ["Connector_Phoenix_MC", "TerminalBlock_Phoenix"], ["Vertical"]),
+    (r"POLCON\.100|BLKCON\.100|LEOCO\.100", ["Connector_PinHeader_2.54mm", "Connector_Molex"], ["Vertical"]),
     (r"MKDS|TERM", ["TerminalBlock_Phoenix", "TerminalBlock"], ["MKDS"]),
     (r"TELE|RJ", ["Connector_RJ"], ["Amphenol"]),
     (r"XTAL", ["Crystal"], ["HC49"]),
@@ -51,6 +56,25 @@ _HINTS = [
     (r"^IT/", ["Inductor_THT"], ["Toroid"]),
     (r"DISSIP|HEATSINK", ["Heatsink"], []),
     (r"BAT|LITIO", ["Battery"], []),
+    (r"^SIP/TM", ["Resistor_THT"], ["R_Array_SIP"]),
+    (r"^TO92|^TO226", ["Package_TO_SOT_THT"], ["TO-92"]),
+    (r"^TO18", ["Package_TO_SOT_THT"], ["TO-18"]),
+    (r"^TO126", ["Package_TO_SOT_THT"], ["TO-126", "Vertical"]),
+    (r"MULTIWATT|HEPTAWATT", ["Package_TO_SOT_THT"], ["Vertical"]),
+    (r"D2PAK", ["Package_TO_SOT_SMD"], ["TO-263"]),
+    (r"DPAK", ["Package_TO_SOT_SMD", "Package_TO_SOT_THT"], ["TO-252", "TO-251", "TabDown"]),
+    (r"^SO\.", ["Package_SO"], ["SOIC"]),
+    (r"^TSOP|^VSO", ["Package_SO"], []),
+    (r"^PLCC", ["Package_LCC"], ["PLCC"]),
+    (r"^SOT110", ["Package_SIP"], []),
+    (r"^VRES|^POT", ["Potentiometer_THT"], ["Vertical"]),
+    (r"8P4R", ["Resistor_SMD"], ["R_Array"]),
+    (r"GBU|GBL|WXXG", ["Diode_THT"], ["Diode_Bridge"]),
+    (r"^G[26]R", ["Relay_THT"], []),
+    (r"DSP7SEG", ["Display_7Segment"], []),
+    (r"LED[/_]PLCC|LED[/_]RGB", ["LED_SMD"], []),
+    (r"^SFE", ["Crystal"], []),
+    (r"^TRALIM", ["Converter_ACDC"], []),
 ]
 
 _PIN = re.compile(r"^(?!0$)[A-Z]{0,2}\d+$", re.I)    # a pin, not a mounting hole ("", "0", "MP", "Hole9")
@@ -137,7 +161,7 @@ def _hint(name: str) -> tuple[list[str], list[str]]:
     return [], []
 
 
-def find(name: str, our_pads, root: str, symbol: str = ""):
+def find(name: str, our_pads, root: str, symbol: str = "", reference: str = ""):
     """(KiCad footprint, models placed for our footprint, worst miss in mm) or None."""
     if not our_pads:
         return None
@@ -149,12 +173,14 @@ def find(name: str, our_pads, root: str, symbol: str = ""):
         if hit:
             return hit
     libs, words = _hint(name)
+    if libs == ["Resistor_THT"] and reference and not reference.upper().startswith("R"):
+        libs, words = ["Connector_PinHeader_2.54mm"], ["Vertical"]     # a connector on a resistor network's row
     pins = {p[0] for p in our_pads if _PIN.match(p[0])}
-    if not libs and len(pins) < 3:
-        return None             # two pads fit a thousand parts: only a name can tell which
+    if not libs:
+        return None             # pads alone fit any part: only a name can tell which
     best = None
     for key, entry in lib.items():
-        if libs and key.split(":")[0] not in libs:
+        if key.split(":")[0] not in libs:
             continue
         if len(entry[0]) != len(our_pads) and {p[0] for p in entry[0] if _PIN.match(p[0])} != pins:
             continue

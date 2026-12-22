@@ -88,3 +88,42 @@ def test_elstmux_u4_mirrored_instance_keeps_library_model():
     rotated, = models.for_instance(original, pads, turned(pads, 90, (3, 4)))
     assert rotated["rotate"] == (0, 0, 0)
     assert rotated["offset"] == (3, -4, 0)
+
+
+def row(n, pitch=2.54):
+    return [(str(i + 1), True, pitch * i, 0.0) for i in range(n)]
+
+
+@pytest.mark.skipif(ROOT is None, reason="KiCad footprint libraries not installed")
+@pytest.mark.parametrize("name, pads, library, word", [
+    ("SIP/TM/L.800/8", row(8), "Resistor_THT", "R_Array_SIP8"),          # was an OLED display
+    ("TO92/100", row(3), "Package_TO_SOT_THT", "TO-92"),                 # was a three-lead LED
+    ("TO226AB/R050", [("1", True, 0, 0), ("2", True, 1.27, -1.27), ("3", True, 2.54, 0)],
+     "Package_TO_SOT_THT", "TO-92"),                                     # was an optocoupler
+    ("VRES27", row(3), "Potentiometer_THT", "Potentiometer"),
+])
+def test_a_known_package_takes_its_own_kind_of_model(name, pads, library, word):
+    key, placed, _ = models.find(name, pads, ROOT)
+    assert key.split(":")[0] == library and word in key and placed
+
+
+@pytest.mark.skipif(ROOT is None, reason="KiCad footprint libraries not installed")
+def test_a_name_no_rule_knows_takes_no_model():
+    # An EMI filter: three pads in a row also fit LEDs, transistors and terminal blocks.
+    assert models.find("ZJSR-EMIF", row(3), ROOT) is None
+
+
+@pytest.mark.skipif(ROOT is None, reason="KiCad footprint libraries not installed")
+def test_a_connector_on_a_sip_footprint_is_a_pin_header():
+    # TO220_BP_IRDRV_A's JP1 and JP2: only the reference tells them from a resistor network.
+    assert models.find("SIP/TM/L.600/6", row(6), ROOT, reference="JP2")[0] == \
+        "Connector_PinHeader_2.54mm:PinHeader_1x06_P2.54mm_Vertical"
+    assert models.find("SIP/TM/L.600/6", row(6), ROOT, reference="R43")[0].startswith("Resistor_THT:R_Array_SIP6")
+
+
+@pytest.mark.parametrize("name, library", [
+    ("SM/SOT223/1234", "Package_TO_SOT_SMD"), ("SM/LED/PLCC/W126/H/110", "LED_SMD"),
+    ("LED_RGB_SAM/1", "LED_SMD"), ("1220/8P", "Resistor_SMD"),
+])
+def test_layouts_separators_do_not_hide_a_known_package(name, library):
+    assert library in models._hint(name)[0]

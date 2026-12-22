@@ -458,7 +458,8 @@ class BoardWriter:
             lib = self.L.library_footprint(comp)
             orcad = self.L.footprints[lib if lib is not None else comp.footprint].name
             self._model_pads[name] = fp_models.pads(sexpr.dumps(local_node))
-            hit = fp_models.find(orcad, self._model_pads[name], self.footprint_root, comp.package)
+            hit = fp_models.find(orcad, self._model_pads[name], self.footprint_root, comp.package,
+                                 comp.reference)
             self._models[name] = hit[1] if hit else []
             self.report["models_from" if hit else "footprints_without_3d_model"].append(
                 f"{name} <- {hit[0]}" if hit else name)
