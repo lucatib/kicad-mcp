@@ -251,3 +251,10 @@ def test_a_label_joined_to_the_port_keeps_its_name(tmp_path, extra):
     design = _port_and_labels(tmp_path, *extra)
     dz.separate_port_labels(design, set())
     assert {r.text("TEXT") for r in next(iter(design.nodes())).sheet.net_labels} == {"ENC"}
+
+
+def test_a_label_of_a_supply_keeps_its_name(tmp_path):
+    """A power port joins every net of its name, wherever the label and the port are."""
+    design = _port_and_labels(tmp_path, "|RECORD=17|TEXT=ENC|LOCATION.X=500|LOCATION.Y=500")
+    dz.separate_port_labels(design, set())
+    assert [r.text("TEXT") for r in next(iter(design.nodes())).sheet.net_labels] == ["ENC"]

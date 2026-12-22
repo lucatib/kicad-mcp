@@ -235,11 +235,13 @@ def separate_port_labels(design: Design, board_nets: set[str]) -> None:
     """
     if design.mode == "global":
         return
+    supplies = {r.text("TEXT") for n in design.nodes() for r in n.sheet.power_ports}
     for sheet in {id(n.sheet): n.sheet for n in design.nodes()}.values():
         labels: dict[str, list] = {}
         for r in sheet.net_labels:
             labels.setdefault(r.text("TEXT"), []).append(r)
-        ports = [r for r in sheet.ports if r.text("NAME") in labels]
+        # A supply is one net everywhere, whatever wires carry its name.
+        ports = [r for r in sheet.ports if r.text("NAME") in labels and r.text("NAME") not in supplies]
         if not ports:
             continue
         groups = _wire_groups(sheet)
