@@ -368,6 +368,7 @@ Verified with KiCad 10.0.6, 10.0.7, 10.0.8 and 10.0.9.
 - **Pictures and scans:** `import_image`, `import_pdf_image` and board photography
   need `uvx "qbtapp-kicad-mcp[image]"` (Python 3.12 or older: add `--python 3.12`).
 - **Update:** `uvx qbtapp-kicad-mcp@latest doctor`, then reconnect the server.
+- **Already installed from a checkout:** it keeps working; to switch, put `uvx qbtapp-kicad-mcp` in the client instead of it, never both.
 - **Fewer tokens:** add `"--compact"` to `args` for clients that load every tool at
   the start.
 - **HTTP, OAuth and access limits:** see [Running the server](https://github.com/lucatib/kicad-mcp/blob/main/docs/server.md).
