@@ -166,8 +166,8 @@ def load(install, schematic: str | Path, variant: str | None = None) -> Circuit:
                                  remedy="Check that the schematic opens in KiCad 10; run_erc may say more.")
         circuit = Circuit.from_xml(out)
     circuit.source = str(src)
-    for k in [k for k in _CACHE if k[0] == str(src)]:
-        del _CACHE[k]
+    for k in [k for k in list(_CACHE) if k[0] == str(src)]:  # list(): project_report loads in threads
+        _CACHE.pop(k, None)
     _CACHE[key] = circuit
     return circuit
 

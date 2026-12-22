@@ -62,7 +62,7 @@ Tools for each step: [Schematic](#schematics) ([import](#import),
 
 ## Tools
 
-**161 tools in 12 categories.** Each category links to its tools
+**162 tools in 12 categories.** Each category links to its tools
 below. `search_tools` searches them from the client.
 
 | Category | Tools | Groups |
@@ -75,7 +75,7 @@ below. `search_tools` searches them from the client.
 | [Routing and copper](#routing-and-copper) | 16 | Routing (6), Zones and ground (5), Vias and teardrops (5) |
 | [Board checks and analysis](#board-checks-and-analysis) | 20 | Rules and review (9), Signals and power (7), Thermal and mechanical (4) |
 | [Parts and cost](#parts-and-cost) | 7 | Find parts (4), BOM cost (3) |
-| [Manufacturing and export](#manufacturing-and-export) | 13 | Production package (3), Single exports (6), Assembled boards (4) |
+| [Manufacturing and export](#manufacturing-and-export) | 14 | Production package (3), Single exports (7), Assembled boards (4) |
 | [Import](#import) | 5 | CAD files (2), PDFs and pictures (3) |
 | [Firmware](#firmware) | 5 | Pinouts (4), Test programs (1) |
 | [Undocumented boards](#undocumented-boards) | 13 | Phone photographs (6), Board model (7) |
@@ -501,10 +501,10 @@ More: [Checks, parts and manufacturing](https://github.com/lucatib/kicad-mcp/blo
 
 ### Manufacturing and export
 
-13 tools. The complete production package, one file at a time, and a check of the boards that come back, with a score per board and per supplier.
+14 tools. The complete production package, one file at a time, and a check of the boards that come back, with a score per board and per supplier.
 
 - **Production package (3):** `export_manufacturing`, `verify_manufacturing_package`, `verify_panel_package`
-- **Single exports (6):** `export_pcb`, `export_schematic`, `export_netlist`, `export_bom`, `interactive_bom`, `generate_documentation`
+- **Single exports (7):** `export_pcb`, `export_schematic`, `export_netlist`, `export_bom`, `interactive_bom`, `generate_documentation`, `project_report`
 - **Assembled boards (4):** `check_board_assembly`, `review_board_assembly`, `compare_board_assemblies`, `score_assembly_batch`
 
 More: [Checks, parts and manufacturing](https://github.com/lucatib/kicad-mcp/blob/main/docs/manufacturing.md)

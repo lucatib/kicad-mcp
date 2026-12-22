@@ -310,6 +310,26 @@ def register(s):
         lines += ["- "+m for m in result["issues"]+result["missing"]]
         return {"markdown": "\n".join(lines)}
 
+    @tool(s.OUTPUT)
+    def project_report(directory: str, output: str | None = None, limit: int = 20,
+                       refresh: bool = False) -> dict:
+        """Write a Markdown resume of the KiCad projects in a folder: what each circuit
+        is for and has (supplies, amplifiers, inputs, outputs, isolation, motor driver, processor, memory, clock...),
+        an isometric 3D picture of its board and a link that opens it in KiCad.
+
+        `directory` is searched with its subfolders for .kicad_pro files (or is one .kicad_pro);
+        every project gets a section of the same file, in English. `output` is a .md path, by default
+        REPORT.md in the folder; pictures go to report_images beside it. Running it again adds new
+        projects, redoes those whose schematic or board changed (`refresh`: all of them), drops the
+        sections of deleted ones and keeps text written outside the sections. At most `limit`
+        projects are done per call: while `remaining` is not 0, call it again. `problems` lists what
+        could not be rendered or read. "In production" comes from the project's PRODUCTION text
+        variable ("?" without it); PANEL overrides the panel found in the folder.
+        For one circuit in depth use explain_circuit.
+        """
+        from . import project_report as reports  # noqa: PLC0415
+        return reports.report(s.install(), directory, output, limit, refresh)
+
     @tool(s.READ)
     def calculate_component_values(kind: str, values: dict[str, float]) -> dict:
         """SI units. divider(vin,vout,r_bottom), pullup(vcc,vol,sink_a,rise_s,c_f),

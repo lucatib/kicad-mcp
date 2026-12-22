@@ -86,6 +86,15 @@ power symbols and free text are not independently rearranged.
   inferred from references, values, descriptions and pin names: check them.
   `generate_documentation` infers roles from part names. `check_missing_components` and
   `suggest_improvements` flag topology patterns such as missing I²C pull-ups.
+- `project_report` writes a Markdown resume of every project under a folder: what the
+  circuit is for in the title, what it has as short entries (supplies, amplifiers, inputs, outputs, isolation, motor
+  driver, processor, memory, clock, components, layers...), an isometric 3D picture and
+  a link to the `.kicad_pro`. Inputs and outputs are counted from the net names on
+  connectors. Run it again to add new projects and redo changed ones; large folders take
+  several calls (`remaining`). "Panel" is yes when a panel board of the project lies in its
+  folder (or `panel/`); "In production" comes from the `PRODUCTION` text variable of the
+  project (Board Setup > Text Variables), and `PANEL` there overrides the panel. The link opens KiCad where the Markdown viewer hands
+  local files to the system; web viewers such as GitHub download it instead.
 - `validate_circuit` checks explicit pin connections and optional DC node ranges with
   ngspice. Verify the models and power sources before relying on operating points.
 - `calculate_component_values` accepts positive SI inputs for dividers, pull-ups, RC

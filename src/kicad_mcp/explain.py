@@ -22,7 +22,7 @@ _GROUND = re.compile(r"^(?:[ADPSC]?GND\w*|GND\w*|VSS\w*|VEE|0V|EARTH|PE)$", re.I
 _VOLTS = re.compile(r"(?:^|[^\w.])?([+-])?(\d+)V(\d+)|([+-])?(\d+(?:\.\d+)?)V(?![A-Z])", re.I)
 
 _MCU = re.compile(r"MICROCONTROLLER|\bMCU\b|STM32|ESP32|ESP8266|ATMEGA|ATTINY|ATSAM|SAMD\d|RP2040|RP2350|"
-                  r"\bPIC1\d|\bPIC3\d|DSPIC|NRF5\d|EFM32|EFR32|GD32|CH32|MSP430|\bLPC\d|CORTEX-M|RA\dM|\bNUC\d|"
+                  r"\bPIC1\d|\bPIC3\d|DSPIC|NRF5\d|EFM32|EFR32|GD32|\bCH32|MSP430|\bLPC\d|CORTEX-M|RA\dM|\bNUC\d|"
                   r"\bN76E|\bHT32|\bMKL\d|\bMK\d\d|\bR5F|\bAT32", re.I)
 _REG = re.compile(r"REGULATOR|\bLDO\b|BUCK|BOOST|STEP.?DOWN|STEP.?UP|DC.?DC|CONVERTER|\b78[LM]?\d\d|\b79[LM]?\d\d|1117|"
                   r"LM317|LM2596|MP1584|MP2307|TPS5\d|TPS6\d|XL\d{4}|\bAP2112|\bMCP1700|\bLM1117", re.I)
