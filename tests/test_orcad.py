@@ -353,3 +353,27 @@ def test_three_copper_layers_become_four():
     inner = NS(vertices=[NS(layer="INNER1", width=8)])
     writer = NS(L=NS(tracks=[inner], obstacles=[], planes={}))
     assert sorted(BoardWriter._copper_layers(writer).values()) == ["B.Cu", "F.Cu", "In1.Cu", "In2.Cu"]
+
+
+def test_parts_sharing_a_designator_do_not_join_their_nets():
+    from kicad_mcp.orcad.importer import compare, orcad_netlist
+    page = _page(nets={1: ["A"], 2: ["B"]}, wires=[_wire(1, 1, 0, 0, 50, 0, "A"), _wire(2, 2, 0, 20, 50, 20, "B")],
+                 instances=[_inst("R?", "R", (50, 0, 1)), _inst("U1", "R", (0, 0, 1)),
+                            _inst("R?", "R", (50, 20, 2)), _inst("U2", "R", (0, 20, 2))])
+    nets = orcad_netlist(_design([page], _part("R", "1")))
+    good = {"A": {("R?", "1"), ("U1", "1")}, "B": {("R?", "1"), ("U2", "1")}}
+    assert compare(nets, good)["mismatches"] == 0 and compare(nets, good)["matched"] == 2
+    assert compare(nets, {"A": {("R?", "1"), ("U1", "1"), ("U2", "1")}, "B": {("R?", "1")}})["mismatches"]
+
+
+def test_a_supply_on_a_net_with_another_name_joins_both():
+    from kicad_mcp.orcad.importer import orcad_netlist
+    glob = dsn.Graphic(dsn.GLOBAL, "GND_POWER", "GND", 40, 20, 20, 10)
+    d = _design([_page("P1", nets={1: ["VSS"]}, wires=[_wire(1, 1, 0, 20, 90, 20)], globals=[glob],
+                       instances=[_inst("R1", "R", (0, 20, 1))]),
+                 _page("P2", nets={2: ["GND"]}, wires=[_wire(2, 2, 0, 0, 50, 0)], instances=[_inst("R2", "R", (0, 0, 2))]),
+                 _page("P3", nets={3: ["VSS"]}, wires=[_wire(3, 3, 0, 0, 50, 0)], instances=[_inst("R3", "R", (0, 0, 3))])],
+                _part("R", "1"))
+    pin = dsn.Pin("GND", (10, 0), (10, 0), 129, "power_in", 1)
+    d.symbols["GND_POWER"] = dsn.Graphic(33, "GND_POWER", "GND_POWER", 0, 0, 20, 10, props={"pins": [pin]})
+    assert {("R1", "1"), ("R2", "1"), ("R3", "1")} in orcad_netlist(d).values()

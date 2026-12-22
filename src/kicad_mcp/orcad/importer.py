@@ -9,9 +9,9 @@ drawing KiCad reads connects exactly what Capture connected.
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
-
 import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -25,6 +25,7 @@ from .footprints import map_footprint
 from .to_kicad import SheetWriter, SymbolLibrary, bus_members, is_global_power, uid
 
 CAP = 50
+COPY = "\x00"            # after a designator several parts carry: which of them
 
 
 def _page_files(design: dsn.Design, root: str) -> list[str]:
@@ -78,6 +79,12 @@ def _unify_case(design: dsn.Design) -> None:
             g.name = pick.get(g.name, g.name)
 
 
+def _duplicated(design: dsn.Design) -> set[str]:
+    """Designators several placed parts carry (R77 twice, every U?): the pins of one are not the other's."""
+    placed = Counter((i.reference, i.unit) for p in design.pages for i in p.instances)
+    return {ref for (ref, _unit), n in placed.items() if n > 1}
+
+
 def _pin_number(design: dsn.Design, inst: dsn.Instance, idx: int) -> str:
     return design.pin_number(inst.symbol, inst.library, inst.package, inst.unit, idx)
 
@@ -122,6 +129,8 @@ def orcad_netlist(design: dsn.Design) -> dict[str, set[tuple[str, str]]]:
             parent[ra] = rb
 
     pins_at: dict = {}
+    twice = _duplicated(design)
+    copy = itertools.count(1)
     for pi, page in enumerate(design.pages):
         wire_net = {w.id: w.net for w in page.wires}
         # a power net's name is the whole design's, also on a block's page
@@ -138,8 +147,9 @@ def orcad_netlist(design: dsn.Design) -> dict[str, set[tuple[str, str]]]:
         for inst in page.instances:
             part = design.part(inst.symbol, inst.library)
             hidden = {p.index: p.name for p in part.pins if is_global_power(p)} if part else {}
+            ref = f"{inst.reference}{COPY}{next(copy)}" if inst.reference in twice else inst.reference
             for idx, px, py, wire in inst.pins:
-                pin = (inst.reference, _pin_number(design, inst, idx))
+                pin = (ref, _pin_number(design, inst, idx))
                 find(("pin",) + pin)
                 if idx in hidden:
                     union(("pin",) + pin, ("name", "", hidden[idx]))
@@ -178,6 +188,10 @@ def orcad_netlist(design: dsn.Design) -> dict[str, set[tuple[str, str]]]:
             tx, ty = orc(code, *pins[0].hot)
             at = (round(ox + tx), round(oy + ty))
             loose[at].append(("name", "" if g.kind == dsn.GLOBAL else page.scope, g.name))
+            for w in page.wires:        # the net may carry another name: VSS and GND tied on this page
+                if min(w.x1, w.x2) <= at[0] <= max(w.x1, w.x2) and min(w.y1, w.y2) <= at[1] <= max(w.y1, w.y2) \
+                        and (at[0] - w.x1) * (w.y2 - w.y1) == (at[1] - w.y1) * (w.x2 - w.x1):
+                    loose[at].append(("net", pi, w.net))
         for items in loose.values():
             for other in items[1:]:
                 union(items[0], other)
@@ -212,8 +226,9 @@ def shared_pin_labels(design: dsn.Design, nets: dict[str, set]) -> dict[int, lis
         for inst in page.instances:
             copies[inst.reference].append((pi, inst))
     out: dict[int, list] = defaultdict(list)
+    twice = _duplicated(design)
     for ref, items in copies.items():
-        if len(items) < 2:
+        if len(items) < 2 or ref in twice:
             continue
         seen: dict[str, list] = defaultdict(list)
         for pi, inst in items:
@@ -243,7 +258,12 @@ def shared_pin_labels(design: dsn.Design, nets: dict[str, set]) -> dict[int, lis
 
 
 def compare(orcad: dict[str, set], kicad: dict[str, set]) -> dict:
-    """Pin-level comparison of two netlists (by membership, not by name)."""
+    """Pin-level comparison of two netlists (by membership, not by name).
+
+    KiCad's netlist cannot tell the parts that share a designator apart, so a net that holds one of
+    their pins matches a net with the very same pins.
+    """
+    same = Counter(frozenset(pins) for pins in kicad.values())
     k_of = {}
     for n, pins in kicad.items():
         for p in pins:
@@ -251,8 +271,14 @@ def compare(orcad: dict[str, set], kicad: dict[str, set]) -> dict:
     issues = []
     matched = 0
     for name, pins in sorted(orcad.items()):
-        if len(pins) < 2:
+        plain = frozenset((ref.split(COPY)[0], pin) for ref, pin in pins)
+        if len(pins) < 2 or len(plain) < 2:
             continue
+        if plain != pins and same[plain]:
+            same[plain] -= 1
+            matched += 1
+            continue
+        pins = plain
         knets = {k_of.get(p) for p in pins}
         if len(knets) == 1 and None not in knets:
             extra = kicad[next(iter(knets))] - pins
@@ -266,8 +292,7 @@ def compare(orcad: dict[str, set], kicad: dict[str, set]) -> dict:
             for p in sorted(pins):
                 split[k_of.get(p) or "(unconnected)"].append(f"{p[0]}.{p[1]}")
             issues.append({"orcad_net": name, "split_in_kicad": dict(split)})
-    multi = sum(1 for p in orcad.values() if len(p) >= 2)
-    return {"orcad_nets": multi, "matched": matched, "mismatches": len(issues), "issues": issues}
+    return {"orcad_nets": matched + len(issues), "matched": matched, "mismatches": len(issues), "issues": issues}
 
 
 def _project_json(name: str) -> str:
@@ -452,6 +477,7 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
         "netlist_check": {**check, "issues": check.get("issues", [])[:CAP]},
         "erc": erc,
         "unread_pages": design.unread_pages,
+        "duplicate_references": sorted(_duplicated(design))[:CAP],
         "reader_warnings": design.warnings[:CAP],
         "notes": [dict(kind=k, items=(v if v and isinstance(v[0], dict) else sorted(set(v)))[:CAP]) for k, v in writer.report.items()],
     }

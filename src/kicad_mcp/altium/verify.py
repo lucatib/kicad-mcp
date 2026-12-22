@@ -98,7 +98,8 @@ def kicad_net_name(name: str, sheets: list[str] = ()) -> str:
             return name
         path = max((s for s in sheets if name.startswith(s)), key=len, default="/")
         return _sheet_path(path, sheets) + name[len(path):].replace("/", "{slash}")
-    return name[:m.start()] + m.group(1) + m.group(2).replace("/", "{slash}") + m.group(3)
+    ref, dash, pin = m.group(2).partition("-")      # only the pin's name is escaped: Net-(I/0F-SCA) is part I/0F
+    return name[:m.start()] + m.group(1) + ref + dash + pin.replace("/", "{slash}") + m.group(3)
 
 
 def _sheet_path(path: str, sheets: list[str]) -> str:

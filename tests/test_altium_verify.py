@@ -76,6 +76,7 @@ def test_parity_refs_parsed():
 def test_auto_net_names_keep_kicads_slash_escape():
     assert verify.kicad_net_name("unconnected-(U11P-NC/ADJ-Pad5)") == "unconnected-(U11P-NC{slash}ADJ-Pad5)"
     assert verify.kicad_net_name("Net-(U1-A/B)") == "Net-(U1-A{slash}B)"
+    assert verify.kicad_net_name("Net-(I/0F-SCA)") == "Net-(I/0F-SCA)"
     assert verify.kicad_net_name("/power/SDA") == "/power/SDA"
 
 
