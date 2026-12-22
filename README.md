@@ -179,31 +179,7 @@ import_image("C:/old/psu.png")              # a screenshot or picture
 
 **From a real board without documentation to a KiCad project**
 
-```mermaid
-%%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 30, "rankSpacing": 45, "padding": 14}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155", "fontSize": "15px"}}}%%
-flowchart LR
-    scan(["Phone camera<br>live or photos"]) ==> prep("Squared and<br>lined-up faces")
-    prep ==> model("Board model<br>parts and connections")
-    meter(["Multimeter<br>continuity table"]) ==> model
-    model ==> left{{"What is left<br>to measure"}}
-    left -.->|measure| model
-    left ==> proj("KiCad project<br>guesses marked")
-    classDef src fill:#334155,stroke:#64748b,color:#e2e8f0,stroke-dasharray:4 3
-    classDef design fill:#1e3a8a,stroke:#3b82f6,color:#eff6ff,stroke-width:2px
-    classDef layout fill:#134e4a,stroke:#14b8a6,color:#f0fdfa,stroke-width:2px
-    classDef make fill:#3b0764,stroke:#a855f7,color:#faf5ff,stroke-width:2px
-    classDef check fill:#78350f,stroke:#f59e0b,color:#fffbeb,stroke-width:2px
-    class scan,meter src
-    class prep,model design
-    class left check
-    class proj layout
-    click scan "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
-    click prep "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
-    click model "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
-    click meter "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
-    click left "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
-    click proj "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
-```
+<img src="https://raw.githubusercontent.com/lucatib/kicad-mcp/main/docs/images/capture-flow.svg" alt="Board capture: phone photos are squared and lined up, a multimeter continuity table adds connections, both go into the board model; what is left to measure goes back to the model, and the model becomes a KiCad project with guesses marked" width="100%">
 
 Tools: [Undocumented boards](#undocumented-boards) · guide:
 [photographing and modelling a real board](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md)

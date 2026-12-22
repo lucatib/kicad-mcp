@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 230" width="1180" height="230" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="15" text-anchor="middle">
+  <defs>
+    <marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1180" height="230" rx="14" fill="#0f172a"/>
+
+  <g stroke-width="2">
+    <rect x="30" y="30" width="190" height="64" rx="32" fill="#334155" stroke="#64748b" stroke-dasharray="4 3"/>
+    <rect x="30" y="136" width="190" height="64" rx="32" fill="#334155" stroke="#64748b" stroke-dasharray="4 3"/>
+    <rect x="280" y="30" width="190" height="64" rx="10" fill="#1e3a8a" stroke="#3b82f6"/>
+    <rect x="530" y="83" width="200" height="64" rx="10" fill="#1e3a8a" stroke="#3b82f6"/>
+    <polygon points="790,115 812,83 938,83 960,115 938,147 812,147" fill="#78350f" stroke="#f59e0b"/>
+    <rect x="1000" y="83" width="160" height="64" rx="10" fill="#134e4a" stroke="#14b8a6"/>
+  </g>
+  <g fill="#f8fafc">
+    <text x="125" y="58" fill="#e2e8f0">Phone camera</text>
+    <text x="125" y="78" fill="#e2e8f0">live or photos</text>
+    <text x="125" y="164" fill="#e2e8f0">Multimeter</text>
+    <text x="125" y="184" fill="#e2e8f0">continuity table</text>
+    <text x="375" y="58">Squared and</text>
+    <text x="375" y="78">lined-up faces</text>
+    <text x="630" y="111">Board model</text>
+    <text x="630" y="131">parts and connections</text>
+    <text x="875" y="111">What is left</text>
+    <text x="875" y="131">to measure</text>
+    <text x="1080" y="111">KiCad project</text>
+    <text x="1080" y="131">guesses marked</text>
+  </g>
+  <g fill="none" stroke="#94a3b8" stroke-width="3" marker-end="url(#head)">
+    <line x1="220" y1="62" x2="276" y2="62"/>
+    <path d="M470,62 C505,62 500,100 526,104"/>
+    <path d="M220,168 C420,168 480,130 526,126"/>
+    <line x1="730" y1="105" x2="786" y2="105"/>
+    <line x1="960" y1="115" x2="996" y2="115"/>
+  </g>
+  <path d="M790,125 L734,125" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#head)"/>
+  <rect x="733" y="132" width="58" height="18" rx="4" fill="#0f172a"/>
+  <text x="762" y="146" fill="#cbd5e1" font-size="12">measure</text>
+</svg>
