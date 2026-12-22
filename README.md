@@ -11,22 +11,16 @@ Windows, Linux and macOS; tested with KiCad 10.0.9.
 Ask your assistant for a result: it picks the tools. See the [examples](#examples).
 
 ```mermaid
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f1f5f9", "primaryBorderColor": "#64748b", "lineColor": "#64748b", "textColor": "#94a3b8", "edgeLabelBackground": "#1e293b"}}}%%
 flowchart LR
-    subgraph design [Design]
-        sch[Schematic] --> parts[Find parts<br>and prices]
-        parts --> pcb[Layout and routing<br>grid or Freerouting]
-        pcb --> fab[Production files]
-        fab --> panel[Panelization]
-        panel --> asm{Assembly quality<br>from photos}
-        asm -.->|fix| pcb
-        asm -.->|fix| sch
-    end
-    subgraph capture [Board capture]
-        photos([Real board:<br>photos and multimeter]) --> model[Board model]
-    end
+    sch[Schematic] --> parts[Find parts<br>and prices]
+    parts --> pcb[Layout and routing<br>grid or Freerouting]
+    pcb --> fab[Production files]
+    fab --> panel[Panelization]
+    panel --> asm{Assembly quality<br>from photos}
+    asm -.->|fix| pcb
+    asm -.->|fix| sch
     imp([Altium, OrCAD,<br>PDF, picture]) -->|import| sch
-    model --> sch
-    model --> pcb
 ```
 
 ## Tools
@@ -156,6 +150,19 @@ disagree on is listed in `source_disagreements`, not silently fixed.
 import_pdf("C:/old/psu.pdf")                # printed by a CAD program
 import_pdf_image("C:/old/psu_scan.pdf")     # a scan
 import_image("C:/old/psu.png")              # a screenshot or picture
+```
+
+**From a real board without documentation to a KiCad project**
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f1f5f9", "primaryBorderColor": "#64748b", "lineColor": "#64748b", "textColor": "#94a3b8", "edgeLabelBackground": "#1e293b"}}}%%
+flowchart LR
+    scan([Phone camera,<br>live or photos]) --> prep[Squared and<br>lined-up faces]
+    prep --> model[Board model:<br>parts and connections]
+    meter([Multimeter<br>continuity table]) --> model
+    model --> check{What is left<br>to measure}
+    check -.->|measure| model
+    check --> proj[KiCad project<br>guesses marked]
 ```
 
 **From phone photos and a multimeter to a schematic**
