@@ -6,7 +6,7 @@ An MCP server that lets an AI assistant work in **KiCad 10**, from an idea to th
 files a fab needs: schematics, boards, routing, checks, real parts with prices,
 manufacturing files and panels, assembly checks, and import from Altium, OrCAD,
 PDFs and pictures.
-Windows, Linux and macOS; tested with KiCad 10.0.9.
+Windows, Linux and macOS; tested with KiCad 10.0.6 to 10.0.9.
 
 Ask your assistant for a result: it picks the tools. See the [examples](#examples).
 
@@ -142,24 +142,30 @@ diff_revisions("amp.kicad_pcb", old="HEAD")
 ```mermaid
 %%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 30, "rankSpacing": 45, "padding": 14}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155", "fontSize": "15px"}}}%%
 flowchart LR
-    fw(["Firmware source<br>Arduino · CubeMX<br>SDK macros"]) ==>|read pins| map("Pin map")
-    map ==>|draw| sch("Schematic<br>MCU and its nets")
-    sch ==>|generate| pins("Pin definitions<br>Arduino · ESP32<br>MicroPython · STM32<br>Zephyr · Cortex-M")
-    sch ==>|generate| test("Test programs<br>for each peripheral")
-    pins -.->|back into| fw
+    subgraph s2f [" Schematic to firmware "]
+        direction LR
+        sch2("Schematic<br>MCU and its nets") ==>|generate| pins("Pin definitions<br>Arduino · ESP32<br>MicroPython · STM32<br>Zephyr · Cortex-M")
+        sch2 ==>|generate| test("Test programs<br>for each peripheral")
+    end
+    subgraph f2s [" Firmware to schematic "]
+        direction LR
+        fw(["Firmware source<br>Arduino · CubeMX<br>SDK macros"]) ==>|read pins| map("Pin map")
+        map ==>|draw| sch("Schematic<br>MCU and its nets")
+    end
     classDef src fill:#334155,stroke:#64748b,color:#e2e8f0,stroke-dasharray:4 3
     classDef design fill:#1e3a8a,stroke:#3b82f6,color:#eff6ff,stroke-width:2px
     classDef layout fill:#134e4a,stroke:#14b8a6,color:#f0fdfa,stroke-width:2px
     classDef make fill:#3b0764,stroke:#a855f7,color:#faf5ff,stroke-width:2px
     classDef check fill:#78350f,stroke:#f59e0b,color:#fffbeb,stroke-width:2px
     class fw src
-    class map,sch design
+    class map,sch,sch2 design
     class pins,test make
     click fw "https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-peripherals.md"
     click map "https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-peripherals.md"
     click sch "https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-peripherals.md"
     click pins "https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-peripherals.md"
     click test "https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-peripherals.md"
+    click sch2 "https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-peripherals.md"
 ```
 
 Tools: [Firmware](#firmware)
@@ -287,7 +293,7 @@ downloads the packages and can take a minute. Then add the server to your client
 }
 ```
 
-Verified with KiCad 10.0.6, 10.0.7 and 10.0.8.
+Verified with KiCad 10.0.6, 10.0.7, 10.0.8 and 10.0.9.
 
 - **KiCad somewhere else:** set `KICAD_MCP_KICAD_ROOT` to the folder that contains
   `bin`. Flatpak and AppImage builds are not supported.
