@@ -474,30 +474,140 @@ def set_orientation(fp, degrees: float) -> None:
         fp.definition.items = list(fp.definition.items) + others
 
 
-def place(board, placements: list[dict], drag_tracks: bool = False) -> tuple[list[dict], int]:
-    """Move, turn and flip footprints: see board_edit.place_footprints. Returns the
-    rows and how many tracks were dragged."""
+def _placement_pose(ref, spec):
+    """Convert the entire batch before opening even a temporary commit."""
+    from math import isfinite
+
     from kipy.geometry import Vector2
+
+    def number(key):
+        if isinstance(spec[key], bool):
+            raise ValueError
+        value = float(spec[key])
+        if not isfinite(value):
+            raise ValueError
+        return value
+
+    try:
+        angle = number("angle") if "angle" in spec else None
+        position = Vector2.from_xy_mm(number("x"), number("y")) if "x" in spec or "y" in spec else None
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise ToolInputError(f"{ref}: invalid placement coordinates or angle.",
+                             remedy="Use finite numbers for x and y together in mm, and angle in degrees.") from exc
+    return position, angle
+
+
+def _placement_plan(board, placements):
+    """Resolve references before editing. A second row must not update a flipped item."""
     from kipy.proto.board.board_types_pb2 import BoardLayer
 
     found = {_ref(fp): fp for fp in board.get_footprints()}
+    plan = []
+    seen, flips = set(), set()
+    for spec in placements:
+        ref = spec["reference"]
+        fp = found.get(ref) or next((f for r, f in found.items() if r.lower() == str(ref).lower()), None)
+        if fp is None:
+            raise ValueError(f"No footprint {ref!r} on the board.")
+        ref = _ref(fp)
+        side = spec.get("side")
+        flip = side is not None and (side == "back") != (fp.layer == BoardLayer.BL_B_Cu)
+        if ref in seen and (flip or ref in flips):
+            raise ToolInputError(f"{ref}: a live flip cannot share a batch with another edit to that footprint.",
+                                 remedy="Combine its side, position and angle in one placement.")
+        seen.add(ref)
+        if flip:
+            flips.add(ref)
+        position, angle = _placement_pose(ref, spec)
+        plan.append((fp, side if flip else None, position, angle))
+
+    if flips and not callable(getattr(board, "flip_items", None)):
+        raise ToolInputError("Live flips are unavailable.",
+                             remedy="Use kicad-python 0.8 or later with a KiCad version supporting flips.")
+
+    return plan
+
+
+def _footprint_state(fp):
+    """Independent snapshot for the gap between the temporary and final commits."""
+    from copy import deepcopy
+
+    state = deepcopy(fp.proto)
+    # Dropping a flip in KiCad 10.0.9 can reorder definition items and
+    # regenerate the four built-in fields' text IDs. Keep their contents
+    # and geometry, as well as every pad and graphic including its ID.
+    for field in (state.reference_field, state.value_field, state.datasheet_field, state.description_field):
+        field.text.ClearField("id")
+    state.definition.items.sort(key=lambda item: item.SerializeToString(deterministic=True))
+    return state
+
+
+def _check_placement_state(board, originals):
+    current = {fp.id.value: fp for fp in board.get_footprints()}
+    for uid, (ref, original) in originals.items():
+        if uid not in current or _footprint_state(current[uid]) != original:
+            raise ToolInputError(
+                f"{ref}: footprint changed or disappeared while preparing the flip.",
+                remedy="Check the actual layer in KiCad, refresh list_footprints and retry with the current placement.")
+
+
+def _flip(board, fp):
+    layer = fp.layer
+    flipped = board.flip_items([fp])
+    if not flipped or flipped[0].layer == layer:
+        raise ToolInputError(f"KiCad could not flip {_ref(fp)}.",
+                             remedy="Check the footprint and its side in the PCB editor.")
+    return flipped[0]
+
+
+def place(board, placements: list[dict], drag_tracks: bool = False) -> tuple[list[dict], int]:
+    """Move, turn and flip footprints: see board_edit.place_footprints. Returns the
+    rows and how many tracks were dragged."""
+    from kipy.proto.board.board_types_pb2 import BoardLayer
+
+    plan = _placement_plan(board, placements)
+    # KiCad 10.0.9 applies flips immediately but queues updates. Mixing both
+    # on one footprint leaves it flipped after Undo or drop, in either order.
+    # For a combined edit let KiCad mirror the geometry in a scratch commit,
+    # then submit that geometry with the final pose as a single update.
+    combined = [fp for fp, side, position, angle in plan
+                if side and (position is not None or angle is not None)]
+    prepared = {}
+    originals = {}
+    if combined:
+        # update_items replaces whole objects by UUID, including ordinary moves.
+        originals = {fp.id.value: (_ref(fp), _footprint_state(fp)) for fp, *_ in plan}
+        commit = begin_commit(board)
+        try:
+            for fp in combined:
+                # kipy also mutates the argument, so capture the original pads first.
+                before = _pad_points(fp)
+                prepared[_ref(fp)] = before, _flip(board, fp)
+        finally:
+            end_commit(board, commit, drop=True)
+
     rows, moves = [], []
 
     def change():
-        for spec in placements:
-            ref = spec["reference"]
-            fp = found.get(ref) or next((f for r, f in found.items() if r.lower() == str(ref).lower()), None)
-            if fp is None:
-                raise ValueError(f"No footprint {ref!r} on the board.")
-            before = _pad_points(fp)
-            side = spec.get("side")
-            if side is not None and (side == "back") != (fp.layer == BoardLayer.BL_B_Cu):
-                fp = board.flip_items([fp])[0]
-            if "angle" in spec:
-                set_orientation(fp, spec["angle"])
-            if "x" in spec:
-                fp.position = Vector2.from_xy_mm(float(spec["x"]), float(spec["y"]))
-            fp = board.update_items([fp])[0]
+        if originals:
+            _check_placement_state(board, originals)
+        for fp, side, position, angle in plan:
+            ref = _ref(fp)
+            if ref in prepared:
+                before, fp = prepared[ref]
+            else:
+                before = _pad_points(fp)
+            if side and ref not in prepared:
+                fp = _flip(board, fp)
+            else:
+                if angle is not None:
+                    set_orientation(fp, angle)
+                if position is not None:
+                    fp.position = position
+                fp = board.update_items([fp])[0]
+                if side and (fp.layer == BoardLayer.BL_B_Cu) != (side == "back"):
+                    raise ToolInputError(f"KiCad did not apply the requested side for {ref}.",
+                                         remedy="Check the footprint and its side in the PCB editor.")
             moves.append((before, _pad_points(fp)))
             rows.append({"reference": _ref(fp), **units.point_to_mm(fp.position),
                          "angle": units.angle_to_deg(fp.orientation),
