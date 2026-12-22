@@ -10,7 +10,50 @@ Windows, Linux and macOS; tested with KiCad 10.0.6 to 10.0.9.
 
 Ask your assistant for a result: it picks the tools. See the [examples](#examples).
 
-<img src="https://raw.githubusercontent.com/lucatib/kicad-mcp/main/docs/images/design-flow.svg" alt="Design flow: schematic, find parts and prices, layout and routing, production files, panelization, assembly quality; optional import from Altium, OrCAD, PDF or a picture into the schematic; fixes go back to layout and schematic" width="100%">
+```mermaid
+%%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 30, "rankSpacing": 45, "padding": 14}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155", "fontSize": "15px"}}}%%
+flowchart LR
+    subgraph bg [" "]
+        direction LR
+        subgraph col [" "]
+            direction TB
+            sch("Schematic<br>draw, edit and check")
+            subgraph opt [" Optional import "]
+                imp(["Altium · OrCAD<br>PDF · picture"])
+            end
+            imp -.-> sch
+            subgraph low [" "]
+                parts("Find parts<br>and prices")
+            end
+            sch <==> parts
+        end
+        col <==> pcb("Layout and routing<br>grid or Freerouting")
+        pcb ==> fab("Production<br>files")
+        fab ==> panel("Panelization")
+        panel ==> asm{{"Assembly quality<br>from photos"}}
+    end
+    classDef src fill:#334155,stroke:#64748b,color:#e2e8f0,stroke-dasharray:4 3
+    classDef design fill:#1e3a8a,stroke:#3b82f6,color:#eff6ff,stroke-width:2px
+    classDef layout fill:#134e4a,stroke:#14b8a6,color:#f0fdfa,stroke-width:2px
+    classDef make fill:#3b0764,stroke:#a855f7,color:#faf5ff,stroke-width:2px
+    classDef check fill:#78350f,stroke:#f59e0b,color:#fffbeb,stroke-width:2px
+    style bg fill:#0f172a,stroke:#0f172a
+    style col fill:none,stroke:none
+    style low fill:none,stroke:none
+    style opt fill:none,stroke:#64748b,stroke-dasharray:5 4
+    class imp src
+    class sch,parts design
+    class pcb layout
+    class fab,panel make
+    class asm check
+    click imp "https://github.com/lucatib/kicad-mcp#import"
+    click sch "https://github.com/lucatib/kicad-mcp#schematics"
+    click parts "https://github.com/lucatib/kicad-mcp#parts-and-cost"
+    click pcb "https://github.com/lucatib/kicad-mcp#routing-and-copper"
+    click fab "https://github.com/lucatib/kicad-mcp#manufacturing-and-export"
+    click panel "https://github.com/lucatib/kicad-mcp#manufacturing-and-export"
+    click asm "https://github.com/lucatib/kicad-mcp#manufacturing-and-export"
+```
 
 Tools for each step: [Schematic](#schematics) ([import](#import),
 [checks](#circuit-checks-and-simulation)) · [Parts and prices](#parts-and-cost) ·
@@ -111,16 +154,20 @@ diff_revisions("amp.kicad_pcb", old="HEAD")
 ```mermaid
 %%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 30, "rankSpacing": 45, "padding": 14}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155", "fontSize": "15px"}}}%%
 flowchart LR
-    subgraph s2f [" Schematic to firmware "]
+    subgraph bg [" "]
         direction LR
-        sch2("Schematic<br>MCU and its nets") ==>|generate| pins("Pin definitions<br>Arduino · ESP32<br>MicroPython · STM32<br>Zephyr · Cortex-M")
-        sch2 ==>|generate| test("Test programs<br>for each peripheral")
+        subgraph s2f [" Schematic to firmware "]
+            direction LR
+            sch2("Schematic<br>MCU and its nets") ==>|generate| pins("Pin definitions<br>Arduino · ESP32<br>MicroPython · STM32<br>Zephyr · Cortex-M")
+            sch2 ==>|generate| test("Test programs<br>for each peripheral")
+        end
+        subgraph f2s [" Firmware to schematic "]
+            direction LR
+            fw(["Firmware source<br>Arduino · CubeMX<br>SDK macros"]) ==>|read pins| map("Pin map")
+            map ==>|draw| sch("Schematic<br>MCU and its nets")
+        end
     end
-    subgraph f2s [" Firmware to schematic "]
-        direction LR
-        fw(["Firmware source<br>Arduino · CubeMX<br>SDK macros"]) ==>|read pins| map("Pin map")
-        map ==>|draw| sch("Schematic<br>MCU and its nets")
-    end
+    style bg fill:#0f172a,stroke:#0f172a
     classDef src fill:#334155,stroke:#64748b,color:#e2e8f0,stroke-dasharray:4 3
     classDef design fill:#1e3a8a,stroke:#3b82f6,color:#eff6ff,stroke-width:2px
     classDef layout fill:#134e4a,stroke:#14b8a6,color:#f0fdfa,stroke-width:2px
@@ -179,18 +226,72 @@ import_image("C:/old/psu.png")              # a screenshot or picture
 
 **From a real board without documentation to a KiCad project**
 
-<img src="https://raw.githubusercontent.com/lucatib/kicad-mcp/main/docs/images/capture-flow.svg" alt="Board capture: phone photos are squared and lined up, a multimeter continuity table adds connections, both go into the board model; what is left to measure goes back to the model, and the model becomes a KiCad project with guesses marked" width="100%">
+```mermaid
+%%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 30, "rankSpacing": 45, "padding": 14}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155", "fontSize": "15px"}}}%%
+flowchart LR
+    subgraph bg [" "]
+        direction LR
+        scan(["Phone camera<br>live or photos"]) ==> prep("Squared and<br>lined-up faces")
+        prep ==> model("Board model<br>parts and connections")
+        meter(["Multimeter<br>continuity table"]) ==> model
+        model ==> left{{"What is left<br>to measure"}}
+        model <-.-|measure| left
+        left ==> proj("KiCad project<br>guesses marked")
+    end
+    classDef src fill:#334155,stroke:#64748b,color:#e2e8f0,stroke-dasharray:4 3
+    classDef design fill:#1e3a8a,stroke:#3b82f6,color:#eff6ff,stroke-width:2px
+    classDef layout fill:#134e4a,stroke:#14b8a6,color:#f0fdfa,stroke-width:2px
+    classDef make fill:#3b0764,stroke:#a855f7,color:#faf5ff,stroke-width:2px
+    classDef check fill:#78350f,stroke:#f59e0b,color:#fffbeb,stroke-width:2px
+    style bg fill:#0f172a,stroke:#0f172a
+    class scan,meter src
+    class prep,model design
+    class left check
+    class proj layout
+    click scan "https://github.com/lucatib/kicad-mcp#undocumented-boards"
+    click prep "https://github.com/lucatib/kicad-mcp#undocumented-boards"
+    click model "https://github.com/lucatib/kicad-mcp#undocumented-boards"
+    click meter "https://github.com/lucatib/kicad-mcp#undocumented-boards"
+    click left "https://github.com/lucatib/kicad-mcp#undocumented-boards"
+    click proj "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
+```
 
 Tools: [Undocumented boards](#undocumented-boards) · guide:
 [photographing and modelling a real board](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md)
 
-**From a real board to what its circuit does**
+**From a real board to what it does, and its firmware**
 
-<img src="https://raw.githubusercontent.com/lucatib/kicad-mcp/main/docs/images/capture-explain-flow.svg" alt="Capture to explanation: a real board, photographed and measured, becomes a board model, then a KiCad schematic, then an explanation of its supplies, blocks and buses; what is still a guess goes back to be measured" width="100%">
+```mermaid
+%%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 30, "rankSpacing": 45, "padding": 14}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155", "fontSize": "15px"}}}%%
+flowchart LR
+    subgraph bg [" "]
+        direction LR
+        board(["Real board<br>phone photos · multimeter"]) ==>|record| model("Board model<br>parts and connections")
+        model ==>|draw| sch("Schematic<br>KiCad project")
+        sch ==>|explain| exp{{"Circuit explained<br>supplies · blocks · buses"}}
+        exp ==>|generate| fw("C firmware<br>pin definitions · test programs")
+    end
+    classDef src fill:#334155,stroke:#64748b,color:#e2e8f0,stroke-dasharray:4 3
+    classDef design fill:#1e3a8a,stroke:#3b82f6,color:#eff6ff,stroke-width:2px
+    classDef layout fill:#134e4a,stroke:#14b8a6,color:#f0fdfa,stroke-width:2px
+    classDef make fill:#3b0764,stroke:#a855f7,color:#faf5ff,stroke-width:2px
+    classDef check fill:#78350f,stroke:#f59e0b,color:#fffbeb,stroke-width:2px
+    style bg fill:#0f172a,stroke:#0f172a
+    class board src
+    class model,sch design
+    class exp check
+    class fw make
+    click board "https://github.com/lucatib/kicad-mcp#undocumented-boards"
+    click model "https://github.com/lucatib/kicad-mcp#undocumented-boards"
+    click sch "https://github.com/lucatib/kicad-mcp#schematics"
+    click exp "https://github.com/lucatib/kicad-mcp/blob/main/docs/advanced-design.md"
+    click fw "https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-peripherals.md"
+```
 
 The schematic drawn from the board model is read like any other:
 `explain_circuit` says what each block does, and what it leaves as a guess is worth
-measuring again.
+measuring again. From the same schematic, the MCU's pin definitions and a C test
+program for each peripheral are generated.
 
 **From phone photos and a multimeter to a schematic**
 
