@@ -160,3 +160,23 @@ def test_pin_name_keeps_overbar():
     pin.name = "".join(c + "\\" for c in "RESET")
     node = symbols.pin_node(pin, 0, 0)
     assert sexpr.child(node, "name")[1] == "~{RESET}"
+
+
+def _hidden(number: str, name: str) -> Pin:
+    from kicad_mcp.altium.records import Record
+    pin = _pin(0)
+    pin.number, pin.name, pin.hidden, pin.rec = number, name, True, Record({"HIDDENNETNAME": name})
+    return pin
+
+
+def test_stacked_hidden_supplies_are_kept_apart():
+    from types import SimpleNamespace as NS
+    vcc, gnd, gnd2 = _hidden("14", "VCC"), _hidden("7", "GND"), _hidden("8", "GND")
+    symbols.separate_hidden_pins([NS(parts=[NS(pins=[vcc, gnd, gnd2])])])
+    assert symbols.pin_endpoint(vcc) != symbols.pin_endpoint(gnd) == symbols.pin_endpoint(gnd2)
+
+
+def test_kicad_field_names_are_reserved_in_any_case():
+    from types import SimpleNamespace as NS
+    fields = symbols.parameter_fields(NS(params={"VALUE": NS(text="10u"), "Maker": NS(text="X")}))
+    assert set(fields) == {"Altium_VALUE", "Maker"}

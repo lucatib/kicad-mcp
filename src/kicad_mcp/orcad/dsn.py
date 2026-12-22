@@ -27,6 +27,7 @@ Dominik Wernberger) and were checked against real Capture 9/10 designs.
 
 from __future__ import annotations
 
+import re
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -37,6 +38,7 @@ MAGIC = b"\xff\xe4\x5c\x39"
 
 # Structure types
 PAGE = 10
+DRAWN_INSTANCE = 12
 PLACED_INSTANCE = 13
 T0X10 = 16
 WIRE_SCALAR, WIRE_BUS = 20, 21
@@ -234,6 +236,20 @@ class Instance:
 
 
 @dataclass
+class Block:
+    """A hierarchical block: a box on a page standing for another schematic of the design."""
+    reference: str
+    schematic: str
+    x: int
+    y: int
+    orientation: int
+    props: dict
+    part: LibPart                           # its box and pins; pin names are the child's port names
+    pins: list[tuple[int, int, int, int]]   # as Instance.pins
+    child: "Page | None" = None             # the page it stands for, once found
+
+
+@dataclass
 class Wire:
     id: int
     net: int
@@ -260,6 +276,8 @@ class Page:
     bus_entries: list[tuple[int, int, int, int]]
     graphics: list[Graphic]
     title_blocks: list[Graphic]
+    blocks: list[Block] = field(default_factory=list)
+    scope: str = ""      # "" on the design's own pages; the schematic's name on a block's page
 
 
 @dataclass
@@ -273,6 +291,35 @@ class Design:
     symbols: dict[str, Graphic]       # power/port/off-page symbol graphics by name
     page_order: list[str]
     warnings: list[str] = field(default_factory=list)
+    schematics: dict[str, list[str]] = field(default_factory=dict)   # every schematic of the file: its pages
+    unread_pages: list[str] = field(default_factory=list)            # pages of this schematic lost to an error
+
+    by_index: dict[tuple[str, str, str], bool] = field(default_factory=dict)
+
+    def pin_number(self, symbol: str, library: str, package: str, unit: int, index: int) -> str:
+        """The pad a symbol pin goes to: the package's number for it, or else what stands in for one.
+
+        Parts drawn without numbers keep them as pin names (1, 2, 4, 6 of an
+        optocoupler) or, when the names are words (ANODE, GATE), in the order
+        of their pins. `by_index` holds what a board's own pads say about it.
+        """
+        pkg = self.package(package, library) if package else None
+        if pkg and pkg.devices:
+            pins = pkg.devices[min(max(unit, 1), len(pkg.devices)) - 1].pins
+            if 0 < index <= len(pins) and pins[index - 1]:
+                return pins[index - 1]
+            if len(pkg.devices) > 1:
+                return str(index)
+        part = self.part(symbol, library)
+        pin = next((p for p in part.pins if p.index == index), None) if part else None
+        if pin is None or not pin.name:
+            return str(index)
+        key = (symbol, library, package)
+        if key not in self.by_index:
+            names = [p.name for p in part.pins]
+            self.by_index[key] = (len(set(names)) < len(names)
+                                  or not all(re.fullmatch(r"[A-Za-z]{0,2}\d+", n) for n in names))
+        return str(index) if self.by_index[key] else pin.name
 
     def part(self, name: str, library: str) -> LibPart | None:
         return self.parts.get((name, library)) or next(
@@ -296,7 +343,8 @@ def _strings(data: bytes) -> tuple[list[str], str]:
     r.p += 12
     fonts = r.u16()
     r.p += 60 * max(0, fonts - 1)
-    n = r.u16()
+    # 24 settings after their count; Capture 7 (major 1) stores 17 of them and no count
+    n = r.u16() if major > 1 else 17
     r.p += 2 * n + 8
     for _ in range(8):
         r.text()
@@ -701,7 +749,54 @@ def _page(data: bytes, strings: list[str], warnings: list[str]) -> Page:
     return Page(name, width, height, nets, wires, instances, ports, globs, offs, ncs, entries, graphics, titles)
 
 
-def read(path: str | Path) -> Design:
+def _attach_blocks(pages: list[Page], by_view: dict, pages_of, unread: list[str], warnings: list[str]) -> None:
+    """Read the schematic each hierarchical block stands for and add its page to `pages`.
+
+    A block whose schematic cannot follow as one KiCad sheet stays a box, and
+    is named in `unread`: missing from the file, of several pages, used twice
+    (its second set of references is not in the pages), or repeating parts the
+    design's own pages already hold.
+    """
+    todo = [b for p in pages for b in p.blocks]
+    refs = {i.reference for p in pages for i in p.instances}
+    used: set[str] = set()
+    while todo:
+        block = todo.pop(0)
+        view = next((v for v in by_view if v.lower() == block.schematic.lower()), None)
+        why = ""
+        if view is None:
+            why = "the design holds no schematic of that name"
+        elif view in used:
+            why = "it is used by more than one block"
+        elif len(by_view[view]) != 1:
+            why = f"it has {len(by_view[view])} pages"
+        else:
+            used.add(view)
+            child = pages_of(view)
+            if not child:
+                continue           # pages_of has said why
+            mine = {i.reference for i in child[0].instances}
+            if mine and len(mine & refs) > len(mine) / 2:
+                warnings.append(f"block {block.reference!r} not followed into {view!r}: "
+                                "its parts are on the design's own pages already")
+                continue
+            block.child = child[0]
+            child[0].scope = view
+            pages.append(child[0])
+            refs |= mine
+            todo += child[0].blocks
+            continue
+        unread.append(f"block {block.reference}")
+        warnings.append(f"block {block.reference!r} not followed into {block.schematic!r}: {why}")
+
+
+def read(path: str | Path, schematic: str | None = None) -> Design:
+    """The design's root schematic, or the one named.
+
+    A .DSN can hold several schematics: one per board of a product, old
+    revisions kept beside the current one, and the children hierarchical blocks
+    stand for. `Design.schematics` lists them all.
+    """
     try:
         import olefile
     except ImportError as exc:  # pragma: no cover
@@ -712,38 +807,61 @@ def read(path: str | Path) -> Design:
         raise ToolInputError(f"No such file: {path}")
     if not olefile.isOleFile(str(path)):
         raise ToolInputError(f"{path.name} is not an OrCAD Capture design (.DSN, an OLE file).")
+    from . import dsn_legacy
     ole = olefile.OleFileIO(str(path))
     try:
         streams = ["/".join(e) for e in ole.listdir()]
         if "Library" not in streams:
             raise ToolInputError(f"{path.name}: no Library stream; not a Capture design.")
-        strings, schematic = _strings(ole.openstream("Library").read())
+        library = ole.openstream("Library").read()
+        strings, root = _strings(library)
+        major = struct.unpack_from("<H", library, 32)[0]
         warnings: list[str] = []
-        page_streams = [s for s in streams if s.startswith("Views/") and "/Pages/" in s]
-        # a design can hold several schematics (old revisions kept beside the current one):
-        # only the pages of the one Capture has as the design's root belong to it
-        views = {s.split("/")[1] for s in page_streams}
-        if schematic in views and len(views) > 1:
-            page_streams = [s for s in page_streams if s.split("/")[1] == schematic]
-        cache = ole.openstream("Cache").read() if "Cache" in streams else b""
-        page_data = [ole.openstream(s).read() for s in page_streams]
-        from . import dsn_legacy
-        if dsn_legacy.is_legacy(cache, page_data):
-            read_cache, read_page = dsn_legacy.cache, dsn_legacy.page
+        by_view: dict[str, list[str]] = {}
+        for s in streams:
+            if s.startswith("Views/") and "/Pages/" in s:
+                by_view.setdefault(s.split("/")[1], []).append(s)
+        schematics = {v: [s.split("/")[-1] for s in ss] for v, ss in by_view.items()}
+        if schematic is not None:
+            chosen = next((v for v in by_view if v.lower() == schematic.lower()), None)
+            if chosen is None:
+                raise ToolInputError(f"{path.name} has no schematic named {schematic!r}.",
+                                     remedy="It holds: " + ", ".join(sorted(by_view)) + ".")
         else:
-            read_cache, read_page = _cache, _page
-        parts, packages, symbols = read_cache(cache, strings, warnings)
-        pages, order = [], []
-        for s, data in zip(page_streams, page_data):
-            try:
-                pages.append(read_page(data, strings, warnings))
+            chosen = root if root in by_view else next(iter(by_view), "")
+            if len(by_view) > 1 and chosen != root:
+                warnings.append(f"the design's root schematic {root!r} has no pages; read {chosen!r} instead")
+        cache = ole.openstream("Cache").read() if "Cache" in streams else b""
+        page_data = {s: ole.openstream(s).read() for ss in by_view.values() for s in ss}
+        if dsn_legacy.is_legacy(cache):
+            parts, packages, symbols = dsn_legacy.cache(cache, strings, warnings, major)
+        else:
+            parts, packages, symbols = _cache(cache, strings, warnings)
+        unread: list[str] = []
+
+        def pages_of(view: str) -> list[Page]:
+            pages, old = [], []
+            for s in by_view[view]:
+                legacy = dsn_legacy.is_legacy(page_data[s])
+                try:
+                    page = (dsn_legacy.page(page_data[s], strings, warnings, major) if legacy
+                            else _page(page_data[s], strings, warnings))
+                except (DsnError, struct.error, IndexError) as exc:
+                    name = s.split("/")[-1]
+                    unread.append(name if view == chosen else f"{view}/{name}")
+                    warnings.append(f"page {name!r} unreadable: {exc}")
+                    continue
+                pages.append(page)
                 order.append(s)
-            except (DsnError, struct.error, IndexError) as exc:
-                warnings.append(f"page {s.split('/')[-1]!r} unreadable: {exc}")
-        if read_page is not _page:
-            dsn_legacy.size_from_symbols(pages, symbols)
-        if not schematic and page_streams:
-            schematic = page_streams[0].split("/")[1]
+                if legacy:
+                    old.append(page)
+            dsn_legacy.size_from_symbols(old, symbols)
+            return pages
+
+        order: list[str] = []
+        pages = pages_of(chosen) if chosen else []
+        _attach_blocks(pages, by_view, pages_of, unread, warnings)
     finally:
         ole.close()
-    return Design(path, schematic, strings, pages, parts, packages, symbols, order, warnings)
+    return Design(path, chosen, strings, pages, parts, packages, symbols, order, warnings,
+                  schematics, unread)

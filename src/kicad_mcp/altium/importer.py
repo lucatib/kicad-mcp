@@ -340,21 +340,28 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
         board_text, board_refs, board_issues = bd.rewrite_board(raw, joins, design)
 
     refs = dz.instance_references(design, board_refs)
+    dz.unify_net_case(design, set(bd.board_pad_nets(board_text)))
     if board_file:
-        # Legacy passive supply pins need both a matching pad and a named supply.
+        # A hidden supply pin that names no net: the board's pad says it joins the net of
+        # its name. A passive one also needs a supply of that name in the schematic.
         pads = bd.board_pad_nets(board_text)
-        supplies = {r.text("TEXT") for node in design.nodes() for r in node.sheet.power_ports}
+        supplies = {r.text("TEXT") for node in design.nodes()
+                    for r in node.sheet.power_ports + node.sheet.net_labels}
+        supplies |= {pin.name for node in design.nodes() for part in node.sheet.parts for pin in part.pins
+                     if pin.hidden and pin.electrical == 7}
         for node in design.nodes():
             for part in node.sheet.parts:
                 ref = refs.get((node.kicad_path, part.uid), part.designator)
                 for pin in part.pins:
-                    if (pin.hidden and pin.electrical == 4 and pin.name in supplies
+                    if (pin.hidden and (pin.electrical == 7 or pin.electrical == 4 and pin.name in supplies)
                             and not pin.rec.text("HIDDENNETNAME")
                             and (ref, pin.number) in pads.get(pin.name, ())):
+                        kind = "passive supply" if pin.electrical == 4 else "supply"
                         pin.electrical = 7
                         pin.rec["HIDDENNETNAME"] = pin.name
-                        design.inferred.append({"what": "hidden passive supply from matching board pad",
+                        design.inferred.append({"what": f"hidden {kind} from matching board pad",
                                                 "ref": ref, "pin": pin.number, "net": pin.name})
+    symbols.separate_hidden_pins([n.sheet for n in design.nodes()])
     if board_file:
         fields: dict[str, dict[str, str]] = {}
         for node in design.nodes():
@@ -389,12 +396,22 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
     _project_file(out / f"{name}.kicad_pro", design, variant_names)
 
     known = {d["ref"] for d in disagreements if d.get("ref")}
-    exclude = {d["ref"] for d in disagreements if d["kind"] in ("board_only", "schematic_only", "moved_sheet")}
+    # A part with a new UniqueId is still the same part when its designator is the only one of its name.
+    twice = {d["ref"] for d in disagreements if d["kind"] == "duplicate_reference"}
+    exclude = {d["ref"] for d in disagreements if d["kind"] in ("board_only", "schematic_only")
+               or d["kind"] == "moved_sheet" and d["ref"] in twice}
+    pad_refs: set[str] = set()
     net_check, renames, parity = None, {}, None
     if board_file and sheet_list:
         stage[0] = "comparing the schematic's nets with the board's"
         sch_nets = verify.schematic_pin_nets(install, root_sch)
-        net_check = verify.compare_nets(bd.board_pad_nets(board_text), sch_nets, exclude)
+        unlike = [d for d in verify.pad_pin_differences(bd.pad_numbers(board_text), sch_nets)
+                  if d["ref"] not in exclude]
+        disagreements += unlike
+        pad_refs = {d["ref"] for d in unlike}
+        net_check = verify.compare_nets(
+            bd.board_pad_nets(board_text), sch_nets, exclude,
+            exclude_pins={(d["ref"], n) for d in unlike for n in d.get("pads", []) + d.get("pins", [])})
         renames = {b: s for b, s in net_check.pop("matched").items() if b != s}
         board_text = bd.rename_nets(board_text, renames)
         lone = {next(iter(pads)): net for net, pads in sch_nets.items()
@@ -405,7 +422,7 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
         board_text, geometry_report = geometry.recover(board_file, board_text, joins, out, name)
         pcb_path.write_text(board_text, encoding="utf-8")
         stage[0] = "running KiCad's schematic parity check"
-        parity = verify.parity(install, pcb_path, known, output=out / "parity.json")
+        parity = verify.parity(install, pcb_path, known, output=out / "parity.json", pad_refs=pad_refs)
 
     issues = design.issues + written["issues"]
     erc = None

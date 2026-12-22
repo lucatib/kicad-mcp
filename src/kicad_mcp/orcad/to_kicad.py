@@ -6,7 +6,9 @@ per package device; pins every device shares, such as supplies, go in the
 common unit). Globals become power symbols drawn like the Capture ones; ports
 and off-page connectors become global labels; net aliases become labels --
 global when the name is used on another page too, as Capture's aliases connect
-across the pages of a schematic folder. Junctions are recomputed where a wire
+across the pages of a schematic folder. A hierarchical block becomes a sheet
+symbol on its page: the ports of the schematic it stands for are hierarchical
+labels there, and that schematic's names stay local. Junctions are recomputed where a wire
 end or a connected pin meets the middle of a wire.
 
 Coordinates: Capture's 1/100 inch with y down; KiCad schematics in mm with y
@@ -285,7 +287,7 @@ class SymbolLibrary:
         pkg = self.d.package(inst.package, inst.library) if inst.package else None
         if part is None:
             raise dsn.DsnError(f"{inst.reference}: symbol {inst.symbol!r} is not in the design cache")
-        sig = self._signature(part, pkg)
+        sig = self._signature(part, pkg) + (tuple(self.d.pin_number(*key, 1, p.index) for p in part.pins),)
         base = safe_name(inst.symbol)
         name = base
         k = 1
@@ -294,11 +296,12 @@ class SymbolLibrary:
             name = f"{base}_{k}"
         if name not in self.geometry:
             self.geometry[name] = sig
-            self.nodes[name] = self._build(name, part, pkg)
+            self.nodes[name] = self._build(name, part, pkg, key)
         self.by_key[key] = name
         return name
 
-    def _build(self, name: str, part: dsn.LibPart, pkg: dsn.Package | None) -> sexpr.SExpr:
+    def _build(self, name: str, part: dsn.LibPart, pkg: dsn.Package | None,
+               key: tuple[str, str, str]) -> sexpr.SExpr:
         devices = pkg.devices if pkg and pkg.devices else [dsn.Device("", [])]
         units = len(devices)
         prefix = (pkg.ref_prefix if pkg and pkg.ref_prefix else part.ref_prefix) or "U"
@@ -323,31 +326,29 @@ class SymbolLibrary:
         gfx += graphic_nodes(part.primitives, lambda x, y: mm(x), lambda x, y: mm(-y))
         node.append(gfx)
 
-        def number(dev: dsn.Device, pin: dsn.Pin) -> str:
-            if 0 < pin.index <= len(dev.pins) and dev.pins[pin.index - 1]:
-                return dev.pins[pin.index - 1]
-            return pin.name if units == 1 and pin.name else str(pin.index)
+        numbers = {(u, pin.index): self.d.pin_number(*key, u, pin.index)
+                   for u in range(1, units + 1) for pin in part.pins}
 
         common = set()
         if units > 1:
             for pin in part.pins:
-                nums = {number(d, pin) for d in devices}
+                nums = {numbers[u, pin.index] for u in range(1, units + 1)}
                 if len(nums) == 1:
                     common.add(pin.index)
         per_unit: dict[int, list[str]] = defaultdict(list)
         if common:
             for pin in part.pins:
                 if pin.index in common:
-                    num = number(devices[0], pin)
+                    num = numbers[1, pin.index]
                     gfx.append(_pin_node(pin, num, part.show_pin_names, part.show_pin_numbers))
                     for u in range(1, units + 1):
                         per_unit[u].append(num)
-        for u, dev in enumerate(devices, start=1):
+        for u in range(1, units + 1):
             un = make("symbol", f"{name}_{u}_1")
             for pin in part.pins:
                 if pin.index in common:
                     continue
-                num = number(dev, pin)
+                num = numbers[u, pin.index]
                 un.append(_pin_node(pin, num, part.show_pin_names, part.show_pin_numbers))
                 per_unit[u].append(num)
             node.append(un)
@@ -418,6 +419,18 @@ def _on_segment(p, a, b) -> bool:
     return cross == 0 and min(x1, x2) <= x <= max(x1, x2) and min(y1, y2) <= y <= max(y1, y2)
 
 
+_BUS = re.compile(r"(.*)\[(\d+)(?:\.\.|:|-)(\d+)\]")
+
+
+def bus_members(name: str) -> list[str]:
+    """D[0..7] -> D0 ... D7; [] for a name that is no bus."""
+    m = _BUS.fullmatch(name)
+    if not m:
+        return []
+    a, b = int(m.group(2)), int(m.group(3))
+    return [f"{m.group(1)}{i}" for i in range(a, b + (1 if b >= a else -1), 1 if b >= a else -1)]
+
+
 def _nearest_on_wires(pt, wires: list[dsn.Wire]) -> tuple[float, float]:
     best, bd = pt, None
     x, y = pt
@@ -455,25 +468,25 @@ class SheetWriter:
         self.pwr = 0
         self.report: dict = defaultdict(list)
 
-    def page_doc(self, page: dsn.Page, index: int, sheet_uuid: str) -> sexpr.SExpr:
-        path = f"/{self.root_uuid}/{sheet_uuid}"
+    def page_doc(self, page: dsn.Page, index: int, path: str, children: dict | None = None) -> sexpr.SExpr:
+        """`path` is the sheet's instance path; `children` maps id(page) of a block's page to (file, uuid, number)."""
         doc = make("kicad_sch", make("version", self.version), make("generator", "kicad_mcp"),
-                   make("generator_version", "10.0"), make("uuid", uid("page", self.project, page.name)))
+                   make("generator_version", "10.0"), make("uuid", uid("page", self.project, *filter(None, (page.scope,)), page.name)))
         doc.append(_paper(page))
         doc.append(make("title_block", make("title", page.name),
                         make("comment", 1, f"Imported from OrCAD Capture: {self.d.path.name}")))
         body: list[sexpr.SExpr] = []
         used: set[str] = set()
         # wires and buses
-        ends: dict[tuple[int, int], int] = defaultdict(int)
+        ends: dict[tuple[tuple[int, int], int], int] = defaultdict(int)     # (point, net) -> wire ends there
         segs = []
         for w in page.wires:
             kind = "bus" if w.bus else "wire"
             body.append(make(kind, _pts([(pm(w.x1), pm(w.y1)), (pm(w.x2), pm(w.y2))]), _stroke(),
                              make("uuid", uid(path, "w", w.x1, w.y1, w.x2, w.y2, len(body)))))
-            ends[(w.x1, w.y1)] += 1
-            ends[(w.x2, w.y2)] += 1
-            segs.append(((w.x1, w.y1), (w.x2, w.y2)))
+            ends[(w.x1, w.y1), w.net] += 1
+            ends[(w.x2, w.y2), w.net] += 1
+            segs.append(((w.x1, w.y1), (w.x2, w.y2), w.net))
         for e in page.bus_entries:
             x1, y1, x2, y2 = e
             body.append(make("bus_entry", make("at", pm(x1), pm(y1)), make("size", mm(x2 - x1), mm(y2 - y1)),
@@ -495,7 +508,12 @@ class SheetWriter:
             used.add(name)
             body.append(node)
             pin_points.append(at)
-        # ports, off-page connectors: global labels at their connection point
+        # hierarchical blocks
+        for b in page.blocks:
+            body.append(self.block(b, path, (children or {}).get(id(b.child))))
+            pin_points += [(px, py) for _i, px, py, wire in b.pins if wire]
+        # ports, off-page connectors: global labels at their connection point; on a block's page
+        # a port is the block's pin, and an off-page connector has no other page to reach
         for g in page.ports + page.offpage:
             sym = self.d.symbols.get(g.symbol)
             pins = sym.props.get("pins", []) if sym else []
@@ -506,16 +524,28 @@ class SheetWriter:
             at = (ox + tx, oy + ty)
             cx, cy = orc(code, g.w / 2, g.h / 2)
             angle = _text_angle((ox + cx) - at[0], (oy + cy) - at[1])
-            body.append(_label("global_label", g.name, at, angle, uid(path, "port", g.name, *at), "passive"))
+            kind = "global_label" if not page.scope else "hierarchical_label" if g.kind == dsn.PORT else "label"
+            body.append(_label(kind, g.name, at, angle, uid(path, "port", g.name, *at),
+                               None if kind == "label" else "passive"))
             pin_points.append(at)
-        # net aliases
+        # net aliases. A bus drawn with several ranges (AB[0..15], and AB[8..15] on a branch) keeps the
+        # widest one's label: KiCad would pair the members of two by position, AB0 with AB8.
+        ranges: dict[int, set[str]] = defaultdict(set)
+        for w in page.wires:
+            if w.bus:
+                ranges[w.net] |= {a[0] for a in w.aliases}
+        widest = {net: max(sorted(names), key=lambda n: len(bus_members(n))) for net, names in ranges.items() if names}
         for w in page.wires:
             for name, ax, ay, _rot in w.aliases:
                 at = _nearest_on_wires((ax, ay), [w])
                 at = (round(at[0]), round(at[1]))
                 horizontal = w.y1 == w.y2
+                if w.bus and name != widest[w.net]:
+                    body.append(make("text", name, make("exclude_from_sim", Sym("no")), make("at", pm(ax), pm(ay), 0),
+                                     _font(justify=["left"]), make("uuid", uid(path, "busname", name, *at))))
+                    continue
                 angle = (0 if ax >= at[0] else 180) if horizontal else (90 if ay <= at[1] else 270)
-                kind = "global_label" if name in self.global_names else "label"
+                kind = "global_label" if name in self.global_names and not page.scope else "label"
                 body.append(_label(kind, name, at, angle, uid(path, "alias", name, *at),
                                    "passive" if kind == "global_label" else None))
         # shared pins of multi-unit parts left unwired on this unit: the wired copy's net
@@ -526,11 +556,12 @@ class SheetWriter:
         # no-connect markers
         for x, y in page.no_connects:
             body.append(make("no_connect", make("at", pm(x), pm(y)), make("uuid", uid(path, "nc", x, y))))
-        # junctions: three or more ends at a point, or an end / connected pin in the middle of a wire
-        junctions = {p for p, n in ends.items() if n >= 3}
-        for p in list(ends) + pin_points:
+        # junctions: three or more ends at a point, or an end / connected pin in the middle of a wire.
+        # Only within a net: a bus corner or a wire end met by a wire just passing by is no connection.
+        junctions = {p for (p, _net), n in ends.items() if n >= 3}
+        for p, net in list(ends) + [(p, None) for p in pin_points]:
             p = (round(p[0]), round(p[1]))
-            if any(_on_segment(p, a, b) for a, b in segs):
+            if any(_on_segment(p, a, b) for a, b, of in segs if net in (None, of)):
                 junctions.add(p)
         for x, y in sorted(junctions):
             body.append(make("junction", make("at", pm(x), pm(y)), make("diameter", 0), make("color", 0, 0, 0, 0),
@@ -548,6 +579,35 @@ class SheetWriter:
         doc.append(self.lib.embedded(used))
         doc += body
         return doc
+
+    def block(self, b: dsn.Block, path: str, child: tuple[str, str, str] | None) -> sexpr.SExpr:
+        """A hierarchical block: a sheet symbol with its pins, or just the box when its schematic did not follow."""
+        code = b.orientation & 7
+        corners = [orc(code, cx, cy) for cx, cy in ((b.part.bbox[0], b.part.bbox[1]), (b.part.bbox[2], b.part.bbox[3]))]
+        w, h = abs(corners[0][0] - corners[1][0]), abs(corners[0][1] - corners[1][1])
+        if child is None:
+            self.report["blocks_without_schematic"].append(b.reference)
+            pts = [(b.x, b.y), (b.x + w, b.y), (b.x + w, b.y + h), (b.x, b.y + h), (b.x, b.y)]
+            return make("polyline", _pts([(pm(x), pm(y)) for x, y in pts]), _stroke(), _fill(),
+                        make("uuid", uid(path, "block", b.reference)))
+        fname, sheet_uuid, number = child
+        left = _font(justify=["left"])
+        node = make("sheet", make("at", pm(b.x), pm(b.y)), make("size", mm(w), mm(h)),
+                    make("exclude_from_sim", Sym("no")), make("in_bom", Sym("yes")), make("on_board", Sym("yes")),
+                    make("dnp", Sym("no")), make("stroke", make("width", 0.1524), make("type", Sym("solid"))),
+                    make("fill", make("color", 0, 0, 0, 0)), make("uuid", sheet_uuid),
+                    make("property", "Sheetname", b.reference, make("at", pm(b.x), pm(b.y) - 0.7, 0),
+                         _font(justify=["left", "bottom"])),
+                    make("property", "Sheetfile", fname, make("at", pm(b.x), pm(b.y + h) + 0.6, 0),
+                         _font(justify=["left", "top"])))
+        names = {p.index: p.name for p in b.part.pins}
+        for idx, px, py, _wire in b.pins:
+            side = 180 if px <= b.x else 0 if px >= b.x + w else 90 if py <= b.y else 270
+            node.append(make("pin", names.get(idx, str(idx)), Sym("passive"), make("at", pm(px), pm(py), side),
+                             make("uuid", uid(path, "blockpin", b.reference, idx)),
+                             left if side in (180, 270) else _font(justify=["right"])))
+        node.append(make("instances", make("project", self.project, make("path", path, make("page", number)))))
+        return node
 
     def instance(self, inst: dsn.Instance, path: str) -> tuple[sexpr.SExpr, list[tuple[float, float]]]:
         name = self.lib.symbol_for(inst)

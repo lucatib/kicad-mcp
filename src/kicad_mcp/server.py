@@ -1798,16 +1798,22 @@ def diff_revisions(new: str, old: str, output_dir: str | None = None, visual: bo
 @mcp.tool(annotations=EDIT)
 @tool_result
 def import_orcad(source: str, output_dir: str | None = None, project_name: str | None = None,
-                 overwrite: bool = False, board: str | bool | None = None) -> dict:
+                 overwrite: bool = False, board: str | bool | None = None, schematic: str | None = None) -> dict:
     """Convert an OrCAD Capture design (.DSN) and its OrCAD Layout board (.MAX) into a KiCad project, checked net by net. Works with KiCad closed.
 
     `source` is the .DSN (or the folder holding it). Every page becomes a sheet
     under a root sheet; symbols go into the project library <name>.kicad_sym
     (multi-unit packages as KiCad units, Capture's invisible power pins as
     hidden power pins); globals become power symbols, ports and off-page
-    connectors global labels, net aliases labels. Capture stores which wire
+    connectors global labels, net aliases labels, and hierarchical blocks
+    sheets of their own. Capture stores which wire
     each pin sits on and which net each wire belongs to; KiCad's own netlist
     of the result is compared with that, pin by pin.
+
+    A .DSN can hold several schematics (one per board of a product, or old
+    revisions): `schematic` names the one to convert. By default it is the
+    one whose parts the board has, or without a board the design's root one;
+    `schematics_in_file` lists them all.
 
     The board: `board` is the Layout .MAX; by default the one beside the .DSN
     with the same name (backups ignored) is used, and board=False skips it.
@@ -1825,13 +1831,13 @@ def import_orcad(source: str, output_dir: str | None = None, project_name: str |
     Without a board, footprints are mapped from the Layout names (SM/R_0603,
     SOG.050/8/..., CPCYL1/...) to KiCad's libraries where a rule knows them;
     the OrCAD name stays in the OrCAD_Footprint field and the unmapped ones
-    are listed. `aligned` is true only when every net matches (and, with a
+    are listed. `aligned` is true only when every page was read and every net matches (and, with a
     board, parity is clean). The project goes to `output_dir` (default
     `<name>_kicad` beside the .DSN), which must be empty unless `overwrite`.
     The full report is `import_report.json` there.
     """
     return _orcad_importer.convert(install(), source, output_dir=output_dir, project_name=project_name,
-                                   overwrite=overwrite, board=board)
+                                   overwrite=overwrite, board=board, schematic=schematic)
 
 
 @mcp.tool(annotations=EDIT)

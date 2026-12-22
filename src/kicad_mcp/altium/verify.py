@@ -12,13 +12,14 @@ from __future__ import annotations
 import json
 import re
 import tempfile
+import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 from .. import cli
 
 PadSet = set[tuple[str, str]]
 
-_REF_PATTERNS = (re.compile(r"\bof (\S+) on\b"), re.compile(r"^Footprint (\S+)"),
+_REF_PATTERNS = (re.compile(r"\bof (<no reference[^>]*>|\S+)(?: on\b|$)"), re.compile(r"^Footprint (<no reference[^>]*>|\S+)"),
                  re.compile(r"^Symbol (\S+)"), re.compile(r"\bfootprint (\S+) \("))
 
 
@@ -27,12 +28,14 @@ def _fmt(pads) -> list[str]:
 
 
 def compare_nets(board: dict[str, PadSet], schematic: dict[str, PadSet],
-                 exclude_refs: set[str], cap: int = 20) -> dict:
-    """Match nets by pad set; report what joins differently on each side."""
+                 exclude_refs: set[str], cap: int = 20, exclude_pins: PadSet = frozenset()) -> dict:
+    """Match nets by pad set; report what joins differently on each side.
+
+    `exclude_pins` are pads the schematic has no pin for, and pins without a pad."""
     def clean(nets):
         out = {}
         for name, pads in nets.items():
-            kept = frozenset(p for p in pads if p[0] not in exclude_refs)
+            kept = frozenset(p for p in pads if p[0] not in exclude_refs and p not in exclude_pins)
             if len(kept) > 1:  # one pad joins nothing
                 out[name] = kept
         return out
@@ -44,11 +47,11 @@ def compare_nets(board: dict[str, PadSet], schematic: dict[str, PadSet],
     # names still follow the schematic.
     lone_sch = {}
     for name, pads in schematic.items():
-        kept = {p for p in pads if p[0] not in exclude_refs}
+        kept = {p for p in pads if p[0] not in exclude_refs and p not in exclude_pins}
         if len(kept) == 1:
             lone_sch[next(iter(kept))] = name
     for name, pads in board.items():
-        kept = {p for p in pads if p[0] not in exclude_refs}
+        kept = {p for p in pads if p[0] not in exclude_refs and p not in exclude_pins}
         if len(kept) == 1 and next(iter(kept)) in lone_sch:
             matched[name] = lone_sch[next(iter(kept))]
     diffs: list[dict] = []
@@ -65,7 +68,7 @@ def compare_nets(board: dict[str, PadSet], schematic: dict[str, PadSet],
     matched_sch = set(matched.values())
     board_pads = set().union(*b.values()) if b else set()
     for name, pads in sorted(s.items()):
-        if name in matched_sch or name in {d["closest_schematic_net"] for d in diffs}:
+        if name in matched_sch or name in {d.get("closest_schematic_net") for d in diffs}:
             continue
         if pads & board_pads:
             continue  # already part of a reported difference
@@ -78,17 +81,48 @@ def compare_nets(board: dict[str, PadSet], schematic: dict[str, PadSet],
 _AUTO_NET = re.compile(r"((?:Net|unconnected)-\()(.*)(\))$")
 
 
-def kicad_net_name(name: str) -> str:
+def kicad_net_name(name: str, sheets: list[str] = ()) -> str:
     """A netlist name as the board must store it.
 
     KiCad builds automatic names from pin names, where a "/" would read as a
     sheet separator, so it stores it as {slash}; the XML netlist shows it
-    unescaped.
+    unescaped. So are the slashes in a local label (I_FC1/ENC1) and in a
+    sheet's own name (I/O): `sheets` lists the sheet paths, which tell them
+    from the separators.
     """
     m = _AUTO_NET.search(name)
     if not m:
-        return name if name.startswith("/") else name.replace("/", "{slash}")
+        if not name.startswith("/"):
+            return name.replace("/", "{slash}")
+        if not sheets:
+            return name
+        path = max((s for s in sheets if name.startswith(s)), key=len, default="/")
+        return _sheet_path(path, sheets) + name[len(path):].replace("/", "{slash}")
     return name[:m.start()] + m.group(1) + m.group(2).replace("/", "{slash}") + m.group(3)
+
+
+def _sheet_path(path: str, sheets: list[str]) -> str:
+    """"/I/O/" of a sheet called I/O as the board writes it: "/I{slash}O/"."""
+    if path == "/":
+        return path
+    parent = max((s for s in sheets if s != path and path.startswith(s)), key=len, default="/")
+    return _sheet_path(parent, sheets) + path[len(parent):-1].replace("/", "{slash}") + "/"
+
+
+def pad_pin_differences(pads: dict[str, set[str]], nets: dict[str, PadSet]) -> list[dict]:
+    """Parts whose footprint and symbol do not have the same numbers, as the source draws them."""
+    pins: dict[str, set[str]] = {}
+    for joined in nets.values():
+        for ref, pin in joined:
+            pins.setdefault(ref, set()).add(pin)
+    out = []
+    for ref in sorted(pads.keys() & pins.keys()):
+        extra, missing = sorted(pads[ref] - pins[ref]), sorted(pins[ref] - pads[ref])
+        if extra:
+            out.append({"kind": "pad_without_pin", "ref": ref, "pads": extra})
+        if missing:
+            out.append({"kind": "pin_without_pad", "ref": ref, "pins": missing})
+    return out
 
 
 def schematic_pin_nets(install, root_sch: Path) -> dict[str, PadSet]:
@@ -99,7 +133,8 @@ def schematic_pin_nets(install, root_sch: Path) -> dict[str, PadSet]:
             raise cli.CliError(f"kicad-cli could not netlist {root_sch.name}: {result['stderr']}",
                                remedy="Open the converted schematic in KiCad to see why.")
         netlist = cli.parse_kicadxml_netlist(xml)
-    return {kicad_net_name(n["name"]): {(node["reference"], node["pin"]) for node in n["nodes"]}
+        sheets = [s.get("name", "/") for s in ElementTree.parse(xml).iterfind("design/sheet")]
+    return {kicad_net_name(n["name"], sheets): {(node["reference"], node["pin"]) for node in n["nodes"]}
             for n in netlist["nets"]}
 
 
@@ -108,7 +143,10 @@ def refs_in(item: dict) -> set[str]:
     return {m.group(1) for pat in _REF_PATTERNS for m in [pat.search(text)] if m}
 
 
-def summarize_parity(report: dict, known_refs: set[str]) -> dict:
+_PAD_PIN = re.compile(r"No pad found for pin |No corresponding pin found")
+
+
+def summarize_parity(report: dict, known_refs: set[str], pad_refs: set[str] = frozenset()) -> dict:
     """Counts by kind, and the entries no known source disagreement explains."""
     entries = report.get("schematic_parity", [])
     counts = {"missing_footprint": 0, "extra_footprint": 0, "duplicate_footprints": 0}
@@ -121,6 +159,8 @@ def summarize_parity(report: dict, known_refs: set[str]) -> dict:
         else:
             other[kind] = other.get(kind, 0) + 1
         refs = set().union(*(refs_in(i) for i in e.get("items", []))) | refs_in(e)
+        if refs and refs <= pad_refs and _PAD_PIN.search(e.get("description", "")):
+            continue
         if not refs or not refs <= known_refs:
             unexplained.append({"type": kind, "description": e.get("description", ""),
                                 "refs": sorted(refs - known_refs) or sorted(refs)})
@@ -149,8 +189,10 @@ PHYSICAL_CHECKS = (
 
 
 def parity(install, pcb: Path, known_refs: set[str], output: Path | None = None,
-           timeout: int = 900) -> dict:
-    """KiCad's schematic parity, run on a copy whose project ignores every physical check."""
+           timeout: int = 900, pad_refs: set[str] = frozenset()) -> dict:
+    """KiCad's schematic parity, run on a copy whose project ignores every physical check.
+
+    `pad_refs` are the parts whose pads and pins are already known to differ."""
     import shutil  # noqa: PLC0415
 
     out = output or pcb.with_suffix(".parity.json")
@@ -176,7 +218,7 @@ def parity(install, pcb: Path, known_refs: set[str], output: Path | None = None,
         return {"error": f"kicad-cli wrote no DRC report: {why}", "missing": None, "extra": None,
                 "duplicates": None, "other": {},
                 "unexplained": [{"type": "parity_not_run", "description": why, "refs": []}]}
-    summary = summarize_parity(report, known_refs)
+    summary = summarize_parity(report, known_refs, pad_refs)
     summary["unconnected"] = len(report.get("unconnected_items", []))
     summary["report_file"] = str(out)
     return summary

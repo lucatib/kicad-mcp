@@ -98,3 +98,32 @@ def test_parity_without_a_report_is_an_error(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "run_cli", lambda *a, **k: {"returncode": 1, "stdout": "", "stderr": "boom"})
     out = verify.parity(None, pcb, set(), output=stale)
     assert out.get("error") and out["unexplained"]
+
+
+def test_net_missing_from_the_board_reported_twice():
+    """Two schematic-only nets in a row: the second look at the differences found no closest net."""
+    schematic = {"A": {("R1", "1"), ("R2", "1")}, "B": {("R3", "1"), ("R4", "1")}}
+    got = verify.compare_nets({}, schematic, set())
+    assert [d["schematic_net"] for d in got["topology_differences"]] == ["A", "B"]
+
+
+def test_slashes_in_labels_and_sheet_names_are_escaped():
+    sheets = ["/", "/I/O/", "/LOGIC/"]
+    assert verify.kicad_net_name("/I/O/FC1", sheets) == "/I{slash}O/FC1"
+    assert verify.kicad_net_name("/LOGIC/I_FC1/ENC1", sheets) == "/LOGIC/I_FC1{slash}ENC1"
+    assert verify.kicad_net_name("/I_TL/RL", sheets) == "/I_TL{slash}RL"
+
+
+def test_pads_and_pins_that_do_not_pair():
+    pads = {"FM1": {"0"}, "R1": {"1", "2"}, "H1": {"1"}}
+    nets = {"GND": {("FM1", "1"), ("R1", "1")}, "x": {("R1", "2")}}
+    assert verify.pad_pin_differences(pads, nets) == [
+        {"kind": "pad_without_pin", "ref": "FM1", "pads": ["0"]},
+        {"kind": "pin_without_pad", "ref": "FM1", "pins": ["1"]}]
+    report = {"schematic_parity": [
+        {"type": "net_conflict", "description": "No pad found for pin 1 in schematic",
+         "items": [{"description": "Footprint FM1"}]},
+        {"type": "net_conflict", "description": "Pad net (A) doesn't match net given by schematic (B)",
+         "items": [{"description": "PTH pad 0 [A] of FM1"}]}]}
+    left = verify.summarize_parity(report, set(), {"FM1"})["unexplained"]
+    assert [e["refs"] for e in left] == [["FM1"]] and "doesn't match" in left[0]["description"]

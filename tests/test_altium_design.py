@@ -207,3 +207,15 @@ def test_sheet_named_like_the_project_gets_its_own_file(edp_parts):
     d = dz.build_design(sheets, "power", edp_parts, None)
     names = {dz.sheet_file_name(d, n) for n in d.nodes()} | {dz.sheet_file_name(d, d.root)}
     assert len(names) == 3 and "power.kicad_sch" in names and "power_sheet.kicad_sch" in names
+
+
+def test_net_names_take_one_spelling():
+    from types import SimpleNamespace as NS
+    from kicad_mcp.altium.records import Record
+    label, port, entry = Record({"TEXT": "REL_CH"}), Record({"NAME": "Rel_CH"}), NS(name="REL_CH")
+    sheet = NS(net_labels=[label], power_ports=[], ports=[port], parts=[], sheet_symbols=[NS(entries=[entry])])
+    design = NS(nodes=lambda: [NS(sheet=sheet)], inferred=[])
+    dz.unify_net_case(design, set())
+    assert port.text("NAME") == "REL_CH" and len(design.inferred) == 1
+    dz.unify_net_case(NS(nodes=design.nodes, inferred=[]), {"Rel_CH"})
+    assert label.text("TEXT") == "REL_CH"           # one spelling already: nothing to settle

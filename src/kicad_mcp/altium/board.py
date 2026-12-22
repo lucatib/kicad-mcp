@@ -27,6 +27,9 @@ from .pcbdoc import BoardPart
 #: to where Altium put them.
 JOIN_TOLERANCE_MM = 0.05
 
+#: What KiCad's reports call a footprint without a designator.
+NO_REFERENCE = "<no reference designator>"
+
 _FP_START = re.compile(r'^\t\(footprint "([^"]*)"', re.M)
 _AT = re.compile(r'^\t\t\(at ([-\d.e]+) ([-\d.e]+)(?: ([-\d.e]+))?\)', re.M)
 _REF = re.compile(r'^\t\t\(property "Reference" "((?:[^"\\]|\\.)*)"', re.M)
@@ -105,6 +108,17 @@ def board_pad_nets(text: str) -> dict[str, set[tuple[str, str]]]:
     return out
 
 
+def pad_numbers(text: str) -> dict[str, set[str]]:
+    """reference -> the numbers of its pads, those without a net included."""
+    out: dict[str, set[str]] = {}
+    for fp in footprints(text):
+        if fp.ref:
+            out.setdefault(fp.ref, set()).update(
+                n for m in _PAD.finditer(text[fp.start:fp.end])
+                if (n := _unescape(m.group(1))) or n in fp.pads)       # unnumbered: only when it has a net
+    return out
+
+
 def import_board(install, pcbdoc: Path, out_pcb: Path, timeout: int = 900) -> dict:
     """kicad-cli's Altium board import; returns its JSON report."""
     with tempfile.TemporaryDirectory(prefix="kicad-mcp-") as tmp:
@@ -173,8 +187,7 @@ def rewrite_board(text: str, joins: list[tuple[Footprint, BoardPart | None]],
     edits: list[tuple[int, int, str]] = []
     for fp, part in joins:
         if part is None:
-            if fp.ref:
-                issues.append({"kind": "board_only", "ref": fp.ref})
+            issues.append({"kind": "board_only", "ref": fp.ref or NO_REFERENCE})
             continue
         refs[part.id_path] = fp.ref
         found = design.part_paths.get(part.id_path)

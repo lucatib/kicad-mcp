@@ -137,8 +137,170 @@ def test_legacy_record_prefix_has_u16_pairs():
 
 def test_legacy_detection():
     from kicad_mcp.orcad import dsn_legacy as L
-    assert L.is_legacy(bytes(64), [bytes(64)])
-    assert not L.is_legacy(bytes(64) + dsn.MAGIC, [bytes(64)])
+    assert L.is_legacy(bytes(64))
+    assert not L.is_legacy(bytes(64) + dsn.MAGIC)
+
+
+def _legacy_page(buses: bytes = struct.pack("<H", 0), wires: bytes = struct.pack("<H", 0)) -> bytes:
+    """A page of the old layout with nothing on it but the given buses and wires."""
+    from kicad_mcp.orcad import dsn_legacy as L  # noqa: F401
+    none = struct.pack("<H", 0)
+    settings = bytearray(156)
+    struct.pack_into("<II", settings, 24, 11000, 8500)
+    nets = struct.pack("<H", 1) + _ltext("D0") + struct.pack("<I", 7)
+    # title blocks, symbols | buses | nets | wires | parts, ports, globals, off-page, ERC, entries, graphics
+    return (bytes([dsn.PAGE, 0, 0]) + _ltext("P1") + _ltext("A") + bytes(settings) + none + none + buses + nets
+            + wires + none * 7)
+
+
+def _legacy_wire(kind: int, wid: int, net: int, *ends: int) -> bytes:
+    return (bytes([kind, 0, 0]) + struct.pack("<3I", wid, net, 0) + struct.pack("<4i", *ends) + b"\0"
+            + struct.pack("<HH", 0, 0))
+
+
+def test_legacy_page_with_a_bus():
+    """Each bus lists its member nets by id; the wires after it used to be read two bytes off."""
+    from kicad_mcp.orcad import dsn_legacy as L
+    buses = struct.pack("<H", 1) + struct.pack("<I", 3) + _ltext("D[0..1]") + struct.pack("<H", 2) \
+        + struct.pack("<2I", 7, 8)
+    wires = struct.pack("<H", 2) + _legacy_wire(dsn.WIRE_BUS, 1, 3, 0, 0, 0, 50) \
+        + _legacy_wire(dsn.WIRE_SCALAR, 2, 7, 10, 10, 40, 10)
+    page = L.page(_legacy_page(buses, wires), [], [])
+    assert [(w.id, w.net, w.bus) for w in page.wires] == [(1, 3, True), (2, 7, False)]
+    assert page.nets == {7: ["D0"]}
+
+
+def test_legacy_cache_keeps_the_package_after_the_last_part_cell():
+    from kicad_mcp.orcad import dsn_legacy as L
+    lib = "C:" + B + "LIB" + B + "GATE.OLB"
+
+    def entry(name: str, kind: int, body: bytes) -> bytes:
+        return _ltext(name) + struct.pack("<H", 1) + _ltext(lib) + bytes(8) + struct.pack("<H", kind) + body
+
+    cell = bytes([L.PART_CELL, 0xFF, 0xFF]) + _ltext("74HC14") + _ltext(lib) + struct.pack("<H", 1) \
+        + _ltext("74HC14.Normal")
+    pins = struct.pack("<H", 2) + _ltext("1") + b"\x7f" + _ltext("2") + b"\x7f"
+    package = bytes([dsn.PACKAGE, 0, 0]) + _ltext("74HC14") + _ltext(lib) + _ltext("U") + _ltext("") \
+        + _ltext("SO14") + struct.pack("<H", 1) + bytes([dsn.DEVICE, 0xFF, 0xFF]) + _ltext("A") + _ltext("74HC14") + pins
+    data = bytes(4) + entry("74HC14", L.PART_CELL, cell) + struct.pack("<H", 1) + entry("74HC14", dsn.PACKAGE, package)
+    warnings: list = []
+    _, packages, _ = L.cache(data + bytes(8), [], warnings)
+    assert warnings == []
+    assert packages[("74HC14", lib)].devices[0].pins == ["1", "2"]
+
+
+# --- designs built by hand ------------------------------------------------------------
+
+
+def _part(name: str, *pins: str, bbox=(0, 0, 20, 20)) -> dsn.LibPart:
+    return dsn.LibPart(name, "L", [], [dsn.Pin(n, (0, 10 * i), (0, 10 * i), 0, "passive", i + 1)
+                                       for i, n in enumerate(pins)], bbox)
+
+
+def _page(name: str = "P", **kw) -> dsn.Page:
+    empty = dict(nets={}, wires=[], instances=[], ports=[], globals=[], offpage=[], no_connects=[],
+                 bus_entries=[], graphics=[], title_blocks=[])
+    return dsn.Page(name, 11000, 8500, **{**empty, **kw})
+
+
+def _inst(ref: str, symbol: str, *pins: tuple[int, int, int], x=0, y=0) -> dsn.Instance:
+    return dsn.Instance(ref, "", symbol, "L", "", x, y, 0, {}, [],
+                        [(i + 1, px, py, wire) for i, (px, py, wire) in enumerate(pins)])
+
+
+def _wire(wid: int, net: int, x1, y1, x2, y2, *names: str, bus=False) -> dsn.Wire:
+    return dsn.Wire(wid, net, x1, y1, x2, y2, bus, [(n, x1, y1, 0) for n in names])
+
+
+def _design(pages, *parts) -> dsn.Design:
+    return dsn.Design(Path("t.dsn"), "MAIN", [], pages, {(p.name, p.library): p for p in parts}, {}, {}, [])
+
+
+def test_parts_without_pin_numbers():
+    """Names that look like pads are the pads; words give way to the order of the pins; a board settles it."""
+    d = _design([], _part("OPTO", "1", "2", "4", "6"), _part("TRIAC", "ANODE2", "ANODE1", "GATE"))
+    assert [d.pin_number("OPTO", "L", "", 1, i) for i in (1, 3, 4)] == ["1", "4", "6"]
+    assert [d.pin_number("TRIAC", "L", "", 1, i) for i in (1, 2, 3)] == ["1", "2", "3"]
+    d.by_index[("TRIAC", "L", "")] = False
+    assert d.pin_number("TRIAC", "L", "", 1, 3) == "GATE"
+
+
+def _hierarchical() -> dsn.Design:
+    """RES and a bus D[0..1] go into a block; both sides have a net called LOCAL of their own."""
+    r = _part("R", "1")
+    box = _part("BOX", "RES", "D[0..1]", bbox=(0, 0, 100, 100))
+    child = _page("C", scope="CHILD", nets={1: ["RES"], 2: ["D0"], 3: ["LOCAL"], 4: ["D[0..1]"]},
+                  wires=[_wire(1, 1, 0, 0, 50, 0, "RES"), _wire(2, 2, 0, 20, 50, 20, "D0"),
+                         _wire(3, 3, 0, 40, 50, 40, "LOCAL"), _wire(4, 4, 90, 0, 90, 60, "D[0..1]", bus=True)],
+                  instances=[_inst("R11", "R", (50, 0, 1)), _inst("R12", "R", (50, 20, 2)),
+                             _inst("R13", "R", (50, 40, 3))])
+    block = dsn.Block("SUB", "CHILD", 200, 0, 0, {}, box, [(1, 200, 0, 1), (2, 200, 10, 4)], child)
+    main = _page("M", nets={1: ["RESET"], 2: ["AD0"], 3: ["LOCAL"], 4: ["AD[0..1]"]},
+                 wires=[_wire(1, 1, 100, 0, 200, 0, "RESET"), _wire(2, 2, 0, 20, 50, 20, "AD0"),
+                        _wire(3, 3, 0, 40, 50, 40, "LOCAL"), _wire(4, 4, 150, 10, 200, 10, "AD[0..1]", bus=True)],
+                 instances=[_inst("R1", "R", (100, 0, 1)), _inst("R2", "R", (50, 20, 2)), _inst("R3", "R", (50, 40, 3))],
+                 blocks=[block])
+    return _design([main, child], r)
+
+
+def test_block_pins_join_the_child_and_names_stay_local():
+    from kicad_mcp.orcad.importer import orcad_netlist
+    nets = {frozenset(ref for ref, _ in pins) for pins in orcad_netlist(_hierarchical()).values()}
+    assert nets == {frozenset({"R1", "R11"}), frozenset({"R2", "R12"}), frozenset({"R3"}), frozenset({"R13"})}
+
+
+def test_block_becomes_a_sheet_with_its_pins():
+    from kicad_mcp import sexpr
+    from kicad_mcp.orcad.to_kicad import SheetWriter, SymbolLibrary
+    d = _hierarchical()
+    w = SheetWriter(d, SymbolLibrary(d, "t"), "t", "root", 20250114, set(), {})
+    doc = w.page_doc(d.pages[0], 0, "/root/m", {id(d.pages[1]): ("C.kicad_sch", "sub", "3")})
+    sheet = list(sexpr.children(doc, "sheet"))[0]
+    assert [p[1] for p in sexpr.children(sheet, "pin")] == ["RES", "D[0..1]"]
+    assert "C.kicad_sch" in sexpr.dumps(sheet)
+
+
+def _drawn(page: dsn.Page):
+    from kicad_mcp.orcad.to_kicad import SheetWriter, SymbolLibrary
+    d = _design([page], _part("R", "1"))
+    return SheetWriter(d, SymbolLibrary(d, "t"), "t", "root", 20250114, set(), {}).page_doc(page, 0, "/root/m")
+
+
+def test_wire_passing_over_a_bus_corner_is_no_junction():
+    from kicad_mcp import sexpr
+    page = _page(wires=[_wire(1, 1, 50, 0, 50, 50, bus=True), _wire(2, 1, 50, 50, 50, 90, bus=True),
+                        _wire(3, 2, 0, 50, 100, 50)])
+    assert list(sexpr.children(_drawn(page), "junction")) == []
+    page.wires.append(_wire(4, 2, 20, 50, 20, 90))      # a real branch of the same net
+    assert len(list(sexpr.children(_drawn(page), "junction"))) == 1
+
+
+def test_bus_with_two_ranges_keeps_the_widest_label():
+    from kicad_mcp import sexpr
+    page = _page(wires=[_wire(1, 1, 0, 0, 50, 0, "AB[0..15]", bus=True), _wire(2, 1, 50, 0, 90, 0, "AB[8..15]", bus=True)])
+    doc = _drawn(page)
+    assert [n[1] for n in sexpr.children(doc, "label")] == ["AB[0..15]"]
+    assert [n[1] for n in sexpr.children(doc, "text")] == ["AB[8..15]"]
+
+
+def test_the_schematic_a_board_was_made_from(monkeypatch):
+    from types import SimpleNamespace as NS
+    from kicad_mcp.orcad import importer
+    main, other = _design([_page(instances=[_inst("R1", "R"), _inst("R9", "R")])]), \
+        _design([_page(instances=[_inst("C1", "R"), _inst("C2", "R")])])
+    main.schematics = {"MAIN": ["P"], "SUB": ["P"]}
+    other.schematic = "SUB"
+    monkeypatch.setattr(importer.dsn, "read", lambda path, view=None: other)
+    board = NS(components=[NS(reference="C1", value=""), NS(reference="C2", value="")])
+    assert importer.schematic_for_board(main, board) is other
+    board.components = [NS(reference="R1", value=""), NS(reference="R9", value="")]
+    assert importer.schematic_for_board(main, board) is main
+
+
+def test_page_files_never_share_a_name():
+    from kicad_mcp.orcad.importer import _page_files
+    d = _design([_page("PAGE1"), _page("page1"), _page("PAGE1", scope="SUB"), _page("top")])
+    assert _page_files(d, "TOP") == ["PAGE1.kicad_sch", "page1_2.kicad_sch", "SUB_PAGE1.kicad_sch", "top_2.kicad_sch"]
 
 
 DSN = os.environ.get("KICAD_MCP_ORCAD_DSN")

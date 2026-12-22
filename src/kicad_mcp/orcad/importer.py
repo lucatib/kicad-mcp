@@ -22,20 +22,34 @@ from ..sexpr import make
 from . import board as pcb_board
 from . import dsn, layout
 from .footprints import map_footprint
-from .to_kicad import SheetWriter, SymbolLibrary, is_global_power, uid
+from .to_kicad import SheetWriter, SymbolLibrary, bus_members, is_global_power, uid
 
 CAP = 50
 
 
-def _page_file(index: int, page: dsn.Page) -> str:
-    name = re.sub(r"[^A-Za-z0-9_\-]+", "_", page.name).strip("_") or f"page{index}"
-    return f"{name}.kicad_sch"
+def _page_files(design: dsn.Design, root: str) -> list[str]:
+    """A file name per page, none twice (also on Windows, where case does not tell files apart)."""
+    taken = {root.lower()}
+    out = []
+    for i, page in enumerate(design.pages):
+        stem = re.sub(r"[^A-Za-z0-9_\-]+", "_", " ".join(filter(None, (page.scope, page.name)))).strip("_")
+        stem = stem or f"page{i}"
+        name, k = stem, 1
+        while name.lower() in taken:
+            k += 1
+            name = f"{stem}_{k}"
+        taken.add(name.lower())
+        out.append(f"{name}.kicad_sch")
+    return out
 
 
 def _global_names(design: dsn.Design) -> set[str]:
+    """Names that need a global label; a block's page keeps its names to itself."""
     pages_of: dict[str, set[int]] = defaultdict(set)
     names = set()
     for i, p in enumerate(design.pages):
+        if p.scope:
+            continue
         for w in p.wires:
             for a in w.aliases:
                 pages_of[a[0]].add(i)
@@ -48,16 +62,23 @@ def _global_names(design: dsn.Design) -> set[str]:
 
 
 def _pin_number(design: dsn.Design, inst: dsn.Instance, idx: int) -> str:
-    pkg = design.package(inst.package, inst.library) if inst.package else None
-    part = design.part(inst.symbol, inst.library)
-    if pkg and pkg.devices:
-        dev = pkg.devices[min(max(inst.unit, 1), len(pkg.devices)) - 1]
-        if 0 < idx <= len(dev.pins) and dev.pins[idx - 1]:
-            return dev.pins[idx - 1]
-    pin = next((p for p in part.pins if p.index == idx), None) if part else None
-    if pin is not None and (not pkg or len(pkg.devices) <= 1) and pin.name:
-        return pin.name
-    return str(idx)
+    return design.pin_number(inst.symbol, inst.library, inst.package, inst.unit, idx)
+
+
+def _number_from_board(design: dsn.Design, board) -> None:
+    """For parts drawn without pin numbers: do the board's pads carry the pins' names or their order?"""
+    pads = {c.reference: {p.name for p in board.footprints[c.footprint].pins} for c in board.components}
+    votes: dict[tuple, int] = defaultdict(int)
+    for page in design.pages:
+        for inst in page.instances:
+            part = design.part(inst.symbol, inst.library)
+            if part and inst.reference in pads:
+                mine = pads[inst.reference]
+                votes[(inst.symbol, inst.library, inst.package)] += (
+                    sum(str(p.index) in mine for p in part.pins) - sum(p.name in mine for p in part.pins))
+    for key, vote in votes.items():
+        if vote:
+            design.by_index[key] = vote > 0
 
 
 def orcad_netlist(design: dsn.Design) -> dict[str, set[tuple[str, str]]]:
@@ -65,7 +86,8 @@ def orcad_netlist(design: dsn.Design) -> dict[str, set[tuple[str, str]]]:
 
     Wires carry a net id; pins the id of the wire they sit on. Nets with a name
     join across pages (Capture's flat schematic folder); unnamed ones stay on
-    their page. Pins no wire touches but that meet another pin or a global's
+    their page. The page of a hierarchical block has names of its own, joined to
+    the parent's nets at the block's pins only. Pins no wire touches but that meet another pin or a global's
     connection point directly are joined by position.
     """
     parent: dict = {}
@@ -85,13 +107,16 @@ def orcad_netlist(design: dsn.Design) -> dict[str, set[tuple[str, str]]]:
     pins_at: dict = {}
     for pi, page in enumerate(design.pages):
         wire_net = {w.id: w.net for w in page.wires}
+        # a power net's name is the whole design's, also on a block's page
+        power = {g.name for g in page.globals}
+        scope = lambda n: "" if n in power else page.scope  # noqa: E731, B023
         for w in page.wires:
             key = ("net", pi, w.net)
             find(key)
             for name in page.nets.get(w.net, []):
-                union(key, ("name", name))
+                union(key, ("name", scope(name), name))
             for a in w.aliases:
-                union(key, ("name", a[0]))
+                union(key, ("name", scope(a[0]), a[0]))
         loose: dict[tuple[int, int], list] = defaultdict(list)
         for inst in page.instances:
             part = design.part(inst.symbol, inst.library)
@@ -100,7 +125,7 @@ def orcad_netlist(design: dsn.Design) -> dict[str, set[tuple[str, str]]]:
                 pin = (inst.reference, _pin_number(design, inst, idx))
                 find(("pin",) + pin)
                 if idx in hidden:
-                    union(("pin",) + pin, ("name", hidden[idx]))
+                    union(("pin",) + pin, ("name", "", hidden[idx]))
                 pins_at[("pin",) + pin] = True
                 if wire and wire in wire_net:
                     union(("pin",) + pin, ("net", pi, wire_net[wire]))
@@ -109,6 +134,22 @@ def orcad_netlist(design: dsn.Design) -> dict[str, set[tuple[str, str]]]:
             for end in ((w.x1, w.y1), (w.x2, w.y2)):
                 if end in loose:
                     loose[end].append(("net", pi, w.net))
+        for block in page.blocks:
+            if block.child is None:
+                continue
+            named = {p.index: p.name for p in block.part.pins}
+            for idx, px, py, wire in block.pins:
+                port = named.get(idx, "")
+                net = wire_net.get(wire)
+                inner = bus_members(port)
+                if inner:       # member by member, in order
+                    outer = next((m for n in page.nets.get(net, []) if len(m := bus_members(n)) == len(inner)), inner)
+                    for a, b in zip(outer, inner):
+                        union(("name", page.scope, a), ("name", block.child.scope, b))
+                    continue
+                if net is not None:
+                    union(("name", block.child.scope, port), ("net", pi, net))
+                loose[(px, py)].append(("name", block.child.scope, port))
         from .to_kicad import graphic_offset, orc
         for g in page.globals + page.ports + page.offpage:
             sym = design.symbols.get(g.symbol)
@@ -119,7 +160,7 @@ def orcad_netlist(design: dsn.Design) -> dict[str, set[tuple[str, str]]]:
             ox, oy = graphic_offset(code, g.w, g.h, g.x, g.y)
             tx, ty = orc(code, *pins[0].hot)
             at = (round(ox + tx), round(oy + ty))
-            loose[at].append(("name", g.name))
+            loose[at].append(("name", "" if g.kind == dsn.GLOBAL else page.scope, g.name))
         for items in loose.values():
             for other in items[1:]:
                 union(items[0], other)
@@ -130,7 +171,7 @@ def orcad_netlist(design: dsn.Design) -> dict[str, set[tuple[str, str]]]:
         if key[0] == "pin":
             groups[root].add((key[1], key[2]))
         elif key[0] == "name":
-            names[root] = key[1]
+            names[root] = key[2]
     out = {}
     for root, pins in groups.items():
         label = names.get(root) or f"~N{len(out):04d}"
@@ -172,7 +213,8 @@ def shared_pin_labels(design: dsn.Design, nets: dict[str, set]) -> dict[int, lis
             if len(uses) < 2 or all(u[4] for u in uses) or not any(u[4] for u in uses):
                 continue
             name = net_of.get((ref, num), "")
-            named = name and not name.startswith("~")
+            scoped = any(design.pages[u[0]].scope for u in uses)     # its name means nothing outside
+            named = name and not name.startswith("~") and not scoped
             if not named:
                 name = f"{ref}_{num}"
             pages = {u[0] for u in uses}
@@ -217,8 +259,36 @@ def _project_json(name: str) -> str:
                        "sheets": [], "text_variables": {}}, indent=2) + "\n"
 
 
+def _similarity(design: dsn.Design, board) -> float:
+    """How much of a schematic and a board is the same parts: by reference, and by reference and value."""
+    mine, both = set(), set()
+    for page in design.pages:
+        for inst in page.instances:
+            mine.add(inst.reference)
+            both.add((inst.reference, inst.value.strip().upper()))
+    theirs = {c.reference for c in board.components}
+    pairs = {(c.reference, c.value.strip().upper()) for c in board.components}
+    if not mine or not theirs:
+        return 0.0
+    return len(mine & theirs) / len(mine | theirs) + len(both & pairs) / len(both | pairs)
+
+
+def schematic_for_board(design: dsn.Design, board) -> dsn.Design:
+    """The schematic of the .DSN the board was made from: its root one unless another holds the board's parts."""
+    best, score = design, _similarity(design, board)
+    for view in design.schematics:
+        if view == design.schematic:
+            continue
+        other = dsn.read(design.path, view)
+        found = _similarity(other, board)
+        if found > score * 1.05 + 0.02:
+            best, score = other, found
+    return best
+
+
 def convert(install, source: str | Path, output_dir: str | Path | None = None, project_name: str | None = None,
-            overwrite: bool = False, board: str | Path | bool | None = None) -> dict:
+            overwrite: bool = False, board: str | Path | bool | None = None,
+            schematic: str | None = None) -> dict:
     src = Path(source).expanduser()
     if src.is_dir():
         found = sorted(p for p in src.iterdir() if p.suffix.lower() == ".dsn" and p.is_file())
@@ -228,7 +298,7 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
             raise ToolInputError("More than one .DSN in the folder: " + ", ".join(p.name for p in found),
                                  remedy="Pass the one to import.")
         src = found[0]
-    design = dsn.read(src)
+    design = dsn.read(src, schematic)
     name = re.sub(r"[^A-Za-z0-9_\-.]+", "_", project_name or src.stem).strip("_") or "orcad"
     out = Path(output_dir).expanduser() if output_dir else src.parent / f"{name}_kicad"
     if out.exists() and any(out.iterdir()) and not overwrite:
@@ -243,7 +313,15 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
         if max_file is not None and not max_file.is_file():
             raise ToolInputError(f"No Layout board at {max_file}.", remedy="Pass the .MAX file, or board=False.")
     pcb_layout = layout.read(max_file) if max_file else None
-    board_fps = pcb_board.footprint_ids(pcb_layout, name) if pcb_layout else {}
+    if pcb_layout is not None and schematic is None and len(design.schematics) > 1:
+        design = schematic_for_board(design, pcb_layout)
+    if not design.pages:
+        raise ToolInputError(f"{src.name}: no readable page in schematic {design.schematic!r}.",
+                             remedy="; ".join(design.warnings[:3]) or "It is an empty design.")
+    board_fps = {}
+    if pcb_layout:
+        board_fps = pcb_board.footprint_ids(pcb_layout, name)
+        _number_from_board(design, pcb_layout)
 
     lib = SymbolLibrary(design, name)
     fps: dict[str, tuple[str, str]] = {}
@@ -261,15 +339,27 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
     orc_nets = orcad_netlist(design)
     writer = SheetWriter(design, lib, name, root_uuid, version, _global_names(design), fps,
                          shared_pin_labels(design, orc_nets), board_footprints=board_fps)
-    files = []
+    files = _page_files(design, name)
+    # sheet paths: a page under the root, a block's page under the page that holds the block
+    paths: dict[int, str] = {}
+    names: dict[int, tuple[str, ...]] = {}
+    for i, page in enumerate(design.pages):
+        if not page.scope:
+            paths[i], names[i] = f"/{root_uuid}/{uid('sheet', name, page.name)}", (page.name,)
+        for block in page.blocks:
+            if block.child is not None:
+                j = next(k for k, p in enumerate(design.pages) if p is block.child)
+                paths[j] = f"{paths[i]}/{uid('sheet', name, page.scope, page.name, block.reference)}"
+                names[j] = names[i] + (block.reference,)
+    children = {id(p): (files[i], paths[i].rsplit("/", 1)[1], str(i + 2)) for i, p in enumerate(design.pages)}
     sheet_nodes = []
     for i, page in enumerate(design.pages):
-        fname = _page_file(i, page)
-        sheet_uuid = uid("sheet", name, page.name)
-        doc = writer.page_doc(page, i, sheet_uuid)
+        fname, sheet_uuid = files[i], paths[i].rsplit("/", 1)[1]
+        doc = writer.page_doc(page, i, paths[i], children)
         (out / fname).write_text(sexpr.dumps(doc), encoding="utf-8")
-        files.append(fname)
-        col, row = i % 4, i // 4
+        if page.scope:
+            continue
+        col, row = len(sheet_nodes) % 4, len(sheet_nodes) // 4
         x, y = 25.4 + col * 63.5, 38.1 + row * 38.1
         sheet_nodes.append(make(
             "sheet", make("at", x, y), make("size", 50.8, 25.4), make("exclude_from_sim", sexpr.sym("no")),
@@ -314,12 +404,14 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
     if pcb_layout is not None:
         fields = _symbol_fields([out / f for f in files])
         board_report = _write_board(install, pcb_layout, out, name, kicad_nets or {}, refs_all, pro, fields,
-                                    [p.name for p in design.pages])
+                                    list(names.values()))
 
     parts = sum(len(p.instances) for p in design.pages)
     refs = {i.reference for p in design.pages for i in p.instances}
     report = {
         "source": str(src),
+        "schematic_read": design.schematic,
+        "schematics_in_file": {v: len(p) for v, p in design.schematics.items()},
         "project": str(pro),
         "schematic": str(root_file),
         "symbol_library": str(out / f"{name}.kicad_sym"),
@@ -336,12 +428,14 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
         "footprints_from_board": sum(1 for p in design.pages for i in p.instances if i.reference in board_fps),
         "footprints_unmapped": dict(sorted(unmapped.items(), key=lambda kv: -kv[1])),
         "aligned": bool(check.get("mismatches") == 0 and "error" not in check
+                        and not design.unread_pages and not writer.report.get("skipped_parts")
                         and (board_report is None or board_report.get("aligned"))),
         "board": board_report,
         "netlist_check": {**check, "issues": check.get("issues", [])[:CAP]},
         "erc": erc,
+        "unread_pages": design.unread_pages,
         "reader_warnings": design.warnings[:CAP],
-        "notes": [dict(kind=k, items=sorted(set(v))[:CAP]) for k, v in writer.report.items()],
+        "notes": [dict(kind=k, items=(v if v and isinstance(v[0], dict) else sorted(set(v)))[:CAP]) for k, v in writer.report.items()],
     }
     (out / "import_report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     report["report_file"] = str(out / "import_report.json")
@@ -362,16 +456,17 @@ def _symbol_fields(sheets: list[Path]) -> dict[str, dict[str, str]]:
     return out
 
 
-def _board_net_name(net: str, sheets: list[str]) -> str:
+def _board_net_name(net: str, sheets: list[tuple[str, ...]]) -> str:
     """The netlist's name as the board stores it: a "/" inside a sheet name is {slash} there."""
-    for sheet in sheets:
-        if "/" in sheet and net.startswith(f"/{sheet}/"):
-            return "/" + sheet.replace("/", "{slash}") + net[len(sheet) + 1:]
+    for sheet in sorted(sheets, key=len, reverse=True):        # a block's sheet before the one it is on
+        prefix = "/" + "/".join(sheet)
+        if any("/" in s for s in sheet) and net.startswith(prefix + "/"):
+            return "/" + "/".join(s.replace("/", "{slash}") for s in sheet) + net[len(prefix):]
     return net
 
 
 def _write_board(install, pcb_layout, out: Path, name: str, kicad_nets: dict, sch_refs: set[str],
-                 pro: Path, fields: dict, sheets: list[str]) -> dict:
+                 pro: Path, fields: dict, sheets: list[tuple[str, ...]]) -> dict:
     """The Layout board as <name>.kicad_pcb with its footprints in <name>.pretty, checked by KiCad's DRC."""
     from ..altium import verify  # noqa: PLC0415
 

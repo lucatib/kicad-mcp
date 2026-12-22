@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -168,6 +169,36 @@ def build_design(sheets: list[Sheet], project_name: str,
             if part.uid and key not in design.part_paths:
                 design.part_paths[key] = (node, part)
     return design
+
+
+def unify_net_case(design: Design, board_nets: set[str]) -> None:
+    """One spelling per net name: Altium joins Rel_CH and REL_CH, KiCad tells them apart.
+
+    The board's spelling wins, then the most used one.
+    """
+    spots: dict[str, list[tuple[str, object, str]]] = {}
+    sheets = {id(n.sheet): n.sheet for n in design.nodes()}
+    for sheet in sheets.values():
+        records = [(r, "TEXT") for r in sheet.net_labels + sheet.power_ports] + [(r, "NAME") for r in sheet.ports]
+        records += [(p.rec, "HIDDENNETNAME") for part in sheet.parts for p in part.pins if p.rec is not None]
+        for rec, key in records:
+            if rec.text(key):
+                spots.setdefault(rec.text(key).lower(), []).append((rec.text(key), rec, key))
+        for symbol in sheet.sheet_symbols:
+            for entry in symbol.entries:
+                spots.setdefault(entry.name.lower(), []).append((entry.name, entry, ""))
+    for found in spots.values():
+        counts = Counter(text for text, _, _ in found)
+        if len(counts) == 1:
+            continue
+        best = min(counts, key=lambda t: (t not in board_nets, -counts[t], t))
+        for text, owner, key in found:
+            if text != best and key:
+                owner[key] = best
+            elif text != best:
+                owner.name = best
+        design.inferred.append({"what": "one spelling for a net written in different cases",
+                                "net": best, "instead_of": sorted(set(counts) - {best})})
 
 
 def _pick_root(candidates: list[Sheet], board_parts, doc_order) -> Sheet:

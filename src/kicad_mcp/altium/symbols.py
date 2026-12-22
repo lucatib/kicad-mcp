@@ -288,12 +288,39 @@ def pin_node(pin: Pin, ax: float, ay: float) -> sexpr.SExpr:
     return node
 
 
+def separate_hidden_pins(sheets: list) -> None:
+    """Move hidden pins of different nets off each other.
+
+    Altium libraries stack a gate's hidden VCC and GND on one spot: hidden
+    pins join by name, never by place. KiCad joins pins that touch, hidden
+    or not, so there the two supplies would become one net.
+    """
+    for sheet in {id(s): s for s in sheets}.values():
+        spots: dict[tuple[float, float], list[Pin]] = {}
+        for part in sheet.parts:
+            for pin in part.pins:
+                x, y = pin_endpoint(pin)
+                spots.setdefault((round(x, 3), round(y, 3)), []).append(pin)
+        for pins in spots.values():
+            names = sorted({_joined_name(p) for p in pins})
+            if len(names) < 2 or not any(p.hidden for p in pins):
+                continue
+            for pin in pins:
+                if pin.hidden:
+                    pin.x += 0.127 * (names.index(_joined_name(pin)) + 1)
+
+
+def _joined_name(pin: Pin) -> str:
+    return (pin.rec.text("HIDDENNETNAME") if pin.hidden and pin.rec is not None else "") or pin.name
+
+
 def _geometry(part: Part) -> tuple:
     def q(v):
         return round(v - 0.0, 4)
 
     pins = tuple(sorted((p.number, p.name, p.electrical, p.orientation, q(p.x - part.x), q(p.y - part.y),
-                         q(p.length), p.hidden, p.show_name, p.show_number) for p in part.pins))
+                         q(p.length), p.hidden, p.show_name, p.show_number,
+                         p.rec.text("HIDDENNETNAME") if p.rec is not None else "") for p in part.pins))
     graphics = tuple(sorted((g.kind, tuple(sorted((k, v) for k, v in g.rec.items()
                                                   if k not in ("OWNERINDEX", "INDEXINSHEET", "UNIQUEID")
                                                   and not k.startswith(("LOCATION", "CORNER", "X", "Y")))),
@@ -370,7 +397,7 @@ def field_node(name: str, value: str, param, fonts, flip: Flip, default_at, hide
                 effects({}, 0, size=DEFAULT_TEXT, hide=True))
 
 
-_RESERVED = ("Reference", "Value", "Footprint", "Datasheet", "Description")
+_RESERVED = ("reference", "value", "footprint", "datasheet", "description")
 
 
 def parameter_fields(part: Part) -> dict:
@@ -379,7 +406,7 @@ def parameter_fields(part: Part) -> dict:
     for name, param in part.params.items():
         if not name or name.lower() in ("comment", "designator") or param.text in ("", "*"):
             continue
-        if name in _RESERVED:
+        if name.lower() in _RESERVED:       # KiCad's own fields, in any case: it renames VALUE to VALUE_1
             name = "Altium_" + name
         out[name] = (param.text, param)
     return out
