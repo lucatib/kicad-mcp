@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import statistics
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,7 +22,7 @@ from .. import cli
 from ..errors import KicadMcpError, ToolInputError
 from . import board as bd
 from . import design as dz
-from . import geometry, model, pcbdoc, records, sheets, symbols, variants, verify
+from . import geometry, model, outline, pcbdoc, records, sheets, symbols, variants, verify
 
 SUMMARY_CAP = 50
 
@@ -347,6 +348,7 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
 
     pcb_path = out / f"{name}.kicad_pcb"
     board_text, board_refs, board_issues, joins, import_report = "", {}, [], [], None
+    off_board: list[str] = []
     if board_file:
         stage[0] = "converting the board with kicad-cli"
         import_report = bd.import_board(install, board_file, pcb_path)
@@ -354,6 +356,17 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
         raw = bd.normalize_round_holes(pcb_path.read_text(encoding="utf-8"))
         joins = bd.join_footprints(raw, board_parts)
         board_text, board_refs, board_issues = bd.rewrite_board(raw, joins, design)
+        placed = [(fp, part) for fp, part in joins if part is not None]
+        if placed:
+            origin = (statistics.median(fp.x - part.x_mm for fp, part in placed),
+                      statistics.median(fp.y + part.y_mm for fp, part in placed))
+            edge = outline.read(board_file, origin)
+            board_text, moved = outline.clean(board_text, edge)
+            if moved:
+                design.inferred.append({"what": "drawing beyond the board outline moved from Edge.Cuts to Dwgs.User",
+                                        "count": moved})
+            numbers = bd.pad_numbers(board_text)        # a title drawing has no pads
+            off_board = outline.off_board([(fp.ref, fp.x, fp.y) for fp, _ in joins if numbers.get(fp.ref)], edge)
 
     refs = dz.instance_references(design, board_refs)
     dz.unify_net_case(design, set(bd.board_pad_nets(board_text)))
@@ -420,7 +433,9 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
     if board_file and sheet_list:
         stage[0] = "comparing the schematic's nets with the board's"
         sch_nets = verify.schematic_pin_nets(install, root_sch)
-        unlike = [d for d in verify.pad_pin_differences(bd.pad_numbers(board_text), sch_nets)
+        drawn = {refs.get((node.kicad_path, part.uid), part.designator)
+                 for node in design.nodes() for part in node.sheet.parts}
+        unlike = [d for d in verify.pad_pin_differences(bd.pad_numbers(board_text), sch_nets, drawn)
                   if d["ref"] not in exclude]
         disagreements += unlike
         pad_refs = {d["ref"] for d in unlike}
@@ -429,15 +444,15 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
             exclude_pins={(d["ref"], n) for d in unlike for n in d.get("pads", []) + d.get("pins", [])})
         renames = {b: s for b, s in net_check.pop("matched").items() if b != s}
         board_text = bd.rename_nets(board_text, renames)
-        lone = {next(iter(pads)): net for net, pads in sch_nets.items()
-                if len(pads) == 1 and next(iter(pads))[0] not in exclude}
-        board_text = bd.assign_pad_nets(board_text, lone)
+        board_text = bd.assign_pad_nets(board_text, verify.lone_pins(sch_nets, exclude))
     geometry_report = {}
     if board_file:
         board_text, geometry_report = geometry.recover(board_file, board_text, joins, out, name)
         pcb_path.write_text(board_text, encoding="utf-8")
         stage[0] = "running KiCad's schematic parity check"
-        parity = verify.parity(install, pcb_path, known, output=out / "parity.json", pad_refs=pad_refs)
+        padless = {ref for ref, numbers in bd.pad_numbers(board_text).items() if not numbers}
+        parity = verify.parity(install, pcb_path, known, output=out / "parity.json", pad_refs=pad_refs,
+                               padless=padless)
 
     issues = design.issues + written["issues"]
     erc = None
@@ -469,6 +484,7 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
                    "symbols": sum(len(n.sheet.parts) for n in design.nodes()),
                    "footprints": len(joins)},
         "source_disagreements": disagreements,
+        "parts_off_board": off_board,
         "issues": issues,
         "net_check": net_check,
         "net_renames": [{"board": b, "schematic": s} for b, s in sorted(renames.items())],
