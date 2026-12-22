@@ -13,11 +13,12 @@ Ask your assistant for a result: it picks the tools. See the [examples](#example
 ```mermaid
 %%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 30, "rankSpacing": 45, "padding": 14}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155", "fontSize": "15px"}}}%%
 flowchart LR
+    sch("Schematic<br>draw, edit and check") ==> parts("Find parts<br>and prices")
+    sch ~~~ imp
     subgraph opt [" Optional "]
         imp(["Altium · OrCAD<br>PDF · picture"])
     end
-    sch("Schematic<br>draw, edit and check") <-.-|import| imp
-    sch ==> parts("Find parts<br>and prices")
+    imp -.->|import| sch
     parts ==> pcb("Layout and routing<br>grid or Freerouting")
     pcb ==> fab("Production files")
     fab ==> panel("Panelization")
