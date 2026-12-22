@@ -142,9 +142,9 @@ diff_revisions("amp.kicad_pcb", old="HEAD")
 ```mermaid
 %%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 30, "rankSpacing": 45, "padding": 14}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155", "fontSize": "15px"}}}%%
 flowchart LR
-    fw(["Firmware source<br>pin definitions"]) ==>|read pins| map("Pin map")
+    fw(["Firmware source<br>Arduino · CubeMX<br>SDK macros"]) ==>|read pins| map("Pin map")
     map ==>|draw| sch("Schematic<br>MCU and its nets")
-    sch ==>|generate| pins("Pin definitions<br>Arduino · ESP32 · STM32<br>Zephyr · Cortex-M")
+    sch ==>|generate| pins("Pin definitions<br>Arduino · ESP32<br>MicroPython · STM32<br>Zephyr · Cortex-M")
     sch ==>|generate| test("Test programs<br>for each peripheral")
     pins -.->|back into| fw
     classDef src fill:#334155,stroke:#64748b,color:#e2e8f0,stroke-dasharray:4 3
