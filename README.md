@@ -103,6 +103,16 @@ Each supply comes with its source, loads and decoupling. Regulators, crystals, s
 LEDs, switches, dividers and filters come with what drives them and their computed
 values: feedback gain, divider ratio, cut-off frequency, LED current.
 
+**Sum up your projects**
+
+> Make a report of all the projects in this folder.
+
+```python
+project_report("C:/boards")                 # REPORT.md: function, 3D view, checklist, KiCad link
+```
+
+Set the `PRODUCTION` text variable in a project (Board Setup > Text Variables) to mark it.
+
 **Route a board and check it**
 
 > Route this board with Freerouting, then check that JLCPCB can make it.
