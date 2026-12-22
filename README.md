@@ -13,14 +13,18 @@ Ask your assistant for a result: it picks the tools. See the [examples](#example
 ```mermaid
 %%{init: {"theme": "base", "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f1f5f9", "primaryBorderColor": "#64748b", "lineColor": "#64748b", "textColor": "#94a3b8", "edgeLabelBackground": "#1e293b"}}}%%
 flowchart LR
-    sch[Schematic] --> parts[Find parts<br>and prices]
+    subgraph start [Schematic]
+        direction TB
+        imp([Altium, OrCAD,<br>PDF, picture]) -.->|optional import| sch[Draw, edit<br>and check]
+    end
+    start --> parts[Find parts<br>and prices]
     parts --> pcb[Layout and routing<br>grid or Freerouting]
     pcb --> fab[Production files]
     fab --> panel[Panelization]
     panel --> asm{Assembly quality<br>from photos}
     asm -.->|fix| pcb
-    asm -.->|fix| sch
-    imp([Altium, OrCAD,<br>PDF, picture]) -->|import| sch
+    asm -.->|fix| start
+    style start fill:none,stroke:#64748b
 ```
 
 ## Tools
