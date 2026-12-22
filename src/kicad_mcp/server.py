@@ -2942,7 +2942,8 @@ def place_footprints(board: str, placements: list[dict], drag_tracks: bool = Fal
 
     Each placement is {"reference", "x", "y", "angle", "side"}: `x`/`y` in mm
     put the footprint's origin there (both or neither), `angle` in degrees
-    counter-clockwise as KiCad shows it, `side` "front" or "back". With
+    counter-clockwise as KiCad shows it, `side` "front" or "back". On a live
+    board, put all edits to a footprint changing sides in one placement. With
     `drag_tracks` the track ends sitting on the footprint's pads move with
     them, so the routing stays joined (check the stretched tracks with
     run_drc); otherwise tracks stay put. On a file it returns each footprint's

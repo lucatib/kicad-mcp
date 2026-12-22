@@ -133,6 +133,15 @@ it is `up_to_date`. To use another copy, set `KICAD_MCP_FREEROUTING` to a
   (`~name.kicad_pcb.lck`): use File > Revert, and don't save first. Reverting
   drops edits you had not saved. `set_net_classes` is the exception and refuses
   an open board, because KiCad would save its project settings over the change.
+- **Changing sides in the open board.** Give each footprint that changes sides
+  one placement containing its desired side and any new position and angle.
+  Splitting a flip across rows for the same reference is rejected before editing.
+  KiCad mirrors the footprint in a temporary commit for combined edits. The
+  server drops that commit and applies the combined result in the batch's
+  single undo step. Only when a batch combines a flip with a move or rotation
+  does the server recheck all target footprints before writing. If a target
+  changed, check its actual layer in KiCad and refresh the placement before retrying.
+  Check copper layers and connectivity after dragging tracks.
 - **Alerts on screen.** A failed board edit, or a board file written while
   KiCad has it open, is announced on the PC (message box on Windows, alert on
   macOS). On Linux, install Zenity or KDialog for a persistent dialog.
