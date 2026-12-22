@@ -276,10 +276,8 @@ def test_circuit_heuristics(monkeypatch):
     netlist = dict(components=[dict(reference="U1", value="STM32", footprint="QFP")],
                    nets=[dict(name="/SDA", nodes=[dict(reference="U1", pin="1")])])
     monkeypatch.setattr(s, "_read_schematic_netlist", lambda *args: netlist)
-    assert s.identify_circuit_blocks("x")["blocks"][0]["kind"] == "microcontroller"
     assert s.validate_circuit("x", {"U1.1": "GND"})["issues"]
     assert s.check_missing_components("x")["suspected"]
-    assert s.explain_circuit("x")["interfaces"] == ["/SDA"]
     assert s.suggest_improvements("x")["suggestions"]
     monkeypatch.setattr(s.parts, "search", lambda *a, **k: {"parts": [dict(package="QFP", voltage=3)]})
     assert s.find_equivalent_parts("x", "QFP", {"voltage": 3})["candidates"]

@@ -45,6 +45,20 @@ Also four prompts (`new_board`, `design_review`, `prepare_fabrication`,
 
 What you ask, and the calls the assistant makes. File names are placeholders.
 
+**Understand a circuit**
+
+> What does this board do? Explain its supplies and its blocks.
+
+```python
+explain_circuit("amp.kicad_sch")            # supplies, blocks, buses, in sentences
+circuit_around("amp.kicad_sch", reference="U3")
+find_parts("amp.kicad_sch", "current sense amplifier")
+```
+
+Each supply comes with its source, loads and decoupling. Regulators, crystals, shunts,
+LEDs, switches, dividers and filters come with what drives them and their computed
+values: feedback gain, divider ratio, cut-off frequency, LED current.
+
 **Route a board and check it**
 
 > Route this board with Freerouting, then check that JLCPCB can make it.

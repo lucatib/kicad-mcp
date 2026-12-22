@@ -231,20 +231,35 @@ def register(s):
 
     from . import engineering as eng
 
-    @tool(s.READ)
-    def identify_circuit_blocks(path: str) -> dict:
-        """Classify likely functional blocks from netlisted part names and libraries."""
-        return {"blocks": eng.inspect(circuit(path), {})["blocks"]}
+    from . import circuit as netlist, explain
 
     @tool(s.READ)
-    def explain_circuit(path: str) -> dict:
-        """Trace likely block functions, interfaces and connected nets from the schematic."""
-        result = eng.inspect(circuit(path), {})
-        return {"interfaces": result["buses"], "explanation": [
-            f"{b['reference']} ({b['value']}) "
-            + ("has no identified function" if b["kind"] == "unclassified" else f"is a likely {b['kind']}")
-            + (f", connected to {', '.join(b['nets'])}." if b["nets"] else ".")
-            for b in result["blocks"]]}
+    def identify_circuit_blocks(path: str, variant: str | None = None) -> dict:
+        """List the functional blocks of a design: each with its kind, parts, nets and computed values.
+
+        `path` is the root .kicad_sch (the whole hierarchy is read). Kinds: regulator, protection,
+        connector, microcontroller, interface, sensor, amplifier and other ICs, crystal, current
+        sense, switch, led, divider, filter, pull-up, pull-down, series resistor, decoupling.
+        explain_circuit gives the same blocks with supplies, buses and a written explanation.
+        """
+        out = explain.explain(netlist.load(s.install(), path, variant=variant))
+        return {"blocks": out["blocks"], "unexplained": out["unexplained"], "notes": out["notes"]}
+
+    @tool(s.READ)
+    def explain_circuit(path: str, variant: str | None = None) -> dict:
+        """Explain what a schematic does: its supplies, its functional blocks and its buses, from the wiring.
+
+        `path` is the root .kicad_sch; every sheet of the hierarchy is read. Blocks are recognised by
+        how parts are wired, not only by their names: regulators (input, output, inductor, feedback
+        divider and its gain), crystals and load capacitors, current shunts and their amplifier,
+        LEDs and their resistor and driver, transistor switches and what drives them, dividers
+        (ratio, voltage), RC filters (cut-off), pull-ups, protection, decoupling, connectors, and
+        each IC with its supplies and buses. `rails` lists each supply with its source, loads and
+        decoupling; `buses` groups I2C, SPI, UART, CAN, USB, SWD... with their devices and pull-ups;
+        `explanation` says it in sentences; `unexplained` lists parts no block took.
+        Then circuit_around on a part or net shows its wiring in detail.
+        """
+        return explain.explain(netlist.load(s.install(), path, variant=variant))
 
     @tool(s.READ)
     def validate_circuit(path: str, expected: dict[str, str] | None = None,

@@ -69,9 +69,6 @@ def test_rails_and_classification(monkeypatch):
                       for i, n in enumerate(rails+["unconnected-(U0-SDA)"])])
     monkeypatch.setattr(s, "_read_schematic_netlist", lambda *_: data)
     assert len(s.check_missing_components("x")["suspected"]) == len(rails)
-    lines = s.explain_circuit("x")["explanation"]
-    assert all("power supply" in line for line in lines[:2])
-    assert "likely unclassified" not in lines[2]
 
 
 @pytest.mark.parametrize("fn,args", [(s.calculate_component_values, ("divider", {})), (s.power_budget, ([{}],))])

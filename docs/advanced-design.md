@@ -76,8 +76,15 @@ prefers upright power symbols (ground below), and seeks clear label positions.
 Inspect crossings and label fallbacks, especially on dense sheets. Existing
 power symbols and free text are not independently rearranged.
 
-- `identify_circuit_blocks`, `explain_circuit` and `generate_documentation` infer roles
-  from part names and list wiring. `check_missing_components` and
+- `explain_circuit` reads the whole hierarchy and explains the design from its wiring:
+  each supply with its source, loads and decoupling; regulators with input, output,
+  inductor and feedback divider; crystals, current shunts, LEDs, transistor switches
+  and their drivers, dividers (ratio and voltage), RC filters (cut-off), pull-ups,
+  protection, connectors, ICs with their supplies, and buses (I2C, SPI, UART, CAN,
+  USB, SWD) with devices and pull-ups. `identify_circuit_blocks` returns the same
+  blocks alone; parts no block explains are listed in `unexplained`. Roles are
+  inferred from references, values, descriptions and pin names: check them.
+  `generate_documentation` infers roles from part names. `check_missing_components` and
   `suggest_improvements` flag topology patterns such as missing I²C pull-ups.
 - `validate_circuit` checks explicit pin connections and optional DC node ranges with
   ngspice. Verify the models and power sources before relying on operating points.
