@@ -40,7 +40,7 @@
     <text x="115" y="338">and prices</text>
   </g>
   <g stroke="#94a3b8" stroke-width="3" marker-end="url(#head)">
-    <line x1="200" y1="187" x2="236" y2="187"/>
+    <line x1="205" y1="187" x2="235" y2="187" marker-start="url(#head)"/>
     <line x1="430" y1="187" x2="466" y2="187"/>
     <line x1="610" y1="187" x2="646" y2="187"/>
     <line x1="780" y1="187" x2="816" y2="187"/>
