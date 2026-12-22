@@ -297,6 +297,38 @@ def test_wire_passing_over_a_bus_corner_is_no_junction():
     assert len(list(sexpr.children(_drawn(page), "junction"))) == 1
 
 
+def _label_spots(page: dsn.Page) -> dict[str, tuple]:
+    """Label name -> (x, y in Capture units, angle)."""
+    from kicad_mcp import sexpr
+    out = {}
+    for n in sexpr.children(_drawn(page), "label"):
+        at = next(sexpr.children(n, "at"))
+        out[n[1]] = (round(at[1] / 0.254) - 50, round(at[2] / 0.254) - 50, at[3])     # the page margin
+    return out
+
+
+def _named(wid: int, net: int, ends: tuple, name: str, at: tuple) -> dsn.Wire:
+    return dsn.Wire(wid, net, *ends, False, [(name, *at, 0)])
+
+
+def test_a_name_in_the_middle_of_a_stub_goes_to_its_open_end():
+    """KiCad calls a wire end unconnected unless the label is right on it; Capture names the wire anywhere."""
+    page = _page(instances=[_inst("R1", "R", (0, 0, 1)), _inst("R2", "R", (100, 50, 2)), _inst("R3", "R", (0, 100, 3))],
+                 wires=[_named(1, 1, (0, 0, 40, 0), "RIGHT", (20, 0)), _named(2, 2, (60, 50, 100, 50), "LEFT", (80, 50)),
+                        _named(3, 3, (0, 100, 0, 140), "DOWN", (0, 120))])
+    # the text runs back over the wire, where Capture had it
+    assert _label_spots(page) == {"RIGHT": (40, 0, 180), "LEFT": (60, 50, 0), "DOWN": (0, 140, 90)}
+
+
+def test_a_name_stays_put_on_a_wire_without_an_open_end():
+    """Joined at both ends; or its end lies on another net's wire, which a label there would join."""
+    page = _page(instances=[_inst("R1", "R", (0, 0, 1)), _inst("R2", "R", (40, 0, 1)), _inst("R3", "R", (0, 50, 2))],
+                 wires=[_named(1, 1, (0, 0, 40, 0), "JOINED", (20, 0)), _named(2, 2, (0, 50, 40, 50), "TOUCHING", (20, 50)),
+                        _wire(3, 3, 40, 30, 40, 90)])
+    spots = _label_spots(page)
+    assert spots["JOINED"][:2] == (20, 0) and spots["TOUCHING"][:2] == (20, 50)
+
+
 def test_bus_with_two_ranges_keeps_the_widest_label():
     from kicad_mcp import sexpr
     page = _page(wires=[_wire(1, 1, 0, 0, 50, 0, "AB[0..15]", bus=True), _wire(2, 1, 50, 0, 90, 0, "AB[8..15]", bus=True)])

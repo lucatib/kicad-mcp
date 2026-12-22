@@ -446,6 +446,16 @@ def _nearest_on_wires(pt, wires: list[dsn.Wire]) -> tuple[float, float]:
     return best
 
 
+def _open_end(w: dsn.Wire, wires: list[dsn.Wire], taken: set[tuple[int, int]]) -> tuple[int, int] | None:
+    """An end of the wire that meets nothing, neither another wire nor a point in `taken`."""
+    a, b = (w.x1, w.y1), (w.x2, w.y2)
+    for p in (b, a):
+        if a != b and p not in taken and not any(
+                p in ((o.x1, o.y1), (o.x2, o.y2)) or _on_segment(p, (o.x1, o.y1), (o.x2, o.y2)) for o in wires if o is not w):
+            return p
+    return None
+
+
 def graphic_offset(code: int, w: int, h: int, x: int, y: int) -> tuple[float, float]:
     """Page position of a graphic's library origin from its stored top-left corner."""
     corners = [orc(code, cx, cy) for cx, cy in ((0, 0), (w, 0), (0, h), (w, h))]
@@ -535,6 +545,12 @@ class SheetWriter:
             if w.bus:
                 ranges[w.net] |= {a[0] for a in w.aliases}
         widest = {net: max(sorted(names), key=lambda n: len(bus_members(n))) for net, names in ranges.items() if names}
+        # A wire's name goes to its open end if it has one: there KiCad calls the end connected,
+        # while a label further along, where Capture often has it, leaves an ERC warning.
+        taken = {(round(x), round(y)) for x, y in pin_points}
+        taken |= {(px, py) for part in [*page.instances, *page.blocks] for _i, px, py, _wire in part.pins}
+        taken |= {p for x1, y1, x2, y2 in page.bus_entries for p in ((x1, y1), (x2, y2))}
+        taken |= {(x, y) for x, y in page.no_connects}
         for w in page.wires:
             for name, ax, ay, _rot in w.aliases:
                 at = _nearest_on_wires((ax, ay), [w])
@@ -546,6 +562,13 @@ class SheetWriter:
                     continue
                 angle = (0 if ax >= at[0] else 180) if horizontal else (90 if ay <= at[1] else 270)
                 kind = "global_label" if name in self.global_names and not page.scope else "label"
+                end = None if w.bus else _open_end(w, page.wires, taken)
+                if end:
+                    taken.add(end)          # a second name of the wire stays where it is
+                    at = end
+                    dx, dy = w.x1 + w.x2 - 2 * end[0], w.y1 + w.y2 - 2 * end[1]     # towards the other end
+                    # a plain label's text runs back over the wire; a global label's box points away from it
+                    angle = _text_angle(dx, dy) if kind == "label" else _text_angle(-dx, -dy)
                 body.append(_label(kind, name, at, angle, uid(path, "alias", name, *at),
                                    "passive" if kind == "global_label" else None))
         # shared pins of multi-unit parts left unwired on this unit: the wired copy's net
