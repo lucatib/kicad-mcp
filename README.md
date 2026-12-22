@@ -137,7 +137,32 @@ compares the boards with each other and points at the odd one out.
 diff_revisions("amp.kicad_pcb", old="HEAD")
 ```
 
-**From schematic to firmware**
+**Firmware and schematic, both ways**
+
+```mermaid
+%%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 30, "rankSpacing": 45, "padding": 14}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155", "fontSize": "15px"}}}%%
+flowchart LR
+    fw(["Firmware source<br>pin definitions"]) ==>|read pins| map("Pin map")
+    map ==>|draw| sch("Schematic<br>MCU and its nets")
+    sch ==>|generate| pins("Pin definitions<br>Arduino · ESP32 · STM32<br>Zephyr · Cortex-M")
+    sch ==>|generate| test("Test programs<br>for each peripheral")
+    pins -.->|back into| fw
+    classDef src fill:#334155,stroke:#64748b,color:#e2e8f0,stroke-dasharray:4 3
+    classDef design fill:#1e3a8a,stroke:#3b82f6,color:#eff6ff,stroke-width:2px
+    classDef layout fill:#134e4a,stroke:#14b8a6,color:#f0fdfa,stroke-width:2px
+    classDef make fill:#3b0764,stroke:#a855f7,color:#faf5ff,stroke-width:2px
+    classDef check fill:#78350f,stroke:#f59e0b,color:#fffbeb,stroke-width:2px
+    class fw src
+    class map,sch design
+    class pins,test make
+    click fw "https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-peripherals.md"
+    click map "https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-peripherals.md"
+    click sch "https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-peripherals.md"
+    click pins "https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-peripherals.md"
+    click test "https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-peripherals.md"
+```
+
+Tools: [Firmware](#firmware)
 
 > Give me the Arduino pin definitions for U1.
 
