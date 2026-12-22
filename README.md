@@ -37,68 +37,6 @@ Also four prompts (`new_board`, `design_review`, `prepare_fabrication`,
 
 What you ask, and the calls the assistant makes. File names are placeholders.
 
-**OrCAD Capture and Layout to KiCad**
-
-> Convert `motor.DSN` and its Layout board `motor.MAX` to KiCad.
-
-```python
-import_orcad("C:/old/motor.DSN", board="C:/old/motor.MAX")
-```
-
-One KiCad project with schematic and board, no OrCAD needed. The nets are compared with
-Capture's own, pin by pin: `aligned` says whether they all match.
-
-**Altium to KiCad**
-
-> Convert this Altium folder and tell me where schematic and board disagree.
-
-```python
-import_altium("C:/old/inverter")            # .PrjPcb, .SchDoc and .PcbDoc
-```
-
-Schematic and board come out linked, with designators unchanged. What the Altium files
-disagree on is listed in `source_disagreements`, not silently fixed.
-
-**A schematic that exists only as a PDF or a picture**
-
-> Rebuild this PDF schematic as a KiCad project.
-
-```python
-import_pdf("C:/old/psu.pdf")                # printed by a CAD program
-import_pdf_image("C:/old/psu_scan.pdf")     # a scan
-import_image("C:/old/psu.png")              # a screenshot or picture
-```
-
-**Photograph a real board, live from a phone**
-
-> Start a board scan, I'll stream from my iPhone.
-
-```python
-start_board_scan("C:/boards/can")           # destination: rtmp://192.168.1.20:1935/live/iphone
-capture_board_face(session_id, "front")     # the sharpest of 5 fresh frames
-review_board_face(session_id, candidate_id, accept=True)
-```
-
-Type the returned `destination` into the phone's RTMP app (AnyCamera on iPhone, Larix
-Broadcaster on Android), then do the back and `stop_board_scan(session_id)`.
-[Phone, light and focus settings](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md).
-
-**From phone photos and a multimeter to a schematic**
-
-> Square these photos, add my measurements and draw what we know so far.
-
-```python
-prepare_board_photos(["front.jpg", "back.jpg"], board_size_mm=[60, 100])
-import_continuity_table("measurements.csv", "board_model.json")
-generate_schematic_from_model("board_model.json")
-```
-
-[A real CAN box without documentation](https://github.com/lucatib/kicad-mcp/blob/main/examples/raise_fd10/README.md): both
-faces squared and lined up. In the schematic, whatever is still a guess is marked
-for checking.
-
-<img src="https://raw.githubusercontent.com/lucatib/kicad-mcp/main/examples/raise_fd10/prepared.jpg" alt="Front and back of a CAN board, squared and lined up" width="420">
-
 **Route a board and check it**
 
 > Route this board with Freerouting, then check that JLCPCB can make it.
@@ -139,6 +77,68 @@ diff_revisions("amp.kicad_pcb", old="HEAD")
 ```python
 generate_firmware_pinout("amp.kicad_sch", "U1", "arduino")
 ```
+
+**OrCAD Capture and Layout to KiCad**
+
+> Convert `motor.DSN` and its Layout board `motor.MAX` to KiCad.
+
+```python
+import_orcad("C:/old/motor.DSN", board="C:/old/motor.MAX")
+```
+
+One KiCad project with schematic and board, no OrCAD needed. The nets are compared with
+Capture's own, pin by pin: `aligned` says whether they all match.
+
+**Altium to KiCad**
+
+> Convert this Altium folder and tell me where schematic and board disagree.
+
+```python
+import_altium("C:/old/inverter")            # .PrjPcb, .SchDoc and .PcbDoc
+```
+
+Schematic and board come out linked, with designators unchanged. What the Altium files
+disagree on is listed in `source_disagreements`, not silently fixed.
+
+**A schematic that exists only as a PDF or a picture**
+
+> Rebuild this PDF schematic as a KiCad project.
+
+```python
+import_pdf("C:/old/psu.pdf")                # printed by a CAD program
+import_pdf_image("C:/old/psu_scan.pdf")     # a scan
+import_image("C:/old/psu.png")              # a screenshot or picture
+```
+
+**From phone photos and a multimeter to a schematic**
+
+> Square these photos, add my measurements and draw what we know so far.
+
+```python
+prepare_board_photos(["front.jpg", "back.jpg"], board_size_mm=[60, 100])
+import_continuity_table("measurements.csv", "board_model.json")
+generate_schematic_from_model("board_model.json")
+```
+
+[A real CAN box without documentation](https://github.com/lucatib/kicad-mcp/blob/main/examples/raise_fd10/README.md): both
+faces squared and lined up. In the schematic, whatever is still a guess is marked
+for checking.
+
+<img src="https://raw.githubusercontent.com/lucatib/kicad-mcp/main/examples/raise_fd10/prepared.jpg" alt="Front and back of a CAN board, squared and lined up" width="420">
+
+**Photograph a real board, live from a phone**
+
+> Start a board scan, I'll stream from my iPhone.
+
+```python
+start_board_scan("C:/boards/can")           # destination: rtmp://192.168.1.20:1935/live/iphone
+capture_board_face(session_id, "front")     # the sharpest of 5 fresh frames
+review_board_face(session_id, candidate_id, accept=True)
+```
+
+Type the returned `destination` into the phone's RTMP app (AnyCamera on iPhone, Larix
+Broadcaster on Android), then do the back and `stop_board_scan(session_id)`.
+[Phone, light and focus settings](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md).
 
 ## Install
 
