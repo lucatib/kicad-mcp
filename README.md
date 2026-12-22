@@ -208,6 +208,14 @@ flowchart LR
 Tools: [Undocumented boards](#undocumented-boards) · guide:
 [photographing and modelling a real board](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md)
 
+**From a real board to what its circuit does**
+
+<img src="https://raw.githubusercontent.com/lucatib/kicad-mcp/main/docs/images/capture-explain-flow.svg" alt="Capture to explanation: a real board, photographed and measured, becomes a board model, then a KiCad schematic, then an explanation of its supplies, blocks and buses; what is still a guess goes back to be measured" width="100%">
+
+The schematic drawn from the board model is read like any other:
+`explain_circuit` says what each block does, and what it leaves as a guess is worth
+measuring again.
+
 **From phone photos and a multimeter to a schematic**
 
 > Square these photos, add my measurements and draw what we know so far.

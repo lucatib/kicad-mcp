@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1180 150" width="1180" height="150" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="15" text-anchor="middle">
+  <defs>
+    <marker id="head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#94a3b8"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1180" height="150" rx="14" fill="#0f172a"/>
+
+  <g stroke-width="2">
+    <rect x="30" y="43" width="220" height="64" rx="32" fill="#334155" stroke="#64748b" stroke-dasharray="4 3"/>
+    <rect x="330" y="43" width="220" height="64" rx="10" fill="#1e3a8a" stroke="#3b82f6"/>
+    <rect x="630" y="43" width="220" height="64" rx="10" fill="#1e3a8a" stroke="#3b82f6"/>
+    <polygon points="930,75 952,43 1128,43 1150,75 1128,107 952,107" fill="#78350f" stroke="#f59e0b"/>
+  </g>
+  <g fill="#f8fafc">
+    <text x="140" y="71">Real board</text>
+    <text x="140" y="91" fill="#e2e8f0">phone photos · multimeter</text>
+    <text x="440" y="71">Board model</text>
+    <text x="440" y="91">parts and connections</text>
+    <text x="740" y="71">Schematic</text>
+    <text x="740" y="91">KiCad project, guesses marked</text>
+    <text x="1040" y="71">Circuit explained</text>
+    <text x="1040" y="91">supplies · blocks · buses</text>
+  </g>
+  <g stroke="#94a3b8" stroke-width="3" marker-end="url(#head)">
+    <line x1="250" y1="75" x2="326" y2="75"/>
+    <line x1="550" y1="75" x2="626" y2="75"/>
+    <line x1="850" y1="75" x2="926" y2="75"/>
+  </g>
+  <g fill="#cbd5e1" font-size="12">
+    <text x="290" y="64">record</text>
+    <text x="590" y="64">draw</text>
+    <text x="890" y="64">explain</text>
+  </g>
+  <path d="M1040,107 C1040,142 440,142 440,111" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="5 4" marker-end="url(#head)"/>
+  <rect x="706" y="128" width="68" height="18" rx="4" fill="#0f172a"/>
+  <text x="740" y="141" fill="#cbd5e1" font-size="12">measure</text>
+</svg>
