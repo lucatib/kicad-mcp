@@ -284,6 +284,11 @@ def add_pages(install, circuits: list[Circuit], *, source: Path, root: Path, net
             raise
 
     new_refs = {kicad_ref(r)[0] for r in refs.values()}
+    if expected is not None:
+        # A supplied pin list uses the references before clashes with the target were resolved.
+        moved = {r["was"]: r["now"] for r in renamed if r["why"] == "already in the project"}
+        expected = {net: {(moved.get(ref, ref), pin) for ref, pin in pins}
+                    for net, pins in expected.items()}
     drawn = expected if expected is not None else \
         recognise.netlist(circuits, {k: _base(v) for k, v in refs.items()}, shared)
     check = _check(install, root, drawn, only=new_refs)

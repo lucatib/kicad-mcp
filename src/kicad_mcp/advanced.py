@@ -321,7 +321,48 @@ def register(s):
         return {"markdown": "\n".join(lines)}
 
     @tool(s.OUTPUT)
-    def project_report(directory: str, output: str | None = None, limit: int = 20,
+    def catalog_circuits(directory: str, output: str | None = None, limit: int = 20,
+                        refresh: bool = False) -> dict:
+        """Create CATALOG.md and circuit_catalog.json in the selected directory.
+        Recursively scan KiCad projects. Group candidates by function with values, net names,
+        links to source projects and direct MCU pins. Independent of catalog_projects.
+        Output overrides the Markdown path. The searchable JSON stays in directory.
+        Process up to limit changed projects. Repeat with refresh=false until remaining is zero.
+        Use refresh=true on the first call to rebuild everything."""
+        from . import catalog
+        return catalog.build(s.install(), directory, output, limit, refresh)
+
+    @tool(s.READ)
+    def search_circuit_catalog(directory: str, query: str = "", output_v: float | None = None,
+                               limit: int = 10, block_id: str | None = None) -> dict:
+        """Find circuit candidates by tags (ldo, switching, mosfet, optocoupler, optotriac, triac,
+        transformer, pwm, adc_zener, multiplexer, bus) and observed output voltage. Pass block_id
+        for all parts, pin nets, boundary and MCU pins. Verify ratings and firmware before reuse."""
+        from . import catalog
+        return catalog.find(directory, query, output_v, limit, block_id)
+
+    @tool(s.OUTPUT)
+    def reuse_circuit_block(directory: str, block_id: str, output_dir: str,
+                            net_map: dict[str, str] | None = None) -> dict:
+        """Rebuild a candidate in a new standalone KiCad draft with generic symbols.
+        Map external nets to desired names. Inspect import_report.json for BOM and original footprints.
+        A connectivity match does not establish electrical suitability."""
+        from . import catalog
+        return catalog.reuse(s.install(), directory, block_id, output_dir, net_map)
+
+
+    @tool(s.EDIT)
+    def add_catalog_block(directory: str, block_id: str, project: str,
+                          net_map: dict[str, str] | None = None) -> dict:
+        """Add a reviewed candidate as a new sheet of an existing KiCad project.
+        Only explicitly mapped boundary nets are intended to join existing global labels.
+        Other nets get unique names. Uses generic symbols. Review the returned BOM, pin
+        mappings, ratings, net check and ERC before assigning footprints or using hardware."""
+        from . import catalog
+        return catalog.reuse(s.install(), directory, block_id, None, net_map, project=project)
+
+    @tool(s.OUTPUT)
+    def catalog_projects(directory: str, output: str | None = None, limit: int = 20,
                        refresh: bool = False) -> dict:
         """Write a Markdown resume of the KiCad projects in a folder: what each circuit
         is for and has (supplies, amplifiers, inputs, outputs, isolation, motor driver, processor, memory, clock...),

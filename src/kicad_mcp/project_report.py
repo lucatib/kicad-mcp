@@ -276,7 +276,7 @@ def _stamp(pro: Path) -> str:
     """Changes when the project's schematic (any sheet), board, panel or production state does."""
     sch, pcb = pro.with_suffix(".kicad_sch"), pro.with_suffix(".kicad_pcb")
     st = pcb.stat() if pcb.is_file() else None
-    state = (_FORMAT, circuit._stamp(sch.resolve()), st and (st.st_mtime_ns, st.st_size), _status(pro))
+    state = (_FORMAT + int((pro.parent / "pdf_sources.json").is_file()), circuit._stamp(sch.resolve()), st and (st.st_mtime_ns, st.st_size), _status(pro))
     return hashlib.sha1(repr(state).encode()).hexdigest()[:12]
 
 
@@ -345,7 +345,10 @@ def _section(install, pro: Path, key: str, stamp: str, image: Path, base: Path) 
                    else f"![{_escape(pro.stem)} isometric 3D view]({_link(image, base)})")
         if outside:
             picture += "\n\n**Outside board (omitted from preview):** " + _escape(", ".join(outside))
-    if not sch.is_file():
+    if _variables(pro).get("PDF_REFERENCE") == "1":
+        purpose = "PDF reference"
+        text = "Reference drawing only. No electrical connectivity was extracted."
+    elif not sch.is_file():
         text = "No schematic file."
     else:
         try:
@@ -353,6 +356,10 @@ def _section(install, pro: Path, key: str, stamp: str, image: Path, base: Path) 
         except (KicadMcpError, OSError) as exc:
             problems["description"] = str(exc)
             text = "The schematic could not be read."
+    if (pro.parent / "pdf_sources.json").is_file() and (pro.parent / "source.pdf").is_file():
+        picture = f"[Original PDF]({_link(pro.parent / 'source.pdf', base)})"
+        if purpose != "PDF reference":
+            text = "Reconstructed from PDF. Verify connections against the original. " + text
     text += f" · **Layers:** {len(_COPPER.findall(board)) or '?' if board is not None else 'no board'} · {_status(pro)}"
     if problems:
         stamp = "failed"  # never up to date: the next run tries again
@@ -437,5 +444,5 @@ def report(install, directory: str, output: str | None = None, limit: int = 20, 
     if problems := {unquote(job[1]): p for job, (_, p) in zip(batch, made) if p}:
         result["problems"] = problems
     if result["remaining"]:
-        result["next"] = "Call project_report again with the same arguments (refresh=false) to add the remaining projects."
+        result["next"] = "Call catalog_projects again with the same arguments (refresh=false) to add the remaining projects."
     return result

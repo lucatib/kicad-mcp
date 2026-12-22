@@ -25,9 +25,9 @@ flowchart LR
             subgraph low [" "]
                 parts("Find parts<br>and prices")
             end
-            sch <==> parts
+            parts <==> sch
         end
-        col <==> pcb("Layout and routing<br>grid or Freerouting")
+        sch <===> pcb("Layout and routing<br>grid or Freerouting")
         pcb ==> fab("Production<br>files")
         fab ==> panel("Panelization")
         panel ==> asm{{"Assembly quality<br>from photos"}}
@@ -62,13 +62,13 @@ Tools for each step: [Schematic](#schematics) ([import](#import),
 
 ## Tools
 
-**162 tools in 12 categories.** Each category links to its tools
+**166 tools in 12 categories.** Each category links to its tools
 below. `search_tools` searches them from the client.
 
 | Category | Tools | Groups |
 |---|---:|---|
 | [Projects and environment](#projects-and-environment) | 14 | Environment (4), Projects (4), Checkpoints and revisions (6) |
-| [Schematics](#schematics) | 27 | Read and ask (9), Edit (12), Tidy the drawing (6) |
+| [Schematics](#schematics) | 31 | Read and ask (9), Edit (12), Tidy the drawing (6), Circuit catalog (4) |
 | [Circuit checks and simulation](#circuit-checks-and-simulation) | 8 | Rules and connections (5), Calculate and simulate (3) |
 | [Symbol and footprint libraries](#symbol-and-footprint-libraries) | 8 | Symbols (4), Footprints (3), Datasheets (1) |
 | [Boards](#boards) | 25 | Read (13), Outline, rules and graphics (6), Placement (4), Test points (2) |
@@ -108,10 +108,39 @@ values: feedback gain, divider ratio, cut-off frequency, LED current.
 > Make a report of all the projects in this folder.
 
 ```python
-project_report("C:/boards")                 # REPORT.md: function, 3D view, checklist, KiCad link
+batch = catalog_projects("C:/boards")  # REPORT.md
+while batch["remaining"]:
+    batch = catalog_projects("C:/boards")
 ```
 
 Set the `PRODUCTION` text variable in a project (Board Setup > Text Variables) to mark it.
+
+**Reuse a circuit from an earlier project**
+
+> Find a 5 V LDO. Show me the feedback network and make a draft I can review.
+
+```python
+batch = catalog_circuits("C:/boards")
+while batch["remaining"]:
+    batch = catalog_circuits("C:/boards")
+hits = search_circuit_catalog("C:/boards", query="ldo", output_v=5)
+if hits["matches"]:
+    key = hits["results"][0]["id"]
+    candidate = search_circuit_catalog("C:/boards", block_id=key)
+    reuse_circuit_block("C:/boards", key, "C:/drafts/ldo5")
+```
+
+The selected folder gets its own `CATALOG.md` and `circuit_catalog.json`.
+Run the command again when designs change, independently of the project report. Each candidate records
+the source sheet, component values, footprints, connected pins and boundary nets.
+The `firmware` list identifies directly connected MCU pins when known.
+The voltage filter reads output net names. Verify the source, ratings, polarity
+and firmware configuration before using a candidate.
+
+After review, `add_catalog_block` adds a sheet to an existing project.
+Use `net_map` to connect selected ports to global labels. Other nets get unique
+names. Drafts use generic symbols. Check the returned net comparison, assign
+footprints and review ERC before layout.
 
 **Route a board and check it**
 
@@ -443,11 +472,12 @@ More: [Working on a design](https://github.com/lucatib/kicad-mcp/blob/main/docs/
 
 ### Schematics
 
-27 tools. Read, edit and tidy schematics across every sheet.
+31 tools. Read, edit and tidy schematics and reuse circuits across projects.
 
 - **Read and ask (9):** `open_schematic`, `list_schematic_symbols`, `schematic_netlist`, `schematic_pin_map`, `find_parts`, `circuit_around`, `list_variants`, `explain_circuit`, `identify_circuit_blocks`
 - **Edit (12):** `add_symbol_to_schematic`, `add_hierarchical_sheet`, `annotate_schematic`, `label_pins`, `rename_labels`, `set_symbol_fields`, `mark_pins_unused`, `rewire_power_symbol`, `add_decoupling_capacitors`, `remove_symbols`, `disconnect_pins`, `edit_notes`
 - **Tidy the drawing (6):** `schematic_audit`, `redraw_nets`, `move_symbols`, `move_symbol_fields`, `route_nets`, `auto_layout_schematic`
+- **Circuit catalog (4):** `catalog_circuits`, `search_circuit_catalog`, `reuse_circuit_block`, `add_catalog_block`
 
 More: [Working on a design](https://github.com/lucatib/kicad-mcp/blob/main/docs/workflow.md), [Iterative design](https://github.com/lucatib/kicad-mcp/blob/main/docs/advanced-design.md)
 
@@ -515,7 +545,7 @@ More: [Checks, parts and manufacturing](https://github.com/lucatib/kicad-mcp/blo
 14 tools. The complete production package, one file at a time, and a check of the boards that come back, with a score per board and per supplier.
 
 - **Production package (3):** `export_manufacturing`, `verify_manufacturing_package`, `verify_panel_package`
-- **Single exports (7):** `export_pcb`, `export_schematic`, `export_netlist`, `export_bom`, `interactive_bom`, `generate_documentation`, `project_report`
+- **Single exports (7):** `export_pcb`, `export_schematic`, `export_netlist`, `export_bom`, `interactive_bom`, `generate_documentation`, `catalog_projects`
 - **Assembled boards (4):** `check_board_assembly`, `review_board_assembly`, `compare_board_assemblies`, `score_assembly_batch`
 
 More: [Checks, parts and manufacturing](https://github.com/lucatib/kicad-mcp/blob/main/docs/manufacturing.md)

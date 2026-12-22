@@ -83,19 +83,25 @@ power symbols and free text are not independently rearranged.
   protection, connectors, ICs with their supplies, and buses (I2C, SPI, UART, CAN,
   USB, SWD) with devices and pull-ups. `identify_circuit_blocks` returns the same
   blocks alone; `explain_circuit` with `brief` gives only the function and the short
-  entries of `project_report`. Parts no block explains are listed in `unexplained`. Roles are
+  entries of `catalog_projects`. Parts no block explains are listed in `unexplained`. Roles are
   inferred from references, values, descriptions and pin names: check them.
   `generate_documentation` infers roles from part names. `check_missing_components` and
   `suggest_improvements` flag topology patterns such as missing I²C pull-ups.
-- `project_report` writes a Markdown resume of every project under a folder: what the
+- `catalog_projects` writes a Markdown resume of every project under a folder: what the
   circuit is for in the title, what it has as short entries (supplies, amplifiers, inputs, outputs, isolation, motor
   driver, processor, memory, clock, components, layers...), an isometric 3D picture and
-  a link to the `.kicad_pro`. Inputs and outputs are counted from the net names on
-  connectors. Run it again to add new projects and redo changed ones; large folders take
+  a link to the `.kicad_pro`. Connector signal names and board-side electrical pin types help classify inputs,
+  outputs, bidirectional nets and nets of unknown direction. Run it again to add new projects and redo changed ones; large folders take
   several calls (`remaining`). "Panel" is yes when a panel board of the project lies in its
   folder (or `panel/`); "In production" comes from the `PRODUCTION` text variable of the
   project (Board Setup > Text Variables), and `PANEL` there overrides the panel. The link opens KiCad where the Markdown viewer hands
   local files to the system; web viewers such as GitHub download it instead.
+- `catalog_circuits` scans the same directory independently and writes `CATALOG.md`
+  and `circuit_catalog.json`. Both catalogs take `directory`, `output`, `limit` and
+  `refresh`. Pass `refresh=True` only on the first batch of a full rebuild.
+  Use `search_circuit_catalog` to find candidates by tag and voltage, inspect their
+  pins, then call `reuse_circuit_block` for a draft or `add_catalog_block` for a new
+  sheet. Confirm electrical suitability and MCU configuration before reuse.
 - `validate_circuit` checks explicit pin connections and optional DC node ranges with
   ngspice. Verify the models and power sources before relying on operating points.
 - `calculate_component_values` accepts positive SI inputs for dividers, pull-ups, RC

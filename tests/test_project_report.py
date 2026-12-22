@@ -1,4 +1,4 @@
-"""project_report: one Markdown file with a section per KiCad project under a folder."""
+"""catalog_projects: one Markdown file with a section per KiCad project under a folder."""
 
 from __future__ import annotations
 
@@ -266,7 +266,7 @@ def test_tool_on_a_real_project(tmp_path):
     shutil.copytree(src, tmp_path / "amp")
     if not list((tmp_path / "amp").glob("*.kicad_pro")):
         (tmp_path / "amp" / "amplikt88.kicad_pro").write_text("{}", encoding="utf-8")
-    out = server.project_report(str(tmp_path))
+    out = server.catalog_projects(str(tmp_path))
     assert out["added"] == 1 and "problems" not in out
     assert "**Power supplies:**" in Path(out["report"]).read_text(encoding="utf-8")
 
