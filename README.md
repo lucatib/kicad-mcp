@@ -11,20 +11,29 @@ Windows, Linux and macOS; tested with KiCad 10.0.9.
 Ask your assistant for a result: it picks the tools. See the [examples](#examples).
 
 ```mermaid
-%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f1f5f9", "primaryBorderColor": "#64748b", "lineColor": "#64748b", "textColor": "#94a3b8", "edgeLabelBackground": "#1e293b"}}}%%
+%%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 30, "rankSpacing": 45, "padding": 14}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155", "fontSize": "15px"}}}%%
 flowchart LR
-    subgraph start [Schematic]
+    subgraph start [" Schematic "]
         direction TB
-        imp([Altium, OrCAD,<br>PDF, picture]) -.->|optional import| sch[Draw, edit<br>and check]
+        imp(["Altium · OrCAD<br>PDF · picture"]) -.->|optional import| sch("Draw, edit<br>and check")
     end
-    start --> parts[Find parts<br>and prices]
-    parts --> pcb[Layout and routing<br>grid or Freerouting]
-    pcb --> fab[Production files]
-    fab --> panel[Panelization]
-    panel --> asm{Assembly quality<br>from photos}
+    start ==> parts("Find parts<br>and prices")
+    parts ==> pcb("Layout and routing<br>grid or Freerouting")
+    pcb ==> fab("Production<br>files")
+    fab ==> panel("Panelization")
+    panel ==> asm{{"Assembly quality<br>from photos"}}
     asm -.->|fix| pcb
     asm -.->|fix| start
-    style start fill:none,stroke:#64748b
+    classDef src fill:#334155,stroke:#64748b,color:#e2e8f0,stroke-dasharray:4 3
+    classDef design fill:#1e3a8a,stroke:#3b82f6,color:#eff6ff,stroke-width:2px
+    classDef layout fill:#134e4a,stroke:#14b8a6,color:#f0fdfa,stroke-width:2px
+    classDef make fill:#3b0764,stroke:#a855f7,color:#faf5ff,stroke-width:2px
+    classDef check fill:#78350f,stroke:#f59e0b,color:#fffbeb,stroke-width:2px
+    class imp src
+    class sch,parts design
+    class pcb layout
+    class fab,panel make
+    class asm check
     click imp "https://github.com/lucatib/kicad-mcp#import"
     click sch "https://github.com/lucatib/kicad-mcp#schematics"
     click parts "https://github.com/lucatib/kicad-mcp#parts-and-cost"
@@ -171,19 +180,28 @@ import_image("C:/old/psu.png")              # a screenshot or picture
 **From a real board without documentation to a KiCad project**
 
 ```mermaid
-%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f1f5f9", "primaryBorderColor": "#64748b", "lineColor": "#64748b", "textColor": "#94a3b8", "edgeLabelBackground": "#1e293b"}}}%%
+%%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 30, "rankSpacing": 45, "padding": 14}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155", "fontSize": "15px"}}}%%
 flowchart LR
-    scan([Phone camera,<br>live or photos]) --> prep[Squared and<br>lined-up faces]
-    prep --> model[Board model:<br>parts and connections]
-    meter([Multimeter<br>continuity table]) --> model
-    model --> check{What is left<br>to measure}
-    check -.->|measure| model
-    check --> proj[KiCad project<br>guesses marked]
+    scan(["Phone camera<br>live or photos"]) ==> prep("Squared and<br>lined-up faces")
+    prep ==> model("Board model<br>parts and connections")
+    meter(["Multimeter<br>continuity table"]) ==> model
+    model ==> left{{"What is left<br>to measure"}}
+    left -.->|measure| model
+    left ==> proj("KiCad project<br>guesses marked")
+    classDef src fill:#334155,stroke:#64748b,color:#e2e8f0,stroke-dasharray:4 3
+    classDef design fill:#1e3a8a,stroke:#3b82f6,color:#eff6ff,stroke-width:2px
+    classDef layout fill:#134e4a,stroke:#14b8a6,color:#f0fdfa,stroke-width:2px
+    classDef make fill:#3b0764,stroke:#a855f7,color:#faf5ff,stroke-width:2px
+    classDef check fill:#78350f,stroke:#f59e0b,color:#fffbeb,stroke-width:2px
+    class scan,meter src
+    class prep,model design
+    class left check
+    class proj layout
     click scan "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
     click prep "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
     click model "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
     click meter "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
-    click check "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
+    click left "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
     click proj "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
 ```
 
