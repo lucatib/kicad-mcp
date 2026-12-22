@@ -35,15 +35,19 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
         if not page.strokes and page.images:
             skipped.append({"page": page.number, "why": "a scanned image: there are no lines to read"})
             continue
+        if page.strokes and not page.texts:
+            skipped.append({"page": page.number, "why": "its text is drawn as strokes: import_pdf_image reads it by OCR"})
+            continue
         try:
             circuits.append(recognise.recognise(page))
         except recognise.NotASchematic:
             skipped.append({"page": page.number, "why": "no wiring found"})
     if not circuits:
-        scanned = any("scanned" in s["why"] for s in skipped)
+        scanned = any("scanned" in s["why"] or "OCR" in s["why"] for s in skipped)
         raise ToolInputError(
             f"No schematic could be read from {src.name}: " + "; ".join(f"page {s['page']}: {s['why']}" for s in skipped),
-            remedy="This needs a PDF the CAD program printed itself (vector); for a scan use import_pdf_image." if scanned
+            remedy="This needs a PDF with its lines and its text in it; for a scan, or text drawn as strokes, use "
+                   "import_pdf_image." if scanned
             else "Check that the PDF is a schematic.")
 
     return place(install, circuits, source=src, mode=mode, project=project, output_dir=output_dir,

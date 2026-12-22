@@ -1848,7 +1848,8 @@ def import_pdf(source: str, output_dir: str | None = None, project_name: str | N
     """Rebuild a KiCad project from a schematic PDF printed by any CAD program (Altium, KiCad, OrCAD, Eagle, ...). Works with KiCad closed.
 
     For when the PDF is all there is. It needs a vector PDF, as CAD programs
-    print them; a scanned page is refused. The page's own grid is measured,
+    print them; a scanned page, or one whose text was plotted as strokes, is
+    left to import_pdf_image. The page's own grid is measured,
     straight strokes on it are wires and pins, everything else is symbol
     drawing; colour, where the PDF has it, tells wires apart for certain.
     Parts get their designators, values, pin numbers and names from the text
@@ -1948,7 +1949,8 @@ def import_pdf_image(source: str, output_dir: str | None = None, project_name: s
     Each page is rendered at `dpi` (default 300) and read as import_image
     reads a picture; several pages become sheets under a root, as with
     import_pdf. `pages` picks pages (from 1). Pages drawn in vector form are
-    skipped with 'vector: use import_pdf'.
+    skipped with 'vector: use import_pdf', unless their text was plotted as
+    strokes and only OCR can read it.
 
     The picture is straightened, its text read by OCR and its lines traced
     into the strokes a vector PDF would hold; the drawing is then read as

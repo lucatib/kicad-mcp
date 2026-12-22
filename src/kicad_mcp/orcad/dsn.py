@@ -707,7 +707,7 @@ def _page(data: bytes, strings: list[str], warnings: list[str]) -> Page:
         pins = []
         for _ in range(r.u16()):
             _, pend, _ = r.record()
-            idx = r.u16()
+            idx = abs(r.i16())          # negative on a pin marked "no connect"
             px, py = r.i16(), r.i16()
             wire = r.u32()
             pins.append((idx, px, py, wire))

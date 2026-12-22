@@ -23,7 +23,8 @@ and footprints are not in a PDF. Text extraction uses
 ## Schematic images
 
 `import_image` (PNG, JPEG, BMP, TIFF, WebP) and `import_pdf_image` (scanned
-PDFs) rebuild a project from a picture of a schematic. The picture is
+PDFs, and vector ones whose text was plotted as strokes) rebuild a project from
+a picture of a schematic. The picture is
 straightened, its text read by OCR (RapidOCR) and its lines traced into the
 strokes a vector PDF would hold, then read and written as `import_pdf` does.
 A page the tracer cannot follow (a photo, a hand drawing, a poor scan) comes
@@ -50,7 +51,9 @@ importing, then reload the schematic there (File > Revert).
 Capture: every page becomes a sheet under a root sheet, packages become KiCad
 symbols with their units, Capture's invisible power pins become hidden power
 pins, globals become power symbols, ports and off-page connectors global
-labels. OrCAD Layout footprint names (`SM/R_0603`, `SOG.050/8/...`,
+labels. Hierarchical blocks become sheets with their pins. A design with several
+schematics is imported one at a time: the one the board was made from, or the one
+named by `schematic`. OrCAD Layout footprint names (`SM/R_0603`, `SOG.050/8/...`,
 `CPCYL1/D.650/LS.300/...`) map to KiCad's libraries where a rule knows them;
 the rest are listed, with the OrCAD name kept in an `OrCAD_Footprint` field.
 The result is checked against Capture's own connectivity, pin by pin, and

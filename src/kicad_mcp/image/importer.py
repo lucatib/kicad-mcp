@@ -60,7 +60,8 @@ def convert_pdf_image(install, source, output_dir=None, project_name=None, overw
         raise ToolInputError(f"dpi must be between 72 and 1200, not {dpi}.")
     where = _where(src, output_dir, project_name, overwrite, mode, project)
     read = reader.read(src, pages)
-    vector = [p.number for p in read if p.strokes and not p.images]
+    # a page whose text was plotted as strokes (P-CAD, some PDF printers) has lines but no words: OCR reads it
+    vector = [p.number for p in read if p.strokes and p.texts and not p.images]
     skipped = [{"page": n, "why": "vector: use import_pdf"} for n in vector]
     wanted = [p.number for p in read if p.number not in vector]
     if not wanted:

@@ -141,16 +141,16 @@ def test_legacy_detection():
     assert not L.is_legacy(bytes(64) + dsn.MAGIC)
 
 
-def _legacy_page(buses: bytes = struct.pack("<H", 0), wires: bytes = struct.pack("<H", 0)) -> bytes:
+def _legacy_page(buses: bytes = struct.pack("<H", 0), wires: bytes = struct.pack("<H", 0),
+                 parts: bytes = struct.pack("<H", 0)) -> bytes:
     """A page of the old layout with nothing on it but the given buses and wires."""
-    from kicad_mcp.orcad import dsn_legacy as L  # noqa: F401
     none = struct.pack("<H", 0)
     settings = bytearray(156)
     struct.pack_into("<II", settings, 24, 11000, 8500)
     nets = struct.pack("<H", 1) + _ltext("D0") + struct.pack("<I", 7)
     # title blocks, symbols | buses | nets | wires | parts, ports, globals, off-page, ERC, entries, graphics
     return (bytes([dsn.PAGE, 0, 0]) + _ltext("P1") + _ltext("A") + bytes(settings) + none + none + buses + nets
-            + wires + none * 7)
+            + wires + parts + none * 6)
 
 
 def _legacy_wire(kind: int, wid: int, net: int, *ends: int) -> bytes:
@@ -168,6 +168,18 @@ def test_legacy_page_with_a_bus():
     page = L.page(_legacy_page(buses, wires), [], [])
     assert [(w.id, w.net, w.bus) for w in page.wires] == [(1, 3, True), (2, 7, False)]
     assert page.nets == {7: ["D0"]}
+
+
+def test_legacy_pin_marked_no_connect_keeps_its_number():
+    """Capture stores the pin's index negated when it carries a no-connect mark."""
+    from kicad_mcp.orcad import dsn_legacy as L
+    pins = b"".join(bytes([L.PIN_INSTANCE, 0, 0]) + struct.pack("<3hIIH", k, x, 0, 0, 0, 0)
+                    for k, x in ((1, 10), (-4, 20)))
+    part = (bytes([L.PLACED_INSTANCE, 0, 0]) + struct.pack("<HHI", 0, 0, 0) + _ltext("LM324") + struct.pack("<I", 9)
+            + bytes(8) + struct.pack("<2h", 100, 100) + bytes(4) + struct.pack("<H", 0) + b"\0" + _ltext("U1")
+            + struct.pack("<I", 0) + bytes(4) + struct.pack("<H", 2) + pins + _ltext("LM324") + struct.pack("<H", 0))
+    page = L.page(_legacy_page(parts=struct.pack("<H", 1) + part), ["LM324"], [])
+    assert [q[0] for q in page.instances[0].pins] == [1, 4]
 
 
 def test_legacy_cache_keeps_the_package_after_the_last_part_cell():

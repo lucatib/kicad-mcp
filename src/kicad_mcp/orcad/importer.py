@@ -493,9 +493,14 @@ def _write_board(install, pcb_layout, out: Path, name: str, kicad_nets: dict, sc
                                if c.reference in sch_refs and c.reference in placed
                                for pin in pcb_layout.footprints[c.footprint].pins
                                if (c.reference, pin.name) not in pin_nets), key=_ref_key)
+    pads_of = {c.reference: {p.name for p in pcb_layout.footprints[c.footprint].pins} for c in pcb_layout.components}
+    pins_without_pad = sorted((f"{ref}.{pin}" for ref, pin in pin_nets
+                               if ref in pads_of and ref in placed and pin not in pads_of[ref]), key=_ref_key)
+    unlike = {p.rsplit(".", 1)[0] for p in pads_without_pin + pins_without_pad}
     parity = None
     try:
-        parity = verify.parity(install, pcb, set(board_only) | set(missing), output=out / "parity.json")
+        parity = verify.parity(install, pcb, set(board_only) | set(missing), output=out / "parity.json",
+                               pad_refs=unlike)
     except cli.CliError as exc:
         parity = {"error": str(exc), "unexplained": []}
     if parity and missing:
@@ -515,6 +520,7 @@ def _write_board(install, pcb_layout, out: Path, name: str, kicad_nets: dict, sc
         "board_only_parts": board_only,
         "schematic_parts_not_on_board": missing,
         "pads_without_schematic_pin": pads_without_pin[:CAP],
+        "schematic_pins_without_pad": pins_without_pad[:CAP],
         "layout_nets_without_kicad_net": written["layout_nets_without_kicad_net"][:CAP],
         "net_disagreements": w.report.get("net_disagreements", [])[:CAP],
         "parity": parity,

@@ -222,6 +222,21 @@ def test_a_vector_page_is_sent_to_import_pdf(tmp_path):
         importer.convert_pdf_image(None, regulator_pdf_path(tmp_path), tmp_path / "out")
 
 
+def test_a_page_whose_text_was_plotted_as_strokes_is_read_by_ocr(tmp_path, monkeypatch):
+    """P-CAD plots letters as lines: import_pdf finds no words there and sends it here, which must not send it back."""
+    from kicad_mcp.pdf import importer as pdf_importer
+    from kicad_mcp.pdf import reader
+    path = regulator_pdf_path(tmp_path)
+    page = reader.read(path)[0]
+    page.texts = []
+    monkeypatch.setattr(reader, "read", lambda *a, **k: [page])
+    with pytest.raises(ToolInputError, match="OCR") as e:
+        pdf_importer.convert(None, path, tmp_path / "a", mode="new")
+    assert "import_pdf_image" in str(e.value)
+    monkeypatch.setattr(importer, "_convert", lambda install, src, where, rasters, *a: [r.number for r in rasters])
+    assert importer.convert_pdf_image(None, path, tmp_path / "b", mode="new") == [1]
+
+
 @pytest.mark.slow  # kicad-cli runs: run with -m slow
 def test_a_picture_imports_like_the_pdf(install, tmp_path):
     report = importer.convert_image(install, regulator_png(tmp_path), tmp_path / "img")

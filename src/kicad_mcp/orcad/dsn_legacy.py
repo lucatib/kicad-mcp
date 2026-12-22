@@ -395,7 +395,7 @@ def page(data: bytes, strings: list[str], warnings: list[str], major: int = 2) -
         pins = []
         for _ in range(r.u16()):
             r.expect(PIN_INSTANCE, BUS_PIN_INSTANCE)
-            idx = r.u16()
+            idx = abs(r.i16())          # negative on a pin marked "no connect"
             px, py = r.i16(), r.i16()
             wire = r.u32()
             r.p += 4
