@@ -112,3 +112,47 @@ def test_page_is_altiums_own_size(power):
     assert power.paper == "User"
     assert (power.width_mm, power.height_mm) == pytest.approx((950 * 0.254, 750 * 0.254))
     assert power.title_block_on and power.border_on and power.style_name == "A"
+
+
+def _ascii_sheet(tmp_path, *records):
+    from kicad_mcp.altium import model as m
+    f = tmp_path / "s.SchDoc"
+    f.write_text("\r\n".join(["|HEADER=Protel for Windows - Schematic Capture Ascii File Version 5.0",
+                              "|RECORD=31|FONTIDCOUNT=1|SIZE1=10|FONTNAME1=Arial", *records]) + "\r\n",
+                 encoding="latin-1")
+    return m.load_sheet(f)
+
+
+def _mapped_part(tmp_path, *maps, current="T"):
+    return _ascii_sheet(
+        tmp_path,
+        "|RECORD=1|LIBREFERENCE=MOS|LOCATION.X=100|LOCATION.Y=100|CURRENTPARTID=1|PARTCOUNT=2|UNIQUEID=AAAAAAAA",
+        *(f"|RECORD=2|OWNERINDEX=1|OWNERPARTID=1|NAME={name}|DESIGNATOR={n}" for name, n in (("G", 1), ("D", 2), ("S", 3))),
+        "|RECORD=44|OWNERINDEX=1",
+        f"|RECORD=45|OWNERINDEX=5|MODELNAME=SOT23|MODELTYPE=PCBLIB|ISCURRENT={current}",
+        "|RECORD=46|OWNERINDEX=6",
+        *(f"|RECORD=47|OWNERINDEX=7|DESINTF={pin}|DESIMPCOUNT={len(pads)}"
+          + "".join(f"|DESIMP{i}={p}" for i, p in enumerate(pads)) for pin, pads in maps)).parts[0]
+
+
+def test_the_footprints_pin_map_gives_the_pad_numbers(tmp_path):
+    """Altium can wire pin 2 to pad 3 of the chosen footprint: KiCad's pin number is the pad."""
+    part = _mapped_part(tmp_path, ("2", ["3"]), ("3", ["2"]))
+    assert {p.name: p.number for p in part.pins} == {"G": "1", "D": "3", "S": "2"}
+
+
+def test_pin_maps_that_cannot_be_a_pin_number_are_left_alone(tmp_path):
+    plain = {"G": "1", "D": "2", "S": "3"}
+    for maps, current in (([("2", ["3"]), ("3", ["2"])], "F"),       # not the footprint in use
+                          ([("2", ["3"])], "T"),                     # would give two pins one number
+                          ([("2", ["2", "4"]), ("3", [])], "T")):    # not one pad
+        part = _mapped_part(tmp_path, *maps, current=current)
+        assert {p.name: p.number for p in part.pins} == plain
+
+
+def test_a_net_label_without_text_names_nothing(tmp_path):
+    """Two empty labels would join their wires in KiCad."""
+    sheet = _ascii_sheet(tmp_path, "|RECORD=25|LOCATION.X=10|LOCATION.Y=10",
+                         "|RECORD=25|LOCATION.X=20|LOCATION.Y=10|TEXT= ",
+                         "|RECORD=25|LOCATION.X=30|LOCATION.Y=10|TEXT=OUT")
+    assert [r.text("TEXT") for r in sheet.net_labels] == ["OUT"]

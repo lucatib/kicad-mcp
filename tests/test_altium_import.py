@@ -219,3 +219,17 @@ def test_unannotated_parts_are_reported_as_such(install, tmp_path):
     kinds = [(d["kind"], d.get("ref"), d.get("count")) for d in result["source_disagreements"]["items"]]
     assert ("not_annotated", "R?", 2) in kinds
     assert not any(k == "duplicate_reference" for k, _, _ in kinds)
+
+
+def test_unannotated_parts_missing_from_the_board_are_not_net_differences():
+    found = [{"kind": "not_annotated", "ref": "R?"}, {"kind": "not_annotated", "ref": "C?"},
+             {"kind": "schematic_only", "ref": "D1"}, {"kind": "value_differs", "ref": "R1"}]
+    assert importer._unpaired(found, {"C?", "R1"}) == {"R?", "D1"}
+
+
+def test_an_empty_board_has_nothing_to_align():
+    clean = {"topology_differences": []}, {"unexplained": []}
+    assert importer._aligned(*clean, [], footprints=0) is None
+    assert importer._aligned(*clean, [], footprints=3) is True
+    assert importer._aligned(*clean, [{"kind": "missing_sheet"}], footprints=3) is False
+    assert importer._aligned({"topology_differences": [1]}, {"unexplained": []}, [], footprints=3) is False

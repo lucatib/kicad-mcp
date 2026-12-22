@@ -128,3 +128,13 @@ def test_pads_and_pins_that_do_not_pair():
          "items": [{"description": "PTH pad 0 [A] of FM1"}]}]}
     left = verify.summarize_parity(report, set(), {"FM1"})["unexplained"]
     assert [e["refs"] for e in left] == [["FM1"]] and "doesn't match" in left[0]["description"]
+
+
+def test_a_global_net_that_starts_with_a_slash_is_no_sheet_path(tmp_path):
+    (tmp_path / "a.kicad_sch").write_text(
+        '(kicad_sch (global_label "/CS_EXP1" (shape passive)) (global_label "{slash}CS/2") (label "/LOCAL"))',
+        encoding="utf-8")
+    names = verify.slash_globals(tmp_path)
+    assert names == {"/CS_EXP1", "/CS/2"}
+    assert verify.kicad_net_name("/CS_EXP1", ["/"], names) == "{slash}CS_EXP1"
+    assert verify.kicad_net_name("/OTHER", ["/"], names) == "/OTHER"
