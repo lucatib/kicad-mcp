@@ -10,6 +10,20 @@ Windows, Linux and macOS.
 
 Ask your assistant for a result: it picks the tools. See the [examples](#examples).
 
+```mermaid
+flowchart LR
+    idea([Idea or requirements]) --> sch[Schematic]
+    imp([Altium, OrCAD,<br>PDF, picture]) -->|import| sch
+    real([Undocumented board]) -->|photos and<br>multimeter| sch
+    sch --> erc{ERC and<br>circuit checks}
+    erc --> pcb[Board and placement]
+    pcb --> route[Routing and copper]
+    route --> drc{DRC, DFM and<br>analysis}
+    drc --> parts[Real parts<br>and prices]
+    parts --> fab[Production files<br>and panel]
+    fab --> asm{Assembly quality<br>from photos}
+```
+
 ## Tools
 
 **161 tools in 12 categories.** Each category links to its tools
