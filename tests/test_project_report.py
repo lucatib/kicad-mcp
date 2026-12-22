@@ -126,7 +126,8 @@ def test_purpose_is_told_from_the_most_telling_parts(values, purpose):
     assert project_report.describe(c)[0] == purpose
 
 
-def test_explain_circuit_brief_gives_the_same_summary(node, rendered):
+def test_explain_circuit_brief_gives_the_same_summary(node, rendered, monkeypatch):
+    monkeypatch.setattr(server, "install", lambda: None)
     out = server.explain_circuit("board.kicad_sch", brief=True)
     assert out["function"] == "Microprocessor control with CAN"
     assert out["entries"]["Power supplies"] == 2 and out["entries"]["Sensors"] == "yes (BME280)"
