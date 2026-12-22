@@ -6,7 +6,7 @@ An MCP server that lets an AI assistant work in **KiCad 10**, from an idea to th
 files a fab needs: schematics, boards, routing, checks, real parts with prices,
 manufacturing files and panels, assembly checks, and import from Altium, OrCAD,
 PDFs and pictures.
-Windows, Linux and macOS.
+Windows, Linux and macOS; tested with KiCad 10.0.9.
 
 Ask your assistant for a result: it picks the tools. See the [examples](#examples).
 
