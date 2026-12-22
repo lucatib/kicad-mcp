@@ -50,23 +50,49 @@ def test_the_odd_board_out_is_found_part_by_part_and_good_boards_raise_nothing(b
 
 
 def test_readings_are_checked_against_the_same_place_on_the_other_boards(boards, tmp_path):
+    # On board b, rotating U2's image 180 degrees puts the clearer gap on
+    # the upper row. The gap beside the painted bridge below is near 50% mask.
     readings = [
         {"board": "b", "kind": "bridge", "between_mm": [[25.23, 20.45], [26.5, 20.45]]},
-        {"board": "b", "kind": "bridge", "between_mm": [[26.5, 20.45], [27.78, 20.45]]},
+        {"board": "b", "kind": "bridge", "between_mm": [[26.5, 13.35], [27.78, 13.35]]},
         {"board": "c", "kind": "tombstone", "ref": "R12"},
         {"board": "a", "kind": "tombstone", "ref": "R11"},
     ] + [{"board": k, "kind": "polarity", "ref": "D1", "mark_mm": [22.16, 13.8 if k == "c" else 10.75]}
          for k in "abcd"]
     out, _ = run(boards, "abcd", tmp_path, readings=readings)
     found = {}
+    bridges = []
     for r in out["boards"]:
         for f in json.loads(open(r["report"], encoding="utf-8").read())["findings"]:
             if f.get("source") == "reading":
                 found.setdefault((r["board"], f["kind"]), []).append(f["status"])
-    assert sorted(found[("b", "bridge")]) == ["defect", "refuted"]
+                if r["board"] == "b" and f["kind"] == "bridge":
+                    bridges.append((f["at_mm"], f["status"]))
+    # Reports round to hundredths of a mm. The first midpoint can round either way.
+    (lower, lower_status), (upper, upper_status) = sorted(bridges)
+    assert lower == pytest.approx([25.865, 20.45], abs=0.006)
+    assert upper == pytest.approx([27.14, 13.35], abs=0.006)
+    assert (lower_status, upper_status) == ("defect", "refuted")
     assert found[("c", "tombstone")] == ["defect"] and found[("a", "tombstone")] == ["refuted"]
     assert found[("c", "orientation_differs")] == ["differs"]
     assert all(found[(k, "polarity")] == ["pass"] for k in "abd")
+
+
+@pytest.mark.parametrize("mask_pixels, expected", [(50, "refuted"), (49, "defect")])
+def test_bridge_mask_takes_precedence_over_solder(monkeypatch, mask_pixels, expected):
+    # Sample exactly 100 pixels without relying on photo registration or rounding.
+    monkeypatch.setattr(assembly_compare, "_from_own", lambda board, face, pic, points: np.array(points))
+    monkeypatch.setattr(assembly_compare, "_band", lambda pic, a, b, shape: np.ones(shape, bool))
+    mask = np.arange(100).reshape(10, 10) < mask_pixels
+    image = np.zeros((10, 10, 3), np.uint8)
+    image.reshape(-1, 3)[-36:] = 200  # 36% solder, just above the 35% threshold
+    peer = np.zeros_like(image)
+    reading = {"board": "b", "kind": "bridge", "between_mm": [[0, 0], [1, 0]]}
+    result = assembly_compare._readings(
+        [reading], {"a": None, "b": None}, {"front": None},
+        {"front": {"a": peer, "b": image}}, {"front": {"a": np.ones_like(mask), "b": mask}}, {})
+    finding, = result["b"]
+    assert finding[:2] == (expected, "bridge")
 
 
 def test_two_boards_differ_but_neither_is_blamed(boards, tmp_path):
