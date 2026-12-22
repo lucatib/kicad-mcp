@@ -3,7 +3,8 @@
 Layout keeps no 3D data, so each Layout footprint borrows the model of a
 KiCad library footprint for the same package: the one footprints.map_footprint
 names from the OrCAD footprint name, or else one of the kind its name hints at
-(_HINTS) whose pads sit where the Layout footprint's do. The model goes on with the turn and shift that bring the KiCad
+(_HINTS) whose pads sit where the Layout footprint's do. Only models KiCad has
+installed count. The model goes on with the turn and shift that bring the KiCad
 footprint's pads onto the Layout pads, found by their numbers (or, where the
 numbering differs, by position in quarter turns). A candidate whose pads do not
 land within tolerance lends nothing: no model is better than one in the wrong
@@ -27,7 +28,8 @@ TOL_THT = 0.35      # mm: a lead must still reach its hole
 TOL_SMD = 1.6       # mm: Layout's hand-solder pads run well past the package
 
 # Where to look for a Layout name no rule maps: the libraries a match is believable
-# in, and words that make one footprint there likelier than another.
+# in (or "library:start of the name"), and words that make one footprint there
+# likelier than another.
 _HINTS = [
     (r"DSUB", ["Connector_Dsub"], ["Horizontal", "Female"]),
     (r"TO220", ["Package_TO_SOT_THT"], ["Vertical"]),
@@ -53,7 +55,7 @@ _HINTS = [
     (r"XTAL", ["Crystal"], ["HC49"]),
     (r"FUSE", ["Fuse"], ["Fuseholder"]),
     (r"^RAD/", ["Capacitor_THT"], ["C_Disc"]),
-    (r"^IT/", ["Inductor_THT"], ["Toroid"]),
+    (r"^IT/", ["Inductor_THT:L_Toroid"], []),
     (r"DISSIP|HEATSINK", ["Heatsink"], []),
     (r"BAT|LITIO", ["Battery"], []),
     (r"^SIP/TM", ["Resistor_THT"], ["R_Array_SIP"]),
@@ -97,12 +99,21 @@ def _models(text: str) -> list[dict]:
 
 @lru_cache(maxsize=2)
 def _library(root: str) -> dict[str, tuple[list, list[dict]]]:
-    """'Lib:Name' -> (pads, models) of every installed footprint that has a model."""
+    """'Lib:Name' -> (pads, models) of every installed footprint whose model files are there.
+
+    KiCad's footprints name models it does not ship. Where the whole model
+    folder is missing (a package of its own on Linux) every name is kept.
+    """
     out = {}
+    shapes = Path(root).parent / "3dmodels"
+    installed = {f"{f.parent.name}/{f.name}" for f in shapes.glob("*.3dshapes/*")} if shapes.is_dir() else None
     for f in Path(root).glob("*.pretty/*.kicad_mod"):
         text = f.read_text(encoding="utf-8", errors="replace")
         if "(model" in text:
-            out[f"{f.parent.stem}:{f.stem}"] = (pads(text), _models(text))
+            found = [m for m in _models(text)
+                     if installed is None or "/".join(m["path"].split("/")[-2:]) in installed]
+            if found:
+                out[f"{f.parent.stem}:{f.stem}"] = (pads(text), found)
     return out
 
 
@@ -180,7 +191,7 @@ def find(name: str, our_pads, root: str, symbol: str = "", reference: str = ""):
         return None             # pads alone fit any part: only a name can tell which
     best = None
     for key, entry in lib.items():
-        if key.split(":")[0] not in libs:
+        if not any(key.startswith(lib if ":" in lib else lib + ":") for lib in libs):
             continue
         if len(entry[0]) != len(our_pads) and {p[0] for p in entry[0] if _PIN.match(p[0])} != pins:
             continue

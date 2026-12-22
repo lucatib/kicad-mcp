@@ -127,3 +127,40 @@ def test_a_connector_on_a_sip_footprint_is_a_pin_header():
 ])
 def test_layouts_separators_do_not_hide_a_known_package(name, library):
     assert library in models._hint(name)[0]
+
+
+def _kicad(tmp_path, installed, folder=True):
+    """A KiCad share folder with two TO-220 footprints, and only the `installed` model files."""
+    lib = tmp_path / "footprints" / "Package_TO_SOT_THT.pretty"
+    lib.mkdir(parents=True)
+    rows = "\n".join(f'\t(pad "{n}" thru_hole oval\n\t\t(at {x} {y})\n\t)' for n, _, x, y in TO220)
+    for name in ("TO-220-3_Vertical", "TO-220-3_Vertical_Long"):
+        (lib / f"{name}.kicad_mod").write_text(
+            f'(footprint "{name}"\n{rows}\n\t(model "${{KICAD10_3DMODEL_DIR}}/Package_TO_SOT_THT.3dshapes/{name}.step"\n'
+            "\t\t(offset\n\t\t\t(xyz 0 0 0)\n\t\t)\n\t)\n)\n", encoding="utf-8")
+    if folder:
+        shapes = tmp_path / "3dmodels" / "Package_TO_SOT_THT.3dshapes"
+        shapes.mkdir(parents=True)
+        for name in installed:
+            (shapes / f"{name}.step").write_text("")
+    return str(tmp_path / "footprints")
+
+
+def test_a_model_kicad_names_but_does_not_install_is_passed_over(tmp_path):
+    root = _kicad(tmp_path, ["TO-220-3_Vertical_Long"])
+    assert models.find("TO220/X", TO220, root)[0] == "Package_TO_SOT_THT:TO-220-3_Vertical_Long"
+
+
+def test_no_installed_model_means_none(tmp_path):
+    assert models.find("TO220/X", TO220, _kicad(tmp_path, [])) is None
+
+
+def test_without_kicads_model_folder_the_names_are_kept(tmp_path):
+    # The models are a separate package on Linux: they may be installed after the import.
+    assert models.find("TO220/X", TO220, _kicad(tmp_path, [], folder=False)) is not None
+
+
+@pytest.mark.skipif(ROOT is None, reason="KiCad footprint libraries not installed")
+def test_a_toroid_is_never_drawn_as_an_axial_inductor():
+    hit = models.find("IT/1000X.400/LS.400/.042", row(2, 10.16), ROOT)
+    assert hit is None or "Toroid" in hit[0]
