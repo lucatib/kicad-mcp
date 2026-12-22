@@ -10,40 +10,7 @@ Windows, Linux and macOS; tested with KiCad 10.0.6 to 10.0.9.
 
 Ask your assistant for a result: it picks the tools. See the [examples](#examples).
 
-```mermaid
-%%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 30, "rankSpacing": 45, "padding": 14}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155", "fontSize": "15px"}}}%%
-flowchart LR
-    sch("Schematic<br>draw, edit and check") ==> parts("Find parts<br>and prices")
-    sch ~~~ imp
-    subgraph opt [" Optional "]
-        imp(["Altium · OrCAD<br>PDF · picture"])
-    end
-    imp -.->|import| sch
-    parts ==> pcb("Layout and routing<br>grid or Freerouting")
-    pcb ==> fab("Production files")
-    fab ==> panel("Panelization")
-    panel ==> asm{{"Assembly quality<br>from photos"}}
-    asm -.->|fix| pcb
-    asm -.->|fix| sch
-    classDef src fill:#334155,stroke:#64748b,color:#e2e8f0,stroke-dasharray:4 3
-    classDef design fill:#1e3a8a,stroke:#3b82f6,color:#eff6ff,stroke-width:2px
-    classDef layout fill:#134e4a,stroke:#14b8a6,color:#f0fdfa,stroke-width:2px
-    classDef make fill:#3b0764,stroke:#a855f7,color:#faf5ff,stroke-width:2px
-    classDef check fill:#78350f,stroke:#f59e0b,color:#fffbeb,stroke-width:2px
-    class imp src
-    style opt fill:none,stroke:#64748b,stroke-dasharray:5 4
-    class sch,parts design
-    class pcb layout
-    class fab,panel make
-    class asm check
-    click imp "https://github.com/lucatib/kicad-mcp#import"
-    click sch "https://github.com/lucatib/kicad-mcp#schematics"
-    click parts "https://github.com/lucatib/kicad-mcp#parts-and-cost"
-    click pcb "https://github.com/lucatib/kicad-mcp#boards"
-    click fab "https://github.com/lucatib/kicad-mcp#manufacturing-and-export"
-    click panel "https://github.com/lucatib/kicad-mcp#manufacturing-and-export"
-    click asm "https://github.com/lucatib/kicad-mcp#manufacturing-and-export"
-```
+<img src="https://raw.githubusercontent.com/lucatib/kicad-mcp/main/docs/images/design-flow.svg" alt="Design flow: schematic, find parts and prices, layout and routing, production files, panelization, assembly quality; optional import from Altium, OrCAD, PDF or a picture into the schematic; fixes go back to layout and schematic" width="100%">
 
 Tools for each step: [Schematic](#schematics) ([import](#import),
 [checks](#circuit-checks-and-simulation)) · [Parts and prices](#parts-and-cost) ·
