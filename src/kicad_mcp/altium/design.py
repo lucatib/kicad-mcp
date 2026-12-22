@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..errors import ToolInputError
-from .model import Part, Sheet, SheetSymbol
+from .model import Part, Sheet, SheetSymbol, location
 from .pcbdoc import BoardPart
 
 #: KiCad's AltiumUniqueIdToKiid namespace. Changing it breaks every link.
@@ -199,6 +199,70 @@ def unify_net_case(design: Design, board_nets: set[str]) -> None:
                 owner.name = best
         design.inferred.append({"what": "one spelling for a net written in different cases",
                                 "net": best, "instead_of": sorted(set(counts) - {best})})
+
+
+def _on_segment(p, a, b) -> bool:
+    (x, y), (ax, ay), (bx, by) = p, a, b
+    return (abs((bx - ax) * (y - ay) - (by - ay) * (x - ax)) < 1e-6
+            and min(ax, bx) - 1e-6 <= x <= max(ax, bx) + 1e-6 and min(ay, by) - 1e-6 <= y <= max(ay, by) + 1e-6)
+
+
+def _wire_groups(sheet: Sheet):
+    """A function giving the groups of joined wires that pass through a point."""
+    wires = [list(zip(w, w[1:])) for w in sheet.wires]
+    group = list(range(len(wires)))
+
+    def at(point) -> list[int]:
+        return [i for i, segments in enumerate(wires) if any(_on_segment(point, *s) for s in segments)]
+
+    def find(i: int) -> int:
+        while group[i] != i:
+            i = group[i]
+        return i
+
+    ends = [p for w in sheet.wires if w for p in (w[0], w[-1])]
+    for point in ends + sheet.junctions:
+        first, *others = at(point) or [None]
+        for other in others:
+            group[find(other)] = find(first)
+    return lambda point: {find(i) for i in at(point)}
+
+
+def separate_port_labels(design: Design, board_nets: set[str]) -> None:
+    """Rename a net label that shares its name with a port of its sheet but none of the port's wires.
+
+    Altium keeps the two nets apart; KiCad joins a label and a port of one name on a sheet.
+    """
+    if design.mode == "global":
+        return
+    for sheet in {id(n.sheet): n.sheet for n in design.nodes()}.values():
+        labels: dict[str, list] = {}
+        for r in sheet.net_labels:
+            labels.setdefault(r.text("TEXT"), []).append(r)
+        ports = [r for r in sheet.ports if r.text("NAME") in labels]
+        if not ports:
+            continue
+        groups = _wire_groups(sheet)
+        taken = board_nets | set(labels) | {r.text("NAME") for r in sheet.ports}
+        for name in sorted({r.text("NAME") for r in ports}):
+            wired, spots = set(), set()
+            for r in ports:
+                if r.text("NAME") == name:
+                    x, y = location(r)
+                    width = r.mm("WIDTH")
+                    for point in ((x, y), (x, y + width) if r.int("STYLE") >= 4 else (x + width, y)):
+                        wired |= groups(point)
+                        spots.add(point)
+            if not wired or any(groups(location(r)) & wired or location(r) in spots for r in labels[name]):
+                continue
+            new = f"{name}_label"
+            while new in taken:
+                new += "_"
+            for r in labels[name]:
+                r["TEXT"] = new
+            design.inferred.append({"what": "a net label with the name of a port on another wire: "
+                                            "two nets in Altium, one in KiCad",
+                                    "sheet": sheet.stem, "net": name, "renamed_to": new})
 
 
 def _pick_root(candidates: list[Sheet], board_parts, doc_order) -> Sheet:

@@ -81,18 +81,24 @@ def compare_nets(board: dict[str, PadSet], schematic: dict[str, PadSet],
 _AUTO_NET = re.compile(r"((?:Net|unconnected)-\()(.*)(\))$")
 
 
-def kicad_net_name(name: str, sheets: list[str] = ()) -> str:
+def slash_globals(folder: Path) -> set[str]:
+    """Global labels that start with a "/" (/CS): the XML netlist shows them like a local net of the root."""
+    return {name.replace("{slash}", "/") for f in folder.glob("*.kicad_sch")
+            for name in re.findall(r'\(global_label "((?:/|\{slash\})[^"]*)"', f.read_text(encoding="utf-8"))}
+
+
+def kicad_net_name(name: str, sheets: list[str] = (), global_names: set[str] = frozenset()) -> str:
     """A netlist name as the board must store it.
 
     KiCad builds automatic names from pin names, where a "/" would read as a
     sheet separator, so it stores it as {slash}; the XML netlist shows it
     unescaped. So are the slashes in a local label (I_FC1/ENC1) and in a
     sheet's own name (I/O): `sheets` lists the sheet paths, which tell them
-    from the separators.
+    from the separators, and `global_names` the global nets that start with one.
     """
     m = _AUTO_NET.search(name)
     if not m:
-        if not name.startswith("/"):
+        if not name.startswith("/") or name in global_names:
             return name.replace("/", "{slash}")
         if not sheets:
             return name
@@ -135,7 +141,8 @@ def schematic_pin_nets(install, root_sch: Path) -> dict[str, PadSet]:
                                remedy="Open the converted schematic in KiCad to see why.")
         netlist = cli.parse_kicadxml_netlist(xml)
         sheets = [s.get("name", "/") for s in ElementTree.parse(xml).iterfind("design/sheet")]
-    return {kicad_net_name(n["name"], sheets): {(node["reference"], node["pin"]) for node in n["nodes"]}
+    global_names = slash_globals(root_sch.parent)
+    return {kicad_net_name(n["name"], sheets, global_names): {(node["reference"], node["pin"]) for node in n["nodes"]}
             for n in netlist["nets"]}
 
 

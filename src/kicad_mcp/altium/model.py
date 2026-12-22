@@ -267,6 +267,8 @@ def load_sheet(path: str | Path) -> Sheet:
     parts: dict[int, Part] = {}
     symbols: dict[int, SheetSymbol] = {}
     impl_lists: dict[int, int] = {}  # implementation list index -> component index
+    pin_maps: dict[int, Part] = {}  # index of the footprint in use, then of its map list -> part
+    mapped: dict[int, dict[str, str]] = {}  # component index -> pin designator -> pad
     templates = {r.index for r in recs if r.type == TEMPLATE}
 
     for r in recs:
@@ -325,8 +327,14 @@ def load_sheet(path: str | Path) -> Sheet:
                 name = r.text("MODELNAME")
                 if r.bool("ISCURRENT"):
                     comp.footprints.insert(0, name)
+                    pin_maps[r.index] = comp
                 else:
                     comp.footprints.append(name)
+        elif t == MAP_DEFINER_LIST and r.owner in pin_maps:
+            pin_maps[r.index] = pin_maps[r.owner]
+        elif t == MAP_DEFINER and r.owner in pin_maps:
+            if r.int("DESIMPCOUNT") == 1 and r.text("DESINTF") and r.text("DESIMP0"):
+                mapped.setdefault(pin_maps[r.owner].rec.index, {})[r.text("DESINTF")] = r.text("DESIMP0")
         elif t in GRAPHIC_KINDS:
             graphic = Graphic(GRAPHIC_KINDS[t], r, r.int("OWNERPARTID", -1),
                               r.int("OWNERPARTDISPLAYMODE"))
@@ -354,7 +362,8 @@ def load_sheet(path: str | Path) -> Sheet:
         elif t == JUNCTION:
             sheet.junctions.append(location(r))
         elif t == NET_LABEL:
-            sheet.net_labels.append(r)
+            if r.text("TEXT").strip():  # an empty one names nothing; in KiCad two would join their wires
+                sheet.net_labels.append(r)
         elif t == POWER_PORT:
             sheet.power_ports.append(r)
         elif t == PORT:
@@ -371,6 +380,13 @@ def load_sheet(path: str | Path) -> Sheet:
             sheet.unsupported[f"RECORD_{t}"] += 1
 
     sheet.parts = list(parts.values())
+    # The footprint in use may put a pin on a pad of another number; in KiCad a pin's number is its pad.
+    for index, pads in mapped.items():
+        pins = parts[index].pins
+        numbers = [pads.get(pin.number, pin.number) for pin in pins]
+        if len(set(numbers)) == len({pin.number for pin in pins}):
+            for pin, number in zip(pins, numbers):
+                pin.number = number
     # A part's UniqueId is its identity everywhere downstream. One that is
     # missing, or shared with another part, cannot link to the board; give it
     # a local id so its designator stays its own, and report it.

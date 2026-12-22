@@ -168,6 +168,22 @@ def _disagreements(design: dz.Design, refs: dict, board_issues: list[dict], foot
     return out
 
 
+def _unpaired(disagreements: list[dict], board_refs: set[str]) -> set[str]:
+    """References on one side only: their pins are not a difference between the nets."""
+    twice = {d["ref"] for d in disagreements if d["kind"] == "duplicate_reference"}
+    return {d["ref"] for d in disagreements if d["kind"] in ("board_only", "schematic_only")
+            or d["kind"] == "moved_sheet" and d["ref"] in twice
+            or d["kind"] == "not_annotated" and d["ref"] not in board_refs}
+
+
+def _aligned(net_check: dict, parity: dict, issues: list[dict], footprints: int) -> bool | None:
+    if not footprints:
+        return None  # a board with only its outline: nothing to align yet
+    return (not net_check["topology_differences"] and not parity["unexplained"]
+            and not parity.get("error")
+            and not any(i["kind"] in ("repeat_channel", "missing_sheet") for i in issues))
+
+
 @dataclass(frozen=True)
 class Inputs:
     """Sources read and the output folder approved, before kicad-cli is needed."""
@@ -341,6 +357,7 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
 
     refs = dz.instance_references(design, board_refs)
     dz.unify_net_case(design, set(bd.board_pad_nets(board_text)))
+    dz.separate_port_labels(design, set(bd.board_pad_nets(board_text)))
     if board_file:
         # A hidden supply pin that names no net: the board's pad says it joins the net of
         # its name. A passive one also needs a supply of that name in the schematic.
@@ -397,9 +414,7 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
 
     known = {d["ref"] for d in disagreements if d.get("ref")}
     # A part with a new UniqueId is still the same part when its designator is the only one of its name.
-    twice = {d["ref"] for d in disagreements if d["kind"] == "duplicate_reference"}
-    exclude = {d["ref"] for d in disagreements if d["kind"] in ("board_only", "schematic_only")
-               or d["kind"] == "moved_sheet" and d["ref"] in twice}
+    exclude = _unpaired(disagreements, set(footprints_by_ref))
     pad_refs: set[str] = set()
     net_check, renames, parity = None, {}, None
     if board_file and sheet_list:
@@ -436,9 +451,7 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
                            "message": exc.message if isinstance(exc, KicadMcpError) else str(exc),
                            "note": "the project is complete; run run_erc on it to retry"})
     if board_file and sheet_list:
-        aligned = (not net_check["topology_differences"] and not parity["unexplained"]
-                   and not parity.get("error")
-                   and not any(i["kind"] in ("repeat_channel", "missing_sheet") for i in issues))
+        aligned = _aligned(net_check, parity, issues, len(joins))
     else:
         aligned = None  # nothing to align with only one side
     report = {

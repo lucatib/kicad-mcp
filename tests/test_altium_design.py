@@ -219,3 +219,35 @@ def test_net_names_take_one_spelling():
     assert port.text("NAME") == "REL_CH" and len(design.inferred) == 1
     dz.unify_net_case(NS(nodes=design.nodes, inferred=[]), {"Rel_CH"})
     assert label.text("TEXT") == "REL_CH"           # one spelling already: nothing to settle
+
+
+def _port_and_labels(tmp_path, *records):
+    f = tmp_path / "s.SchDoc"
+    f.write_text("\r\n".join(["|HEADER=Protel for Windows - Schematic Capture Ascii File Version 5.0",
+                              "|RECORD=31|FONTIDCOUNT=1|SIZE1=10|FONTNAME1=Arial",
+                              "|RECORD=18|NAME=ENC|LOCATION.X=0|LOCATION.Y=100|WIDTH=50",
+                              "|RECORD=27|LOCATIONCOUNT=2|X1=50|Y1=100|X2=100|Y2=100",
+                              "|RECORD=27|LOCATIONCOUNT=2|X1=200|Y1=300|X2=300|Y2=300",
+                              "|RECORD=25|TEXT=ENC|LOCATION.X=250|LOCATION.Y=300", *records]) + "\r\n",
+                 encoding="latin-1")
+    return dz.build_design([model.load_sheet(f)], "x", None, None)
+
+
+def test_a_label_named_like_a_port_on_another_wire_is_its_own_net(tmp_path):
+    """Altium keeps them apart; KiCad would join a label and a port of one name on a sheet."""
+    design = _port_and_labels(tmp_path)
+    dz.separate_port_labels(design, {"ENC", "NetB2_3"})
+    sheet = next(iter(design.nodes())).sheet
+    assert [r.text("TEXT") for r in sheet.net_labels] == ["ENC_label"]
+    assert [r.text("NAME") for r in sheet.ports] == ["ENC"]
+    assert design.inferred[-1]["net"] == "ENC" and design.inferred[-1]["renamed_to"] == "ENC_label"
+
+
+@pytest.mark.parametrize("extra", [
+    ("|RECORD=25|TEXT=ENC|LOCATION.X=80|LOCATION.Y=100",),                              # a label on the port's wire
+    ("|RECORD=27|LOCATIONCOUNT=3|X1=100|Y1=100|X2=220|Y2=100|X3=220|Y3=300",),          # the wires meet
+])
+def test_a_label_joined_to_the_port_keeps_its_name(tmp_path, extra):
+    design = _port_and_labels(tmp_path, *extra)
+    dz.separate_port_labels(design, set())
+    assert {r.text("TEXT") for r in next(iter(design.nodes())).sheet.net_labels} == {"ENC"}
