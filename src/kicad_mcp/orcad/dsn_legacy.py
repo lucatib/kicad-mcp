@@ -238,9 +238,18 @@ def _entry_at(r: LReader, q: int) -> bool:
 
 def _next_entry(r: LReader, start: int) -> int:
     for q in range(start, len(r.b) - 6):
-        if _entry_at(r, q):
+        if _entry_at(r, q) and _typed(r, q):
             return q
     return len(r.b)
+
+
+def _typed(r: LReader, q: int) -> bool:
+    """Is what looks like an entry at q followed by its library, times and type, the type again on its
+    record? The last bytes of a skipped entry can look like a name of one letter just before the next."""
+    b = r.b
+    q += 3 + struct.unpack_from("<H", b, q)[0] + 2              # the name and the count
+    q += 3 + struct.unpack_from("<H", b, q)[0] + 8              # the library and two times
+    return q + 2 < len(b) and struct.unpack_from("<H", b, q)[0] == b[q + 2]
 
 
 def cache(data: bytes, strings: list[str], warnings: list[str], major: int = 2):

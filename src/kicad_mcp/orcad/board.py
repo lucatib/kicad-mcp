@@ -210,6 +210,8 @@ class BoardWriter:
         out = {"TOP": "F.Cu", "BOTTOM": "B.Cu"}
         for i, n in enumerate(inner, 1):
             out[n] = f"In{i}.Cu"
+        if len(out) % 2:                # KiCad wants an even count: the last inner layer stays empty
+            out["(empty)"] = f"In{len(inner) + 1}.Cu"
         return out
 
     def layer(self, name: str) -> str | None:

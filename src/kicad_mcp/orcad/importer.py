@@ -13,7 +13,7 @@ import json
 import re
 
 import tempfile
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from .. import cli, sexpr
@@ -59,6 +59,23 @@ def _global_names(design: dsn.Design) -> set[str]:
             names.add(g.name)
     names |= {n for n, s in pages_of.items() if len(s) > 1}
     return names
+
+
+def _unify_case(design: dsn.Design) -> None:
+    """One spelling per net name: Capture joins +5V and +5v, KiCad keeps them apart."""
+    seen: dict[str, Counter] = defaultdict(Counter)
+    for p in design.pages:
+        seen_here = [a[0] for w in p.wires for a in w.aliases] + [g.name for g in p.globals + p.ports + p.offpage]
+        for n in seen_here:
+            seen[n.upper()][n] += 1
+    pick = {n: names.most_common(1)[0][0] for names in seen.values() if len(names) > 1 for n in names}
+    if not pick:
+        return
+    for p in design.pages:
+        for w in p.wires:
+            w.aliases[:] = [(pick.get(a[0], a[0]), *a[1:]) for a in w.aliases]
+        for g in p.globals + p.ports + p.offpage:
+            g.name = pick.get(g.name, g.name)
 
 
 def _pin_number(design: dsn.Design, inst: dsn.Instance, idx: int) -> str:
@@ -318,6 +335,7 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
     if not design.pages:
         raise ToolInputError(f"{src.name}: no readable page in schematic {design.schematic!r}.",
                              remedy="; ".join(design.warnings[:3]) or "It is an empty design.")
+    _unify_case(design)
     board_fps = {}
     if pcb_layout:
         board_fps = pcb_board.footprint_ids(pcb_layout, name)

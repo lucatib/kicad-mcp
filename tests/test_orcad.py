@@ -201,6 +201,16 @@ def test_legacy_cache_keeps_the_package_after_the_last_part_cell():
     assert packages[("74HC14", lib)].devices[0].pins == ["1", "2"]
 
 
+def test_resync_is_not_fooled_by_the_end_of_a_skipped_entry():
+    """The last bytes of a title block, then a count of one, read like a one-letter entry before the real one."""
+    from kicad_mcp.orcad import dsn_legacy as L
+    entry = _ltext("VCC_CIRCLE") + struct.pack("<H", 1) + _ltext("C:" + B + "CAPSYM.OLB") + bytes(8) \
+        + struct.pack("<H", 0x21) + bytes([0x21, 0, 0])
+    tail = b"^\x01F\x00\x01\x000\x00\x01\x00"
+    data = bytes(20) + tail + entry + bytes(20)
+    assert L._next_entry(L.LReader(data, 0, 2), 4) == 20 + len(tail)
+
+
 # --- designs built by hand ------------------------------------------------------------
 
 
@@ -327,3 +337,19 @@ def test_import_real_design(tmp_path):
     assert report["aligned"], json.dumps(report["netlist_check"], indent=1)[:2000]
     assert report["components"] > 0
     assert (tmp_path / "out" / "import_report.json").is_file()
+
+
+def test_one_net_spelled_in_two_cases():
+    from kicad_mcp.orcad.importer import _unify_case
+    glob = dsn.Graphic(dsn.GLOBAL, "VCC", "+5v", 0, 0, 20, 10)
+    page = _page(wires=[_wire(1, 1, 0, 0, 50, 0, "+5V"), _wire(2, 1, 0, 9, 50, 9, "+5V", "Clk")], globals=[glob])
+    _unify_case(_design([page]))
+    assert glob.name == "+5V" and page.wires[1].aliases[1][0] == "Clk"
+
+
+def test_three_copper_layers_become_four():
+    from types import SimpleNamespace as NS
+    from kicad_mcp.orcad.board import BoardWriter
+    inner = NS(vertices=[NS(layer="INNER1", width=8)])
+    writer = NS(L=NS(tracks=[inner], obstacles=[], planes={}))
+    assert sorted(BoardWriter._copper_layers(writer).values()) == ["B.Cu", "F.Cu", "In1.Cu", "In2.Cu"]
