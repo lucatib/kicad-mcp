@@ -12,8 +12,11 @@ Ask your assistant for a result: it picks the tools. See the [examples](#example
 
 ```mermaid
 %%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 30, "rankSpacing": 45, "padding": 14}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155", "fontSize": "15px"}}}%%
-flowchart TB
-    imp(["Altium · OrCAD<br>PDF · picture"]) -.->|optional import| sch("Schematic<br>draw, edit and check")
+flowchart LR
+    subgraph opt [" Optional "]
+        imp(["Altium · OrCAD<br>PDF · picture"])
+    end
+    sch("Schematic<br>draw, edit and check") <-.-|import| imp
     sch ==> parts("Find parts<br>and prices")
     parts ==> pcb("Layout and routing<br>grid or Freerouting")
     pcb ==> fab("Production files")
@@ -27,6 +30,7 @@ flowchart TB
     classDef make fill:#3b0764,stroke:#a855f7,color:#faf5ff,stroke-width:2px
     classDef check fill:#78350f,stroke:#f59e0b,color:#fffbeb,stroke-width:2px
     class imp src
+    style opt fill:none,stroke:#64748b,stroke-dasharray:5 4
     class sch,parts design
     class pcb layout
     class fab,panel make
