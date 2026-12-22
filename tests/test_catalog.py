@@ -24,9 +24,13 @@ def test_build_and_search(tmp_path, monkeypatch):
         {"parts": ["U2"], "kind": "microcontroller", "text": "CPU"}]})
     assert catalog.build(None, tmp_path)["candidates"] == 1
     md = (tmp_path / "CATALOG.md").read_text("utf8")
-    assert "[Regolatori LDO](#cat-ldo)" in md and "[x](x.kicad_pro)" in md
+    assert "[LDO regulators](#cat-ldo)" in md and "[x](x.kicad_pro)" in md
     assert "C1 100n" in md and "5 V" in md
     assert not (tmp_path / "REPORT.md").exists()
+    # A catalog written before the titles were in English is still ours to update.
+    (tmp_path / "CATALOG.md").write_text("# Catalogo dei circuiti\n", encoding="utf8")
+    catalog.build(None, tmp_path)
+    assert (tmp_path / "CATALOG.md").read_text("utf8").startswith("# Circuit catalog\n")
     assert catalog.find(tmp_path, "ldo", 3.3)["matches"] == 0
     hit, = catalog.find(tmp_path, "alimentatore", 5)["results"]
     entry = catalog.find(tmp_path, block_id=hit["id"])

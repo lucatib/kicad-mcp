@@ -118,17 +118,18 @@ def _rail(net):
 
 
 MARKDOWN = "CATALOG.md"
+TITLE = "# Circuit catalog"
 # Put the more specific function first, so each candidate appears once.
 GROUPS = {
-    "adc_zener": "Ingressi ADC con Zener", "optotriac": "Optotriac", "quadrac": "Quadrac",
-    "triac": "Triac", "ldo": "Regolatori LDO", "switching": "Alimentatori switching",
-    "regulator": "Altri regolatori", "transformer": "Trasformatori", "mosfet": "MOSFET",
-    "digital_transistor": "Transistor prepolarizzati", "optocoupler": "Fotoaccoppiatori",
-    "multiplexer": "Multiplexer", "pwm": "Segnali PWM", "adc": "Ingressi ADC",
-    "bus": "Bus e interfacce", "motor driver": "Driver per motori", "relay": "Relè",
-    "amplifier": "Amplificatori", "current sense": "Misura di corrente", "rectifier": "Raddrizzatori",
-    "switch": "Altri stadi di commutazione", "zener": "Diodi Zener", "protection": "Altre protezioni",
-    "filter": "Filtri", "divider": "Partitori", "crystal": "Oscillatori",
+    "adc_zener": "ADC inputs with Zener", "optotriac": "Optotriac", "quadrac": "Quadrac",
+    "triac": "Triac", "ldo": "LDO regulators", "switching": "Switching supplies",
+    "regulator": "Other regulators", "transformer": "Transformers", "mosfet": "MOSFET",
+    "digital_transistor": "Digital transistors", "optocoupler": "Optocouplers",
+    "multiplexer": "Multiplexer", "pwm": "PWM signals", "adc": "ADC inputs",
+    "bus": "Buses and interfaces", "motor driver": "Motor drivers", "relay": "Relays",
+    "amplifier": "Amplifiers", "current sense": "Current sensing", "rectifier": "Rectifiers",
+    "switch": "Other switching stages", "zener": "Zener diodes", "protection": "Other protection",
+    "filter": "Filters", "divider": "Dividers", "crystal": "Oscillators",
 }
 
 
@@ -140,11 +141,11 @@ def _source_note(pro):
         try:
             status = json.loads(report.read_text("utf-8-sig")).get("aligned")
         except (OSError, ValueError, AttributeError):
-            return "controllo assente"
+            return "not checked"
         if status is False:
-            return "verificare importazione"
+            return "check the import"
         if status is None:
-            return "controllo assente"
+            return "not checked"
     return ""
 
 
@@ -158,38 +159,38 @@ def _markdown(root, projects, entries, errors, base, remaining):
         group = next((t for t in GROUPS if t in entry["tags"]), "other")
         grouped[group].append(entry)
     used = len({e["source"] for e in entries})
-    lines = ["# Catalogo dei circuiti", "",
-             f"**{len(entries)} blocchi** da **{used} progetti** su {len(projects)} presenti nella cartella. "
-             f"Per {sum(bool(e['firmware']) for e in entries)} blocchi sono indicati i pin del microcontrollore.", ""]
+    lines = [TITLE, "",
+             f"**{len(entries)} blocks** from **{used} projects** out of {len(projects)} in the folder. "
+             f"{sum(bool(e['firmware']) for e in entries)} blocks list the microcontroller pins they connect to.", ""]
     if remaining:
-        lines += [f"**Catalogo parziale** · {remaining} progetti da elaborare.", ""]
+        lines += [f"**Partial catalog** · {remaining} projects still to read.", ""]
     if (root / "REPORT.md").is_file():
-        lines += [f"[Report dei progetti]({link(root / 'REPORT.md', base)}) · "
-                  f"[Dati per KiCad MCP]({link(root / FILE, base)})", ""]
-    lines += ["Ogni blocco compare una volta, nella categoria più specifica. "
-              "La tensione deriva dal nome della rete di uscita. "
-              "Il trattino indica un dato non identificato.", "",
-              "**Prima del riuso** controlla sullo schema originale valori, polarità, connessioni, "
-              "limiti elettrici e isolamento. I blocchi sono candidati estratti automaticamente. "
-              "Per gli schemi da PDF verifica anche il disegno originale. "
-              "I pin MCU indicano collegamenti diretti e non attestano la configurazione firmware.", "",
-              "| Funzione | Blocchi | Progetti |", "|---|---:|---:|"]
+        lines += [f"[Project report]({link(root / 'REPORT.md', base)}) · "
+                  f"[Data for KiCad MCP]({link(root / FILE, base)})", ""]
+    lines += ["Each block appears once, under its most specific function. "
+              "The voltage comes from the name of the output net. "
+              "A dash marks what could not be identified.", "",
+              "**Before reuse** check values, polarity, connections, electrical limits and isolation "
+              "on the original schematic. Blocks are candidates extracted automatically. "
+              "For schematics read from a PDF check the original drawing too. "
+              "MCU pins are direct connections and say nothing about the firmware configuration.", "",
+              "| Function | Blocks | Projects |", "|---|---:|---:|"]
     for tag, items in grouped.items():
         if items:
-            title = GROUPS.get(tag, "Altri circuiti")
+            title = GROUPS.get(tag, "Other circuits")
             lines.append(f"| [{title}](#cat-{tag.replace(' ', '-')}) | {len(items)} | "
                          f"{len({e['source'] for e in items})} |")
     for tag, items in grouped.items():
         if not items:
             continue
         lines += ["", f"""<a id="cat-{tag.replace(' ', '-')}"></a>""", "",
-                  "## " + GROUPS.get(tag, "Altri circuiti"), "",
-                  "| Progetto e schema | Componenti e valori | Uscita | Reti esterne | Pin MCU |",
+                  "## " + GROUPS.get(tag, "Other circuits"), "",
+                  "| Project and schematic | Parts and values | Output | External nets | MCU pins |",
                   "|---|---|---|---|---|"]
         for e in sorted(items, key=lambda x: (x["output_v"] is None, x["output_v"] or 0, x["id"])):
             sch = root / e["source"]
             pro = sch.with_suffix(".kicad_pro")
-            origin = f"[{escape(pro.stem)}]({link(pro, base)}) · [schema]({link(sch, base)})"
+            origin = f"[{escape(pro.stem)}]({link(pro, base)}) · [schematic]({link(sch, base)})"
             if notes.get(e["source"]):
                 origin += " · **" + notes[e["source"]] + "**"
             if e["sheet"] != "/":
@@ -201,9 +202,9 @@ def _markdown(root, projects, entries, errors, base, remaining):
                                for t in e["firmware"]) or "—"
             v = f"{e['output_v']:g} V" if e["output_v"] is not None else "—"
             lines.append(f"| {origin} | {', '.join(parts)} | {v} | {ports} | {pins} |")
-        lines += ["", "[Torna all’indice](#catalogo-dei-circuiti)"]
+        lines += ["", "[Back to the index](#circuit-catalog)"]
     if errors:
-        lines += ["", "## Schemi non letti", ""]
+        lines += ["", "## Schematics not read", ""]
         lines.extend(f"- {escape(name)} — {escape(msg)}" for name, msg in errors.items())
     return "\n".join(lines) + "\n"
 
@@ -219,7 +220,7 @@ def build(install, directory, output=None, limit=20, refresh=False):
         raise ToolInputError("Use a positive limit and a separate Markdown catalog path.")
     if not access.inside_roots(path) or not access.inside_roots(out):
         raise ToolInputError("Catalog is outside configured roots.")
-    if out.exists() and not out.read_text("utf-8-sig").startswith("# Catalogo dei circuiti\n"):
+    if out.exists() and not out.read_text("utf-8-sig").startswith((TITLE + "\n", "# Catalogo dei circuiti\n")):
         raise ToolInputError("Choose a new Markdown file or a generated circuit catalog.")
     projects = project_report.find_projects(root)
     if not projects:

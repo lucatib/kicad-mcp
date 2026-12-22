@@ -31,6 +31,7 @@ flowchart LR
         pcb ==> fab("Production<br>files")
         fab ==> panel("Panelization")
         panel ==> asm{{"Assembly quality<br>from photos"}}
+        asm -.->|fix| pcb
     end
     classDef src fill:#334155,stroke:#64748b,color:#e2e8f0,stroke-dasharray:4 3
     classDef design fill:#1e3a8a,stroke:#3b82f6,color:#eff6ff,stroke-width:2px
@@ -114,6 +115,10 @@ while batch["remaining"]:
 ```
 
 Set the `PRODUCTION` text variable in a project (Board Setup > Text Variables) to mark it.
+
+<img src="https://raw.githubusercontent.com/lucatib/kicad-mcp/main/docs/images/catalogs.png" alt="Project list and circuits by function" width="420">
+
+See the [guide to the project and circuit catalogs](https://github.com/lucatib/kicad-mcp/blob/main/docs/catalogs.md).
 
 **Reuse a circuit from an earlier project**
 
@@ -450,6 +455,7 @@ On Linux and macOS use `.venv/bin/python`.
 | Guide | Covers |
 |---|---|
 | [Working on a design](https://github.com/lucatib/kicad-mcp/blob/main/docs/workflow.md) | checkpoints, placement, questions, routing, live and file edits |
+| [Project and circuit catalogs](https://github.com/lucatib/kicad-mcp/blob/main/docs/catalogs.md) | list a folder of projects, find circuits and use them again |
 | [Checks, parts and manufacturing](https://github.com/lucatib/kicad-mcp/blob/main/docs/manufacturing.md) | DFM, SPICE, datasheet pins, distributors, production package |
 | [Importing designs](https://github.com/lucatib/kicad-mcp/blob/main/docs/importing.md) | PDF, pictures, OrCAD, existing projects |
 | [Altium 3D import](https://github.com/lucatib/kicad-mcp/blob/main/docs/altium-3d.md) | 3D models from Altium boards |
