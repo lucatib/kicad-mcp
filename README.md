@@ -25,7 +25,19 @@ flowchart LR
     asm -.->|fix| pcb
     asm -.->|fix| start
     style start fill:none,stroke:#64748b
+    click imp "https://github.com/lucatib/kicad-mcp#import"
+    click sch "https://github.com/lucatib/kicad-mcp#schematics"
+    click parts "https://github.com/lucatib/kicad-mcp#parts-and-cost"
+    click pcb "https://github.com/lucatib/kicad-mcp#boards"
+    click fab "https://github.com/lucatib/kicad-mcp#manufacturing-and-export"
+    click panel "https://github.com/lucatib/kicad-mcp#manufacturing-and-export"
+    click asm "https://github.com/lucatib/kicad-mcp#manufacturing-and-export"
 ```
+
+Tools for each step: [Schematic](#schematics) ([import](#import),
+[checks](#circuit-checks-and-simulation)) · [Parts and prices](#parts-and-cost) ·
+[Layout](#boards) and [routing](#routing-and-copper) ([checks](#board-checks-and-analysis)) ·
+[Production files, panelization and assembly quality](#manufacturing-and-export)
 
 ## Tools
 
@@ -167,7 +179,16 @@ flowchart LR
     model --> check{What is left<br>to measure}
     check -.->|measure| model
     check --> proj[KiCad project<br>guesses marked]
+    click scan "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
+    click prep "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
+    click model "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
+    click meter "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
+    click check "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
+    click proj "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
 ```
+
+Tools: [Undocumented boards](#undocumented-boards) · guide:
+[photographing and modelling a real board](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md)
 
 **From phone photos and a multimeter to a schematic**
 
