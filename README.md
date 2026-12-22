@@ -12,18 +12,15 @@ Ask your assistant for a result: it picks the tools. See the [examples](#example
 
 ```mermaid
 %%{init: {"theme": "base", "flowchart": {"curve": "basis", "nodeSpacing": 30, "rankSpacing": 45, "padding": 14}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155", "fontSize": "15px"}}}%%
-flowchart LR
-    subgraph start [" Schematic "]
-        direction TB
-        imp(["Altium · OrCAD<br>PDF · picture"]) -.->|optional import| sch("Draw, edit<br>and check")
-    end
-    start ==> parts("Find parts<br>and prices")
+flowchart TB
+    imp(["Altium · OrCAD<br>PDF · picture"]) -.->|optional import| sch("Schematic<br>draw, edit and check")
+    sch ==> parts("Find parts<br>and prices")
     parts ==> pcb("Layout and routing<br>grid or Freerouting")
-    pcb ==> fab("Production<br>files")
+    pcb ==> fab("Production files")
     fab ==> panel("Panelization")
     panel ==> asm{{"Assembly quality<br>from photos"}}
     asm -.->|fix| pcb
-    asm -.->|fix| start
+    asm -.->|fix| sch
     classDef src fill:#334155,stroke:#64748b,color:#e2e8f0,stroke-dasharray:4 3
     classDef design fill:#1e3a8a,stroke:#3b82f6,color:#eff6ff,stroke-width:2px
     classDef layout fill:#134e4a,stroke:#14b8a6,color:#f0fdfa,stroke-width:2px
