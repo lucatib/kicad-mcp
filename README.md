@@ -12,16 +12,21 @@ Ask your assistant for a result: it picks the tools. See the [examples](#example
 
 ```mermaid
 flowchart LR
-    idea([Idea or requirements]) --> sch[Schematic]
+    subgraph design [Design]
+        sch[Schematic] --> parts[Find parts<br>and prices]
+        parts --> pcb[Layout and routing<br>grid or Freerouting]
+        pcb --> fab[Production files]
+        fab --> panel[Panelization]
+        panel --> asm{Assembly quality<br>from photos}
+        asm -.->|fix| pcb
+        asm -.->|fix| sch
+    end
+    subgraph capture [Board capture]
+        photos([Real board:<br>photos and multimeter]) --> model[Board model]
+    end
     imp([Altium, OrCAD,<br>PDF, picture]) -->|import| sch
-    real([Undocumented board]) -->|photos and<br>multimeter| sch
-    sch --> erc{ERC and<br>circuit checks}
-    erc --> pcb[Board and placement]
-    pcb --> route[Routing and copper]
-    route --> drc{DRC, DFM and<br>analysis}
-    drc --> parts[Real parts<br>and prices]
-    parts --> fab[Production files<br>and panel]
-    fab --> asm{Assembly quality<br>from photos}
+    model --> sch
+    model --> pcb
 ```
 
 ## Tools
