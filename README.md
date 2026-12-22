@@ -4,7 +4,8 @@
 
 An MCP server that lets an AI assistant work in **KiCad 10**, from an idea to the
 files a fab needs: schematics, boards, routing, checks, real parts with prices,
-manufacturing files and panels, and import from Altium, OrCAD, PDFs and pictures.
+manufacturing files and panels, assembly checks, and import from Altium, OrCAD,
+PDFs and pictures.
 Windows, Linux and macOS.
 
 Ask your assistant for a result: it picks the tools. See the [examples](#examples).
@@ -74,6 +75,21 @@ verify_panel_package("amp.kicad_pcb", "amp_rev1_fabrication.zip")
 
 KiKit builds the panel; its Gerbers go into the same zip, V-score lines included.
 A `kikit_panel.json` beside the board is used without asking.
+
+**Judge how a supplier assembled the boards**
+
+> Here are photos of 3 boards from the supplier: check them against the design and score the supplier.
+
+```python
+prepare_board_photos(["b1_front.jpg", "b1_back.jpg"], board_size_mm=[60, 100])
+check_board_assembly("b1_prepared", "amp.kicad_pcb")   # missing, moved or turned parts
+review_board_assembly("b1_prepared", "amp.kicad_pcb", supplier="Acme")
+score_assembly_batch(["b1_report.json", "b2_report.json", "b3_report.json"])
+```
+
+Each board gets a report with a score and an annotated picture: polarity, bridges and
+solder are checked against the design. Without the design, `compare_board_assemblies`
+compares the boards with each other and points at the odd one out.
 
 **What changed since the last commit**
 
