@@ -28,12 +28,12 @@ PAPERS = (("A4", 297, 210), ("A3", 420, 297), ("A2", 594, 420), ("A1", 841, 594)
 
 
 def kicad_ref(ref: str) -> tuple[str, int]:
-    """'U1B' -> ('U1', 2): a trailing letter after the number is the unit. A reader that knows the unit writes
+    """'U1B' or 'U1-B' -> ('U1', 2): a trailing letter after the number is the unit. A reader that knows the unit writes
     it after UNIT instead."""
     if UNIT in ref:
         base, unit = ref.split(UNIT)
         return base, int(unit)
-    m = re.fullmatch(r"([A-Z]+\d+)([A-Z])", ref)
+    m = re.fullmatch(r"([A-Z]+\d+)-?([A-Z])", ref)
     return (m.group(1), ord(m.group(2)) - 64) if m else (ref, 1)
 
 

@@ -279,7 +279,7 @@ def _paths(item, at) -> list[Stroke]:
     def flush():
         nonlocal points, curved
         if len(points) > 1:
-            out.append(Stroke(points, item.linewidth * PT, color, bool(item.stroke), bool(item.fill), curved))
+            out.append(Stroke(points, item.linewidth * PT, color, bool(item.stroke), bool(item.fill) and len(points) > 2, curved))
         points, curved = [], False
 
     for op in item.original_path or []:

@@ -37,7 +37,7 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
         if not page.strokes and page.images:
             skipped.append({"page": page.number, "why": "a scanned image: there are no lines to read"})
             continue
-        if page.images >= pictured.FEW and not page.texts:
+        if page.images >= pictured.FEW and len(page.texts) < 0.1 * page.images:
             if not ocr.available():
                 skipped.append({"page": page.number, "why": "its words are pictures, which takes OCR to read, and that is "
                                                             "not installed"})

@@ -565,8 +565,7 @@ def outlines(page: Page) -> None:
     def apart(s):
         return wires is not None and s.color != wires and s.width > 1.15 * max(usual[0][0], 0.05)
 
-    if wires is not None:
-        page.strokes = _whole(page.strokes, apart)
+    page.strokes = _whole(page.strokes, apart if wires is not None else heavy)
     thick = {k: s for k, s in enumerate(page.strokes)
              if len(s.points) == 2 and (heavy(s) or apart(s)) and math.dist(*s.points) > 0.3}
     for k, s in thick.items():
@@ -662,9 +661,10 @@ def is_plotted(page: Page) -> bool:
     return bool(page.strokes) and (not page.texts or short > max(500, 50 * len(page.texts)))
 
 
-def read_plotted(page: Page, read) -> int:
+def read_plotted(page: Page, read, only=None) -> int:
     """Take the words drawn as strokes out of the page's strokes and add them to its texts. `read` is given
-    pictures of words and returns (text, confidence) for each. Returns how many words were found."""
+    pictures of words and returns (text, confidence) for each; with `only`, a pattern, other words are left as
+    they are. Returns how many words were found."""
     spines(page)
     discs(page)
     solids(page)
@@ -775,10 +775,24 @@ def read_plotted(page: Page, read) -> int:
         share = ways[w.angle] / max([1, *ways.values()])
         return letters * (0.4 + 0.6 * share) * (0.5 + 0.5 * w.score) * (1 if agreed(w, i, j) else 0.6), j - i, share
 
+    inner = defaultdict(set)                                   # strokes within longer runs, by the way these stand
+    for w, i, j in runs:
+        if j - i > 2 and agreed(w, i, j):
+            inner[w.angle].update(k for g in w.glyphs[i:j] for k in g.strokes)
+
+    def astray(w, i):
+        """The last or first letter of a run, set apart from it: one of a word that crosses its line there."""
+        return any(inner[a] & set(w.glyphs[i].strokes) for a in inner if (a - w.angle) % 180)
+
     taken: set[int] = set()
     texts = []
     for run in sorted(runs, key=good, reverse=True):
         w, i, j = run
+        at = [_turn(g.box, w.angle) for g in w.glyphs]
+        if j - i > 2 and at[j - 1][0] - at[j - 2][2] > 0.55 * w.cap and astray(w, j - 1):
+            j -= 1
+        if j - i > 2 and at[i + 1][0] - at[i][2] > 0.55 * w.cap and astray(w, i):
+            i += 1
         while i < j and taken & set(w.glyphs[i].strokes):
             i += 1
         while j > i and taken & set(w.glyphs[j - 1].strokes):
@@ -806,6 +820,8 @@ def read_plotted(page: Page, read) -> int:
         if len(own) == 1 and (not loose(own[0]) or chars == BAR and rests(own[0])):
             continue
         if len(bars) == len(letters) and (len(bars) > 2 or not all(loose(g) for g in bars)):
+            continue
+        if only and not only.fullmatch(chars.strip()):
             continue
         taken |= {k for g in own for k in g.strokes}
         texts += _write(w, own, chars)

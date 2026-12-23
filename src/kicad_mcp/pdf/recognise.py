@@ -28,9 +28,9 @@ from .realign import realign
 
 P = tuple[float, float]
 
-PREFIXES = set("ANT AE BAT BT BZ CF CN CON CR C DS D E FB FD FID F G H IC IR JP J K LED LS L MOD MK MP M NT OSC PCB PS P Q RN "
-               "RP RT RV RR R SW S TP TR T U VR VD VT V W XTAL X XA XB XC XD XT Y ZD Z".split())
-REF = re.compile(r"(?!(?:V(?:CC|DD|SS|EE)|A?GND)\d)[A-Z]{1,4}\d{1,4}[A-Z]?")      # not VDD33, a supply
+PREFIXES = set("ANT AE BAT BT BZ CF CN CON CR C DS D E FB FD FID F G H IC IR JP J K LED LS L MOD MOS MK MP M NT OSC PCB PS P Q RN "
+               "RP RT RV RR R SV SW S TP TR T U VR VD VT V W XTAL X XA XB XC XD XT Y ZD Z".split())
+REF = re.compile(r"(?!(?:V(?:CC|DD|SS|EE)|A?GND)\d)[A-Z]{1,4}\d{1,4}(?:-?[A-Z])?")   # not VDD33, a supply
 QUANTITY = re.compile(r"(?i)(NC|DNP|DNI|[\d.,]+\s*(?:[pnuµμmkKMGR]?\s*(?:F|H|R|Ω|ohms?|Hz)?)(?:\d+)?(?:[/@,\s].*)?)")
 RAIL = re.compile(r"[+-]\d*V\w*|[+-]\d|\d+V\d*$|V(?:CC|DD|IN|BAT|REF)\w*$")
 CASES = {"0201", "0402", "0603", "0805", "1206", "1210", "1812", "2010", "2512"}         # sizes of chip parts, no values
@@ -936,7 +936,8 @@ class _Recogniser:
         line comes to the middle from outside, none to the ends, and an arc as long (whole or in halves) bulges
         towards it from the other side."""
         g, eps = self.g, 0.1 * self.g
-        arcs = [s for s in art if len(s.points) > 4 and not s.closed and not s.filled]
+        arcs = [s for s in art if len(s.points) > 4 and not s.closed and not s.filled
+                or len(s.points) > 8 and s.closed and s.filled]             # or a sickle, a thick arc's outline
         flat = [s for s in lines if len(s.points) == 2]
         found = {}
         for s in flat if arcs else ():
@@ -1484,6 +1485,11 @@ class _Recogniser:
         """Bodies: marks that touch, then pieces of one symbol drawn apart."""
         eps = 0.1 * self.g
         self._crystals()
+        sheet = [s for s in self.art if s.closed and s.box[2] - s.box[0] > 0.7 * self.page.width
+                 and s.box[3] - s.box[1] > 0.7 * self.page.height]
+        if sheet:                                              # the frame round the page
+            self.out.graphics += sheet
+            self.art = [s for s in self.art if s not in sheet]
         art, pending, leads = list(self.art), self.leads, []
         loose = []
         for a, b in pending:             # a lead is a pin only when its other end rests on a body
@@ -1499,7 +1505,52 @@ class _Recogniser:
                     if any(stroke_dist(p, art[j]) < eps for p in art[i].points) \
                             or any(stroke_dist(p, art[i]) < eps for p in art[j].points):
                         sets.join(i, j)
-        self.bodies = self._gather([[art[i] for i in grp] for grp in sets.groups()])
+        self.bodies = [b for body in self._gather([[art[i] for i in grp] for grp in sets.groups()]) for b in self._copies(body)]
+
+    def _copies(self, marks: list[Stroke]) -> list[list[Stroke]]:
+        """Capacitors side by side, or test points in a column, set so close that they were gathered as one: the
+        same marks over and over, each time at contacts of their own."""
+        g = self.g
+        if len(marks) < 4 or max(bounds(marks)[2] - bounds(marks)[0], bounds(marks)[3] - bounds(marks)[1]) > 30 * g:
+            return [marks]
+        box = bounds(marks)
+        tips = [p for a, b, _ in self.cond for p in (a, b)] + [b for _, b in self.leads] + [b for _, b in self.pins]
+        tips = {p for p in tips if box_dist(p, box) < 0.1 * g and min(stroke_dist(p, s) for s in marks) < 0.1 * g}
+        for i in (0, 1):
+            at: list[float] = []
+            for v in sorted(p[i] for p in tips):
+                if not at or v - at[-1] > 0.3 * g:
+                    at.append(v)
+            if len(at) < 2:
+                continue
+            groups: list[list[Stroke]] = [[] for _ in at]
+            for s in marks:
+                mid = (s.box[i] + s.box[2 + i]) / 2
+                groups[min(range(len(at)), key=lambda k: abs(at[k] - mid))].append(s)
+
+            def shape(k):
+                return sorted((len(s.points), *(round(v - (at[k] if n % 2 == i else 0), 3) for n, v in enumerate(s.box)))
+                              for s in groups[k])
+
+            def alike(a, b):
+                left = list(b)
+                for one in a:
+                    same = next((o for o in left if all(abs(x - y) < 0.12 * g for x, y in zip(one[1 + i::2], o[1 + i::2]))
+                                 and abs((one[3 - i + 1] - one[1 - i + 1]) - (o[3 - i + 1] - o[1 - i + 1])) < 0.12 * g), None)
+                    if same is None:
+                        return False
+                    left.remove(same)
+                return not left
+
+            shapes = [shape(k) for k in range(len(at))]
+            if not all(len(s) == len(shapes[0]) for s in shapes) or not all(alike(shapes[0], s) for s in shapes[1:]):
+                continue
+            contacts = [sum(abs(p[i] - v) < 0.3 * g for p in tips) for v in at]
+            plates = {tuple(round(v / (0.1 * g)) for v in s.box) for s in groups[0]}
+            pair = len(plates) == 2 and all(s.box[2 + i] - s.box[i] > 2 * (s.box[3 - i] - s.box[1 - i]) for s in groups[0])
+            if len(set(contacts)) == 1 and (contacts[0] == 2 and pair or contacts[0] == 1 and len(marks) >= 8 * len(at)):
+                return groups
+        return [marks]
 
     def _crystals(self) -> None:
         """A small box between two bars drawn from grid point to grid point: the bars are a crystal's plates."""
@@ -2422,7 +2473,9 @@ class _Recogniser:
             self.not_labels |= {c for c, _ in plain.most_common(1)}
         parts = [b for b in self.bodies if b.ref and b.value_at is None]
         likely = {i for i, v in self.doubt.items() if v < 3}       # still free: a part number such as "CN3165"
-        free = self._free(lambda t: (len(t.text) > 1 or t.text == "0") and t.text not in CASES)
+        free = self._free(lambda t: (len(t.text) > 1 or t.text == "0") and t.text not in CASES
+                          # what a bar over a word leaves of it, and the names of supply pins
+                          and not re.fullmatch(r"\w?_|A?V(?:CC|DD|SS|EE)A?|[AD]?GND", t.text))
         cost = np.full((len(parts), len(free)), np.inf)
         for r, p in enumerate(parts):
             rt = p.ref_at
@@ -2436,14 +2489,21 @@ class _Recogniser:
                 aligned = abs(t.x - rt.x) < 0.4 * g or abs(t.y - rt.y) < 0.2 * g
                 if len(p.pins) >= 3 and t.text.isdigit() and self._edge_distance(t, p.box) < 0.35 * g:
                     continue                                           # a number touching the body edge is a pin number
+                if len(p.pins) > 2 and t.text in {q.name for q in p.pins} or p.ref[0] == "D" and t.text in ("K1", "K2", "A1", "A2"):
+                    continue                                           # the name of a pin, printed twice
                 if FOOTPRINT.fullmatch(t.text) or min(d, dr) > 3 or (not aligned and d > 2.5 and dr > 1.5):
                     continue
                 # a text right under the designator is its value even when a pin of a neighbour ends beside it
                 # and so is a resistor's 100 printed at its end, over the wire, in the designator's colour
                 own = self.wire_color not in (None, t.color) and t.color == rt.color and p.ref[0] in "RCL" \
                     and len(p.pins) == 2 and d < 0.5 and QUANTITY.fullmatch(t.text)
-                if self.field_color != t.color and not own and self._on_wire(t, tips=not (aligned and dr < 1)):
-                    continue
+                if self.field_color != t.color and not own:
+                    on = self._on_wire(t, tips=not (aligned and dr < 1))
+                    # a type is printed right under its chip, where a wire of another part may pass
+                    under = len(p.pins) > 7 and d < 2 and len(t.text) > 6 and on and on[0] > 0.8 * g and t.angle == 0 \
+                        and p.box[0] < t.center[0] < p.box[2] and re.search(r"[A-Z]\d|\d[A-Z]", t.text)
+                    if on and not under:
+                        continue
                 cost[r, c] = min(d, dr) + (0 if aligned else 2) + 0.2 * min(dr, 6) + (3 if i in likely else 0)
         for r, c in assign(cost):
             if cost[r, c] < 8:
@@ -2553,7 +2613,16 @@ class _Recogniser:
 
     def finish(self) -> None:
         out, g = self.out, self.g
+        met = self.dots | {n.at for n in out.names} | {p for p, n in Counter(q.at for b in self.bodies for q in b.pins).items() if n > 1}
         for body in self.bodies:
+            own = {q.at for q in body.pins}
+            if not body.ref and own and not own & met and not any(q.number or q.name for q in body.pins) \
+                    and not any((a in own) != (b in own) for a, b in self.wires):
+                out.graphics += body.art                       # an arrow or a mark: nothing names it or leads to it
+                sides = [w for w in self.wires if w[0] in own and w[1] in own]
+                out.graphics += [Stroke(list(w)) for w in sides]
+                self.wires = [w for w in self.wires if w not in sides]
+                continue
             plain = [q for q in body.pins if math.dist(q.at, q.inner) < 0.2 * g and not q.number]
             if not body.ref and len(body.pins) > 1 and len(plain) > 0.7 * len(body.pins):
                 # wires run straight into it and nothing names it: a bus, or the box of a sheet below this one,

@@ -18,6 +18,7 @@ from . import plotted
 from .reader import PT, Page, Text
 
 FEW = 20                              # pictures on a page: with fewer they are logos, not lettering
+GATE = re.compile(r"[A-Z]{1,3}\d{1,3}[A-Z]?")
 CAP = 0.72                            # cap height over the size of a text
 
 
@@ -115,24 +116,28 @@ def _lying(found: list[Piece]) -> list[bool]:
     def font(x):
         return bool((np.abs(sizes - x) < 0.08).any())
 
-    ends = Counter()
-    for p in found:
-        ends.update([("u0", round(p.u0, 2), round(p.v0, 1)), ("u1", round(p.u1, 2), round(p.v0, 1)),
-                     ("v0", round(p.v0, 2), round(p.u0, 1)), ("v1", round(p.v1, 2), round(p.u0, 1))])
+    ends = defaultdict(list)
+    for k, p in enumerate(found):
+        for end, at, side in (("u0", p.u0, p.v0), ("u1", p.u1, p.v0), ("v0", p.v0, p.u0), ("v1", p.v1, p.u0)):
+            ends[end, round(at, 2), round(side, 1)].append(k)
 
     def follows(p, way):
-        """Pictures that go on where this one stops: those of one line meet to the point, rows of a list do not."""
+        """Whether pictures go on where this one stops, as those of one line do, meeting to the point; and whether
+        others as long do, as the rows of a list set close."""
         a, b, side = ("u0", "u1", p.v0) if way == 0 else ("v0", "v1", p.u0)
         low, high = (p.u0, p.u1) if way == 0 else (p.v0, p.v1)
-        return sum(any(ends[end, round(at + d, 2), round(side, 1)] for d in (-0.01, 0, 0.01))
-                   for end, at in ((b, low), (a, high)))
+        beside = [found[k] for end, at in ((b, low), (a, high)) for d in (-0.01, 0, 0.01)
+                  for k in ends.get((end, round(at + d, 2), round(side, 1)), ())]
+        rows = [abs((q.u1 - q.u0 if way == 0 else q.v1 - q.v0) - (high - low)) < 0.05 for q in beside]
+        return not all(rows), any(rows)
 
     out = []
     for p, w, h in zip(found, wide, tall):
         if p.angle:
             out.append(False)
             continue
-        level, side = (follows(p, 0) > 0, font(h), len(across[round(h, 1)])), (follows(p, 1) > 0, font(w), len(down[round(w, 1)]))
+        (along, columns), (upwards, rows) = follows(p, 0), follows(p, 1)
+        level, side = (along, font(h), rows, len(across[round(h, 1)])), (upwards, font(w), columns, len(down[round(w, 1)]))
         out.append(side > level)
     return out
 
@@ -144,7 +149,9 @@ def _lines(found: list[Piece]) -> list[list[Piece]]:
         tall = p.v1 - p.v0
         near = [r for i in (-1, 0, 1) for r in rows[p.angle, round(p.v1 / 0.2) + i]]
         row = next((r for r in near if abs(r[-1].v1 - p.v1) < 0.05 * tall and abs(r[-1].v0 - p.v0) < 0.05 * tall
-                    and -0.1 * tall < p.u0 - r[-1].u1 < 0.12 * tall), None)
+                    and -0.1 * tall < p.u0 - r[-1].u1 < 0.12 * tall
+                    # as wide and a little apart: numbers side by side
+                    and not (p.u0 - r[-1].u1 > 0.03 and abs((p.u1 - p.u0) - (r[-1].u1 - r[-1].u0)) < 0.03)), None)
         if row is None:
             rows[p.angle, round(p.v1 / 0.2)].append([p])
         else:
@@ -244,8 +251,5 @@ def read_pictured(page: Page, path: str | Path, read) -> int:
         x, y = _place(first.u0 + u, first.v0 + base, first.angle)
         page.texts.append(Text(text, x, y, first.angle, cap / CAP, length))
     page.strokes = [s for s in page.strokes if not (s.filled and s.closed and len(s.color) and min(s.color) > 0.99)]
-    plotted.spines(page)
-    plotted.discs(page)
-    plotted.solids(page)
-    plotted.outlines(page)
+    plotted.read_plotted(page, read, only=GATE)                # some symbols have their designator drawn within
     return len(page.texts) - before
