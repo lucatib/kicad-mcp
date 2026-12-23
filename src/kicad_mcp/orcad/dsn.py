@@ -371,6 +371,8 @@ def _prim(r: Reader) -> Primitive | None:
     r.p += 4
     start = r.p
     end = start + n
+    if n >= 8 and r.b[end - 8:end - 4] == MAGIC:    # some files count the preamble and length that follow
+        n, end = n - 8, end - 8
     if t == P_LINE:
         x1, y1, x2, y2 = (r.i32() for _ in range(4))
         p = Primitive("line", [(x1, y1), (x2, y2)])

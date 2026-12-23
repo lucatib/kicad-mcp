@@ -127,6 +127,20 @@ def test_legacy_primitives_have_fixed_sizes():
     assert got[4].text == "+"
 
 
+@pytest.mark.parametrize("counted_in", [0, 8])
+def test_a_polygons_length_may_take_in_the_preamble_after_it(counted_in):
+    """PK_GIOSTRA_A: the length ran 8 bytes on, and the header and the preamble were drawn as corners."""
+    corners = [(20, 10), (10, 17), (10, 3), (20, 10)]
+    body = bytes(16) + struct.pack("<H", len(corners)) + b"".join(struct.pack("<hh", y, x) for x, y in corners)
+    poly = bytes([44, 44]) + struct.pack("<I", len(body) + counted_in) + bytes(4) + body + dsn.MAGIC + bytes(4)
+    line = bytes([41, 41]) + struct.pack("<I", 24) + bytes(4) + struct.pack("<4i", 0, 10, 6, 4) + bytes(8)
+    r = dsn.Reader(poly + line)
+    got = dsn._prims(r, 2, len(r.b))
+    assert [g.kind for g in got] == ["polygon", "line"]
+    assert got[0].points == corners and got[0].fill
+    assert got[1].points == [(0, 10), (6, 4)]
+
+
 def test_legacy_bitmap_keeps_its_frame_and_the_records_after_it():
     from kicad_mcp.orcad import dsn_legacy as L
     dib = struct.pack("<I", 40) + bytes(60)
