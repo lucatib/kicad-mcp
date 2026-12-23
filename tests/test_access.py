@@ -135,7 +135,7 @@ def test_pathless_read_checks_the_active_board_each_time(tmp_path, monkeypatch):
     access.configure("stdio", [str(root)])
     _editor(monkeypatch, board, project_dir=other)
     monkeypatch.setattr(server.pcb_live, "summary", lambda live: {"name": live.name})
-    assert server.get_board_summary() == {"name": board.name}
+    assert server.get_board_summary() == {"name": board.name, "path": str(board.resolve())}
 
     _editor(monkeypatch, outside, project_dir=root)
     assert server.get_board_summary()["error"] == "PathOutsideRootsError"
@@ -180,7 +180,17 @@ def test_unrooted_live_reads_work_without_a_saved_file(tmp_path, monkeypatch):
     access.configure("stdio")
     board = _editor(monkeypatch, tmp_path / "untitled.kicad_pcb")
     monkeypatch.setattr(server.pcb_live, "summary", lambda live: {"name": live.name})
-    assert server.get_board_summary() == {"name": board.name}
+    assert server.get_board_summary() == {"name": board.name, "path": None}
+
+
+def test_unrooted_summary_names_the_saved_board(tmp_path, monkeypatch):
+    from kicad_mcp import server
+    access.configure("stdio")
+    board = tmp_path / "board.kicad_pcb"
+    board.touch()
+    _editor(monkeypatch, board, project_dir=tmp_path / "elsewhere")
+    monkeypatch.setattr(server.pcb_live, "summary", lambda live: {"name": live.name})
+    assert server.get_board_summary()["path"] == str(board.resolve())
 
 
 @pytest.mark.parametrize("problem, error", [

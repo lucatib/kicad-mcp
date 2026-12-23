@@ -333,10 +333,11 @@ def _with_path_doc(fn):
 @tool_result
 @_with_path_doc
 def get_board_summary(path: str | None = None) -> dict:
-    """Summarise a board: name, layer count, item counts, title block, and origin. A cheap orientation call before more specific queries."""
+    """Summarise a board: name, layer count, item counts, title block, and origin. A cheap orientation call before more specific queries. For the board open in KiCad, `path` is its full file path (null if it was never saved), ready to pass to tools that take a path."""
     if path:
         return pcb_file.summary(path)
-    return pcb_live.summary(SESSION.board())
+    board, saved = SESSION.board_with_path()
+    return {**pcb_live.summary(board), "path": str(saved) if saved else None}
 
 
 @mcp.tool(annotations=READ)

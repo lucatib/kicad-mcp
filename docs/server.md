@@ -79,6 +79,8 @@ A token or OAuth decides who gets in; these decide what they can do once in.
   a different PCB open, the tool returns an error. For a placement-only
   session, combine this flag and `--root` with a client allow-list of
   `get_board_summary`, `list_footprints`, `list_nets`, and `place_footprints`.
+  `get_board_summary` without a path returns the open PCB's full `path`, to
+  confirm the board and pass to `place_footprints`.
 - `run_kicad_script` runs arbitrary Python, so it is offered only over stdio
   without `--root`. `--allow-script` (or `KICAD_MCP_ENABLE_SCRIPT=1`) offers it
   over HTTP/SSE or with roots too, and the script can then open any file;
