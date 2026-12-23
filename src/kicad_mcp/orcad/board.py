@@ -25,6 +25,7 @@ from pathlib import Path
 from .. import sexpr
 from ..sexpr import Sym, make
 from . import layout as lay
+from . import milling
 from . import models as fp_models
 from .to_kicad import uid
 
@@ -501,15 +502,30 @@ class BoardWriter:
                                     or all(y > y1 + margin for x, y in centres)):
                         self.report["pads_outside_board_bounds"].append(comp.reference)
                 doc.append(self.footprint(comp))
-        # outline and free drawing
+        # outline, milling and free drawing
+        first = L.outline()
+        slots, look = milling.find(L, flatten(first.points) if first is not None else [])
+        for i, slot in enumerate(slots):
+            doc.append(make("gr_poly", make("pts", *[make("xy", self.X(x), self.Y(y)) for x, y in slot]),
+                            _stroke(150), make("fill", Sym("no")), make("layer", "Edge.Cuts"),
+                            make("uuid", uid("slot", self.project, i))))
+            self.report["slots_cut_from_notes"].append(
+                f"{self.X(sum(x for x, _ in slot) / len(slot))}, {self.Y(sum(y for _, y in slot) / len(slot))} mm")
+        if look:
+            self.report["possible_milling"] += look
+        again = milling.second_outlines(L)
         for i, o in enumerate(L.obstacles):
             key = ("ob", self.project, i)
-            if o.kind == lay.OB_BOARD_OUTLINE:
+            if i in again:
+                self.report["outlines_drawn_twice"].append(f"width {r4(o.width * K)} mm")
+            elif o.kind == lay.OB_BOARD_OUTLINE:
                 o2 = lay.Obstacle(o.kind, o.layer, o.net, o.parent, max(o.width, 150), o.points)
                 o2.kind = -1
                 doc += self._graphic(o2, "Edge.Cuts", False, key)
             elif o.parent == 0 and o.kind in (lay.OB_DETAIL, lay.OB_FREE) and GRAPHIC_LAYERS.get(o.layer):
                 doc += self._graphic(o, GRAPHIC_LAYERS[o.layer], False, key)
+            elif o.parent == 0 and o.kind == lay.OB_DETAIL and not o.layer:
+                doc += self._graphic(o, "Dwgs.User", False, key)
             elif o.parent == 0 and o.kind == lay.OB_COPPER_AREA and o.layer in ("SMTOP", "SMBOT") and not o.net:
                 pts = flatten(o.points)
                 doc.append(make("gr_poly", make("pts", *[make("xy", self.X(x), self.Y(y)) for x, y in pts]),

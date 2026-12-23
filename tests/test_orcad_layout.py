@@ -219,6 +219,49 @@ def test_board_places_pads_where_layout_has_them(board_file, tmp_path):
     assert props["Footprint"] == "t:SM_R_0805"
 
 
+def _box(x, y, w, h):
+    """A closed rectangle, mils from the board's lower left corner."""
+    x, y, w, h = X0 + x * 30, Y0 + y * 30, w * 30, h * 30
+    return [(x, y, 0), (x + w, y, 0), (x + w, y + h, 0), (x, y + h, 0), (x, y, 0)]
+
+
+def _drawn_on(doc, layer):
+    return [n for n in doc if isinstance(n, list) and str(n[0]).startswith("gr_") and sexpr.value(n, "layer") == layer]
+
+
+@pytest.mark.parametrize("layer", ["DRLDWG", ""])
+def test_a_slot_drawn_with_a_note_of_its_size_is_cut(board_file, tmp_path, layer):
+    # FULLSER32_A; NewSig32_b draws the contour on every layer.
+    with board_file.open("ab") as f:
+        f.write(obstacle(lay.OB_DETAIL, layer, _box(200, 2400, 1700, 100))
+                + text(0, "DRLDWG", "ASOLA 1700X100 mils DA FRES", X0 + 9000, Y0 + 73000, parent=0))
+    _, res, doc = _board(board_file, tmp_path)
+    [slot] = [n for n in _drawn_on(doc, "Edge.Cuts") if str(n[0]) == "gr_poly"]
+    xs, ys = zip(*[p[1:3] for p in sexpr.children(sexpr.child(slot, "pts"), "xy")])
+    assert max(xs) - min(xs) == pytest.approx(43.18, abs=1e-3) and max(ys) - min(ys) == pytest.approx(2.54, abs=1e-3)
+    assert len(res["notes"]["slots_cut_from_notes"]) == 1 and "possible_milling" not in res["notes"]
+    assert len(_drawn_on(doc, "Dwgs.User")) == 5            # the drawing and its note stay
+
+
+def test_what_only_looks_like_milling_is_reported_not_cut(board_file, tmp_path):
+    # QM_PUMP_B: 40 mil strokes between tracks and no note; NIKI-IRDA: a rectangle and no note.
+    with board_file.open("ab") as f:
+        f.write(obstacle(lay.OB_FREE, "DRLDWG", _box(200, 2400, 900, 0)[:2], width=1200)
+                + obstacle(lay.OB_DETAIL, "NOTES", _box(200, 2700, 1800, 100), width=30)
+                + text(0, "DRLDWG", "2 FRESATURE METALLIZZATE 320X70 mils", X0 + 9000, Y0 + 9000, parent=0))
+    _, res, doc = _board(board_file, tmp_path)
+    assert all(str(n[0]) == "gr_line" for n in _drawn_on(doc, "Edge.Cuts"))
+    assert sorted(x.split(" ")[0] for x in res["notes"]["possible_milling"]) == ["note", "rectangle", "stroke"]
+
+
+def test_an_outline_drawn_twice_is_cut_once(board_file, tmp_path):
+    # RCH_LPC3250_MAINBOARD: a second outline 5 mil off the first makes KiCad drop both.
+    with board_file.open("ab") as f:
+        f.write(obstacle(lay.OB_BOARD_OUTLINE, "", _box(5, 0, 2995, 3000)))
+    _, res, doc = _board(board_file, tmp_path)
+    assert len(_drawn_on(doc, "Edge.Cuts")) == 4 and res["notes"]["outlines_drawn_twice"]
+
+
 def test_board_copper_and_nets(board_file, tmp_path):
     b, res, doc = _board(board_file, tmp_path)
     nets = {n[2]: n[1] for n in sexpr.children(doc, "net")}
