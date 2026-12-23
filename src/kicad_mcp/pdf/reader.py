@@ -176,8 +176,21 @@ def read(path: str | Path, pages: list[int] | None = None) -> list[Page]:
             if chars:
                 self.runs.append((chars, textstate.fontsize, textstate.render, graphicstate.ncolor))
 
+        def paint_path(self, gstate, stroke, fill, evenodd, path):
+            """A line is as wide as the scale in force when it is painted says."""
+            a, b, c, d = self.ctm[:4]
+            scaled = gstate.copy()
+            scaled.linewidth = gstate.linewidth * math.sqrt(abs(a * d - b * c))
+            super().paint_path(scaled, stroke, fill, evenodd, path)
+
         def receive_layout(self, ltpage):
             self.page = ltpage
+
+    class Interpreter(PDFPageInterpreter):
+        def do_w(self, linewidth):
+            """pdfminer scales a line's width when it is set, but some programs (Altium) set the scale after it."""
+            if isinstance(linewidth, (int, float)):
+                self.graphicstate.linewidth = float(linewidth)
 
     path = Path(path).expanduser()
     out: list[Page] = []
@@ -195,7 +208,7 @@ def read(path: str | Path, pages: list[int] | None = None) -> list[Page]:
                 continue
             manager = PDFResourceManager()
             device = Device(manager)
-            PDFPageInterpreter(manager, device).process_page(pdf_page)
+            Interpreter(manager, device).process_page(pdf_page)
             x0, y0, x1, y1 = device.page.bbox
             page = Page(number, (x1 - x0) * PT, (y1 - y0) * PT)
 

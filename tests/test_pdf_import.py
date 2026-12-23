@@ -1524,6 +1524,32 @@ def test_capacitors_with_hairline_plates_on_or_off_the_grid(tmp_path, shift):
     assert len(rails) == 2 and all({r for r, _ in pins} == {p.ref for p in caps} for pins in rails)
 
 
+def test_a_straight_plate_before_an_arc_is_no_wire(tmp_path):
+    """In black only, the straight plate of an electrolytic lies on the grid like a wire across the lead's end."""
+    d = Drawing()
+    for k in range(4):
+        x = 10 + 6 * k
+        d.line((x, 4), (x, 8))
+        d.line((x - 1, 8), (x + 1, 8))
+        arc = [(x + 1 - 0.125 * i, 8.5 + 0.3 * (1 - 0.125 * i) ** 2) for i in range(17)]
+        d.line(*arc[:9])
+        d.line(*arc[8:])
+        d.line((x, 8.5), (x, 9))
+        d.line((x, 9), (x, 13))
+        d.text(x + 1.3, 8.6, f"C{k + 1}", size=0.5)
+    d.line((10, 4), (28, 4))
+    d.line((10, 13), (28, 13))
+    for y in range(18, 36):                                    # the rest of the sheet, on the grid
+        for x in range(4, 50):
+            d.line((x, y), (x + 1, y))
+        d.line((4, y), (4, y + 1))
+    c = _circuit_from(d, tmp_path)
+    caps = [p for p in c.parts if p.ref.startswith("C")]
+    assert len(caps) == 4 and all(len(p.pins) == 2 for p in caps)
+    nets = recognise.netlist([c], {id(p): p.ref for p in c.parts})
+    assert sorted(len(pins) for pins in nets.values() if len(pins) > 1) == [4, 4]
+
+
 @pytest.mark.parametrize("text,name", [("DATA[0:31]", "DATA[0..31]"), ("DB[15..0]", "DB[0..15]"), ("A(0..7)", "A[0..7]"),
                                        ("D0", None), ("X[3]", None), ("R[4:4]", None)])
 def test_bus_names_as_kicad_writes_them(text, name):
@@ -1558,19 +1584,24 @@ def test_a_supply_with_a_number_is_no_designator_and_a_title_block_names_no_net(
     assert "TITLE:" not in {n.name for n in c.names}
 
 
-def black_bus() -> Drawing:
+def black_bus(one_stroke: bool = False) -> Drawing:
+    """`one_stroke`: each entry printed together with its wire, its last point twice."""
     d = regulator()
     d.line((50, 3), (50, 20), width=0.3)
     d.text(50.3, 3.5, "DATA[0:3]")
     for k in range(4):
-        d.line((51, 6 + 3 * k), (56, 6 + 3 * k))
-        d.line((50, 5 + 3 * k), (51, 6 + 3 * k))
+        if one_stroke:
+            d.line((50, 5 + 3 * k), (51, 6 + 3 * k), (56, 6 + 3 * k), (56, 6 + 3 * k))
+        else:
+            d.line((51, 6 + 3 * k), (56, 6 + 3 * k))
+            d.line((50, 5 + 3 * k), (51, 6 + 3 * k))
         d.text(52, 5.8 + 3 * k, f"DATA{k}")
     return d
 
 
-def test_a_bus_in_a_black_drawing_keeps_its_name_and_entries(tmp_path):
-    c = _circuit_from(black_bus(), tmp_path)
+@pytest.mark.parametrize("one_stroke", [False, True])
+def test_a_bus_in_a_black_drawing_keeps_its_name_and_entries(tmp_path, one_stroke):
+    c = _circuit_from(black_bus(one_stroke), tmp_path)
     assert [n for n, *_ in c.bus_names] == ["DATA[0..3]"]
     assert len(c.buses) == 1 and len(c.bus_entries) == 4
     assert {n.name for n in c.names} >= {"DATA0", "DATA1", "DATA2", "DATA3"} and not any("[" in n.name for n in c.names)
@@ -1626,3 +1657,127 @@ def test_a_lead_that_just_passes_a_plate_is_still_a_pin():
     a.cond = [((-2, 0), (0, 0), True), ((0, 0), (3, 0), False), ((3, 0), (3.52, 0), False)]    # the last ends beyond
     a.pins_by_colour()
     assert a.pins == [((0, 0), (3.52, 0))]
+
+
+def test_a_line_is_as_wide_as_the_scale_it_is_painted_at(tmp_path):
+    """Altium sets the width first and the scale after it; others the other way round."""
+    d = Drawing()
+    d.ops += ["q 5 w .1 0 0 .1 0 0 cm 100 100 m 900 100 l S Q", "q .1 0 0 .1 0 0 cm 5 w 100 300 m 900 300 l S Q"]
+    (tmp_path / "w.pdf").write_bytes(d.pdf())
+    (page,) = reader.read(tmp_path / "w.pdf")
+    assert [s.width for s in page.strokes] == pytest.approx([0.5 * reader.PT] * 2)
+
+
+def test_a_thick_supply_wire_is_no_bus(tmp_path):
+    d = regulator()
+    for x, ref in ((46, "R2"), (52, "R3")):
+        d.dot(x, 20)
+        d.wire((x, 20), (x, 22))
+        _vres(d, x, 22, ref)
+    d.line((44, 20), (54, 20), width=0.3)
+    c = _circuit_from(d, tmp_path)
+    assert not c.buses and frozenset({("R2", "1"), ("R3", "1")}) in joined(c)
+
+
+def test_capacitors_one_above_another_keep_their_own_names(tmp_path):
+    """Each name lies over its capacitor's lead, and the next capacitor's just under it."""
+    d = regulator()
+    for k in range(6):
+        y = 20 + 2 * k
+        d.line((44, y), (45.6, y)); d.line((45.6, y - 0.5), (45.6, y + 0.5))
+        d.line((46.4, y - 0.5), (46.4, y + 0.5)); d.line((46.4, y), (48, y))
+        d.wire((41, y), (44, y)); d.wire((48, y), (50, y))
+        d.text(46.6, y - 0.2, f"C{140 + k}", size=0.8)
+        d.text(46.6, y + 0.8, "33p", size=0.8)
+    d.wire((50, 20), (50, 30))
+    c = _circuit_from(d, tmp_path)
+    rows = {p.ref: round((p.pins[0].at[1] - c.origin[1]) / c.grid) for p in c.parts if re.fullmatch(r"C14\d", p.ref)}
+    assert sorted(rows) == [f"C{140 + k}" for k in range(6)]
+    assert sorted(rows, key=rows.get) == sorted(rows)
+
+
+def test_a_wire_in_pieces_crosses_one_printed_whole(tmp_path):
+    d = Drawing()
+    _hres(d, 2, 16, "R1"); _hres(d, 18, 16, "R2"); _vres(d, 14, 2, "R3"); _vres(d, 14, 22, "R4")
+    d.line((10, 16), (18, 16)); d.line((14, 10), (14, 16)); d.line((14, 16), (14, 22))
+    _hres(d, 30, 16, "R5"); _hres(d, 46, 16, "R6")
+    d.wire((38, 16), (46, 16))
+    assert joined(_circuit_from(d, tmp_path)) == {frozenset({("R1", "2"), ("R2", "1")}), frozenset({("R3", "2"), ("R4", "1")}),
+                                                  frozenset({("R5", "2"), ("R6", "1")})}
+
+
+def test_a_capacitor_between_supply_symbols_stays_whole(tmp_path):
+    """Its plates are no supply bars, though names stand near enough to be theirs."""
+    d = regulator()
+    d.wire((44, 24), (44, 28)); d.wire((44, 26), (45, 26)); d.dot(44, 26)
+    d.line((43.7, 24), (44.3, 24), (44, 23.2), close=True)
+    d.text(43.2, 22.8, "+3V3")
+    d.line((45, 26), (46.2, 26)); d.line((46.2, 25.1), (46.2, 26.9))
+    d.line((46.7, 25.1), (46.7, 26.9)); d.line((46.7, 26), (48, 26))
+    d.text(45.3, 24.8, "C109")
+    d.wire((48, 26), (49, 26)); d.wire((49, 26), (49, 27))
+    d.line((48, 27), (50, 27), (49, 28), close=True)
+    d.text(48, 28.8, "GND")
+    c = _circuit_from(d, tmp_path)
+    cap = [p for p in c.parts if p.ref == "C109"]
+    assert len(cap) == 1 and cap[0].kind == "C" and len(cap[0].pins) == 2
+    nets = recognise.netlist([c], {id(p): p.ref for p in c.parts})
+    assert not any("GND" in n and "3V3" in n for n in nets)
+
+
+def test_a_mounting_hole_is_a_part_and_a_value_over_a_wire_no_label(tmp_path):
+    d = regulator()
+    d.dot(50, 5, r=0.01)
+    d.rect(49, 3, 51, 5)
+    d.line((50, 5), (50, 8))
+    d.text(49.2, 6.8, "1", size=0.7)
+    d.text(46.5, 4, "T1")
+    d.text(51.4, 4.2, "HOLE")
+    d.wire((50, 8), (56, 8))
+    d.text(52, 7.8, "4.7K")
+    c = _circuit_from(d, tmp_path)
+    assert "T1" in {p.ref for p in c.parts} and not {"HOLE", "4.7K"} & {n.name for n in c.names}
+
+
+def test_ports_stacked_line_by_line_share_their_sides(tmp_path):
+    d = regulator()
+    names = ("NWE", "NRAS", "NCAS")
+    for k, name in enumerate(names):
+        y = 20 + 2 * k
+        d.wire((40, y), (46, y))
+        d.line((46, y), (47, y - 1)); d.line((46, y), (47, y + 1))
+        d.line((47, y - 1), (50, y - 1)); d.line((47, y + 1), (50, y + 1)); d.line((50, y - 1), (50, y + 1))
+        d.text(52.6, y + 0.3, name)
+    c = _circuit_from(d, tmp_path)
+    rows = {n.name: round((n.at[1] - c.origin[1]) / c.grid) for n in c.names if n.name in names}
+    assert sorted(rows, key=rows.get) == list(names)
+    nets = recognise.netlist([c], {id(p): p.ref for p in c.parts})
+    assert not any("/" in n for n in nets)
+
+
+def off_the_grid(step: float) -> Drawing:
+    """Chains of resistors in black only, each chain off the others' grid by a multiple of `step`."""
+    d = Drawing()
+    for row in range(9):
+        off = step * (row % 5)
+        y = 3 + 4 * row + off
+        for k in range(3):
+            _hres(d, 2 + 16 * k + off, y, f"R{10 * row + k + 1}")
+            if k:
+                d.line((2 + 16 * k - 8 + off, y), (2 + 16 * k + off, y))
+        for i in range(4):                                     # pins side by side, a pitch apart: a connector's
+            d.line((50 + off, y + i - 1), (53 + off, y + i - 1))
+    return d
+
+
+def test_parts_off_one_anothers_grid_are_read(tmp_path):
+    c = _circuit_from(off_the_grid(0.2), tmp_path)
+    assert joined(c) == {frozenset({(f"R{10 * row + k}", "2"), (f"R{10 * row + k + 1}", "1")}) for row in range(9) for k in (1, 2)}
+
+
+def test_a_page_on_one_grid_is_left_as_it_is(tmp_path):
+    from kicad_mcp.pdf.realign import realign
+    (tmp_path / "one.pdf").write_bytes(off_the_grid(0).pdf())
+    (page,) = reader.read(tmp_path / "one.pdf")
+    pitch = G * reader.PT
+    assert realign(page, (pitch, 0, 0)) is None and realign(page, (1.3 * pitch, 0, 0)) is not None

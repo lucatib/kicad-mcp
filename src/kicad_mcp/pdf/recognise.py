@@ -19,11 +19,12 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
 from .reader import Page, Stroke, Text
+from .realign import realign
 
 P = tuple[float, float]
 
@@ -154,6 +155,8 @@ def bounds(strokes: list[Stroke]):
     return min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs)
 
 
+# 10K, 0R, 4.7K, 2K2, 100NF, 10uF: printed over a wire it is still a part's value, and would join every such wire
+PART_VALUE = re.compile(r"(?i)\d+(?:\.\d+)?(?:[RK]\d*|M?OHM|KOHM|[UNPµ]F\d*|(?<=\d\d)[UNP]\d*|[MUNµ]H)(?:/\d+(?:\.\d+)?V|[,/]?\d+%)?")
 BUS_NAME = re.compile(r"([^\s\[\](){}]+)[\[(](\d+)(?::|\.\.+|-)(\d+)[\])]")
 
 
@@ -316,6 +319,12 @@ def _hungarian(cost: np.ndarray) -> list[tuple[int, int]]:
 
 def recognise(page: Page, wire_color: tuple | None = None) -> Circuit:
     """`wire_color`: what the drawing's other pages use, for a page too bare to show it itself."""
+    first = _Recogniser(page, wire_color)
+    first.split()
+    if first.wire_color is None:                               # by its grid alone: that has to be one for the page
+        found = realign(page, (first.g, first.x0, first.y0))
+        if found:
+            return _Recogniser(found[0], None, found[1]).run()
     return _Recogniser(page, wire_color).run()
 
 
@@ -344,10 +353,12 @@ def recognise_pages(pages: list[Page]) -> list[Circuit | None]:
 
 
 class _Recogniser:
-    def __init__(self, page: Page, wire_color: tuple | None = None):
+    def __init__(self, page: Page, wire_color: tuple | None = None, grid: tuple[float, float, float] | None = None):
+        self.given = grid                       # (pitch, x0, y0) when it is known
         self.page = page
         self.hint = wire_color
         self.plates: dict[int, Stroke] = {}     # by id of the short stand-in of a capacitor's plate: the plate as drawn
+        self.thick_boxes: list[Stroke] = []     # parts drawn as a box in thick lines
         self.pin_ends: list[P] = []             # where the pins of such capacitors end
         self.mates: dict[int, int] = {}         # and the other plate's stand-in
         self.wired: set = set()    # ends of the lines that are wires by their colour: connections, on the grid or not
@@ -454,8 +465,10 @@ class _Recogniser:
                 self.wire_color = color
         if self.wire_color is None and self.hint is not None:
             self.wire_color = self.hint
+        slanted = self._entries_apart(slanted, lines)
         for s in slanted:
-            (lines if s.color == self.wire_color else art).append(s)
+            (lines if s.color == self.wire_color or straight(s) else art).append(s)
+        slanted = [s for s in slanted if not straight(s)]
         centres = [((s.box[0] + s.box[2]) / 2, (s.box[1] + s.box[3]) / 2) for s in dots]
         ends = [p for s in lines if self.wire_color in (None, s.color) for p in (s.points[0], s.points[-1])]
         if len(ends) < 2 and len(centres) < 2:
@@ -473,12 +486,16 @@ class _Recogniser:
             grid_points = ends + joints * 2 + centres * 4
         if len(grid_points) < 2:
             raise NotASchematic
-        self.g, self.x0, self.y0 = find_grid(grid_points)
+        self.g, self.x0, self.y0 = self.given or find_grid(grid_points)
         g = self.g
         if self.wire_color is not None:
             self.wired = {(round(p[0], 2), round(p[1], 2)) for s in lines if s.color == self.wire_color for p in s.points}
         self.out = Circuit(page, g, origin=(self.x0, self.y0), wire_color=self.wire_color)
         lines, cut = self._hairline_plates(lines) if self.wire_color is None else (lines, [])
+        if self.wire_color is None:
+            facing = self._plates_before_arcs(lines, art)
+            lines = [s for s in lines if id(s) not in facing]
+            art += facing.values()
         if self.pin_ends:
             self._wires_off_the_grid(lines, slanted + art, centres)
         self.dots = {self.snap(p) for p in centres if self.on_grid(p)}
@@ -490,6 +507,8 @@ class _Recogniser:
         thick = Counter(round(s.width, 2) for s in lines if s.color == self.wire_color)
         thin = max(thick.most_common(1)[0][0], 0.05) if thick else 0.0
         buses = [s for s in lines if self.wire_color is not None and s.color == self.wire_color and s.width > 2.2 * thin]
+        rails = self._rails(buses, lines, centres)
+        buses = [s for s in buses if id(s) not in rails]
         trunk = SegIndex([q for s in buses for q in zip(s.points, s.points[1:])])
 
         reach = 0.1 * g + max((s.width for s in buses), default=0) / 2          # an entry may stop at the bus's edge
@@ -506,6 +525,8 @@ class _Recogniser:
         elif self.wire_color is None:
             wide = 2.2 * max(normal, 0.05)
             bold = [s for s in lines + slanted if s.width > wide and not s.closed and not s.filled]
+            rails = self._rails(bold, lines + slanted, centres)
+            bold = [s for s in bold if id(s) not in rails]
             slim = [s for s in slanted if s.width <= wide and len(s.points) == 2 and math.dist(*s.points) < 4 * g]
             left, taken = self._draw_buses(bold, slim, lines, 3) if bold else ([], set())
             lines = [s for s in lines if id(s) not in taken]
@@ -513,7 +534,7 @@ class _Recogniser:
 
         self.cond: list[tuple[P, P, bool]] = []      # grid strokes: (a, b, surely a wire)
         self.leads: list[tuple[P, P]] = []           # (end on the grid, end on a body)
-        self.art: list[Stroke] = []
+        self.art: list[Stroke] = list(self.thick_boxes)
         refs = [t.center for t in self.texts if REF.fullmatch(t.text)]
         for s in lines:
             sure = self.wire_color is not None and s.color == self.wire_color
@@ -521,7 +542,7 @@ class _Recogniser:
                     and sum(inside(p, s.box) for p in refs) > 1:
                 self.out.graphics.append(s)                    # three sides around a section of the sheet
                 continue
-            if s.width > 2.2 * max(normal, 0.05) and not sure:
+            if s.width > 2.2 * max(normal, 0.05) and not sure and id(s) not in rails:
                 long = max(s.box[2] - s.box[0], s.box[3] - s.box[1])
                 if long > 40 * g or (long > 6 * g and all(self.on_grid(p) for p in s.points)):
                     self.out.graphics.append(s)                # a bus, or a divider between sections of the sheet
@@ -663,23 +684,85 @@ class _Recogniser:
                             todo.append(q)
         self.wired |= {(round(p[0], 2), round(p[1], 2)) for p in seen}
 
+    def _entries_apart(self, slanted: list[Stroke], lines: list[Stroke]) -> list[Stroke]:
+        """A bus entry printed in one stroke with its wire, cut from it where the wire begins."""
+        widths = Counter(round(s.width, 2) for s in lines)
+        usual = max(widths.most_common(1)[0][0], 0.05) if widths else 0.0
+        thick = [s for s in lines if s.width > 2.2 * usual]
+        trunk = SegIndex([q for s in thick for q in zip(s.points, s.points[1:])])
+        reach = 0.1 + max((s.width for s in thick), default=0) / 2
+        out = []
+        for s in slanted:
+            for turn in (False, True):
+                if not thick or s.width > 2.2 * usual:
+                    break
+                own = [p for k, p in enumerate(s.points) if not k or math.dist(p, s.points[k - 1]) > 0.02]     # some print a point twice
+                pts = own[::-1] if turn else own
+                if len(pts) < 2:
+                    break
+                (ax, ay), (bx, by) = pts[:2]
+                if 0.3 < min(abs(ax - bx), abs(ay - by)) and math.dist(*pts[:2]) < 6 \
+                        and any(seg_dist(pts[0], *q) < reach for q in trunk.near(pts[0], reach)):
+                    s = replace(s, points=pts)
+                    if len(pts) == 2:
+                        break
+                    out.append(replace(s, points=pts[:2]))
+                    s = replace(s, points=pts[1:])
+            out.append(s)
+        return out
+
+    def _thick_groups(self, bold: list[Stroke]) -> list[list[Stroke]]:
+        """Thick lines that go on into one another."""
+        sets = _Sets(len(bold))
+        for i, s in enumerate(bold):
+            for j in range(i + 1, len(bold)):
+                r = bold[j]
+                near = 0.1 * self.g + max(s.width, r.width) / 2
+                if box_gap(s.box, r.box) < near and (any(stroke_dist(p, r) < near for p in (s.points[0], s.points[-1])) or
+                                                     any(stroke_dist(p, s) < near for p in (r.points[0], r.points[-1]))):
+                    sets.join(i, j)
+        return [[bold[i] for i in group] for group in sets.groups()]
+
+    def _rails(self, bold: list[Stroke], lines: list[Stroke], centres: list[P]) -> set[int]:
+        """The ids of the thick lines that are supply wires, drawn thick for their current, and no buses: no bus's
+        name by them, no slanted entry on them, and what meets them does so end to end or at a junction dot."""
+        g, rails = self.g, set()
+        if not bold:
+            return rails
+        thick = {id(s) for s in bold}
+        thin = [s for s in lines if id(s) not in thick and len(s.points) > 1]
+        for trunk in self._thick_groups(bold):
+            reach = 0.1 * g + max(s.width for s in trunk) / 2
+            box = bounds(trunk)
+            on = [(p, s) for s in thin if box_gap(s.box, box) < reach for p in (s.points[0], s.points[-1])
+                  if any(stroke_dist(p, b) < reach for b in trunk)]
+            dots = [d for d in centres if box_dist(d, box) < reach and any(stroke_dist(d, b) < reach for b in trunk)]
+            ends = [p for s in trunk for p in (s.points[0], s.points[-1])]
+            if not all(straight(s) for s in trunk) or any(
+                    not straight(s) and self.wire_color in (None, s.color) and len(s.points) == 2 for _, s in on):
+                continue
+            if any(bus_name(t.text) and min(box_gap(t.box, s.box) for s in trunk) < 1.5 * g for t in self.texts):
+                continue
+            met = {self.snap(q) for q in ends for p, _ in on if math.dist(p, q) < reach}
+            if (dots or len(met) > 1 or on and self.wire_color is not None) and all(any(math.dist(p, q) < 2 * reach for q in dots + ends) for p, _ in on):
+                rails |= {id(s) for s in trunk}
+        return rails
+
     def _draw_buses(self, bold: list[Stroke], slim: list[Stroke], lines: list[Stroke], least: int):
         """Make buses of the thick lines that carry a bus's name (DATA[0:31]) or have `least` entries: short
         slanted lines from them to a wire's end. Returns the strokes that are left, and the ids of those taken."""
         g, taken = self.g, set()
         tips = [p for s in lines if not any(s is b for b in bold) for p in (s.points[0], s.points[-1])]
-        sets = _Sets(len(bold))
-        for i, s in enumerate(bold):
-            for j in range(i + 1, len(bold)):
-                r = bold[j]
-                near = 0.1 * g + max(s.width, r.width) / 2
-                if box_gap(s.box, r.box) < near and (any(stroke_dist(p, r) < near for p in (s.points[0], s.points[-1])) or
-                                                     any(stroke_dist(p, s) < near for p in (r.points[0], r.points[-1]))):
-                    sets.join(i, j)
-        for group in sets.groups():
-            trunk = [bold[i] for i in group]
+        for trunk in self._thick_groups(bold):
             if max(max(s.box[2] - s.box[0], s.box[3] - s.box[1]) for s in trunk) < 3 * g:
                 continue                                       # a symbol's thick marks
+            x0, y0, x1, y1 = bounds(trunk)
+            corners = Counter(self.snap(p) for s in trunk for p in (s.points[0], s.points[-1]))
+            if min(x1 - x0, y1 - y0) > g and all(straight(s) for s in trunk) and len(corners) == 4 \
+                    and set(corners) == {self.snap(p) for p in ((x0, y0), (x1, y0), (x0, y1), (x1, y1))}:
+                self.thick_boxes.append(Stroke([(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)], trunk[0].width, trunk[0].color))
+                taken |= {id(s) for s in trunk}                # a part's box in thick lines
+                continue
             reach = 0.1 * g + max(s.width for s in trunk) / 2
             entries = []
             for s in slim:
@@ -772,6 +855,40 @@ class _Recogniser:
                 out.append(s)
         return out, list(cut.values())
 
+    def _plates_before_arcs(self, lines: list[Stroke], art: list[Stroke]) -> dict[int, Stroke]:
+        """The straight plates of capacitors whose other plate is an arc, when they lie on the grid as wires do: a
+        line comes to the middle from outside, none to the ends, and an arc as long (whole or in halves) bulges
+        towards it from the other side."""
+        g, eps = self.g, 0.1 * self.g
+        arcs = [s for s in art if len(s.points) > 4 and not s.closed and not s.filled]
+        flat = [s for s in lines if len(s.points) == 2]
+        found = {}
+        for s in flat if arcs else ():
+            a, b = s.points
+            length = math.dist(a, b)
+            if not 0.8 * g < length < 5 * g:
+                continue
+            m = (a[0] + b[0]) / 2, (a[1] + b[1]) / 2
+            u = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+            others = [(p, q) for o in flat if o is not s for p, q in (o.points, o.points[::-1])]
+            if any(min(math.dist(p, a), math.dist(p, b)) < eps for p, _ in others):
+                continue
+            for way in (1, -1):
+                n = -u[1] * way, u[0] * way
+                if not any(math.dist(p, m) < eps and (q[0] - p[0]) * n[0] + (q[1] - p[1]) * n[1] < -0.95 * math.dist(p, q) < 0
+                           for p, q in others):
+                    continue
+                pts = []                                       # (along the plate from its middle, away from it)
+                for o in arcs:
+                    own = [((p[0] - m[0]) * u[0] + (p[1] - m[1]) * u[1], (p[0] - m[0]) * n[0] + (p[1] - m[1]) * n[1]) for p in o.points]
+                    if all(abs(x) < 0.6 * length and eps < y < min(2.2 * g, 0.7 * length) for x, y in own):
+                        pts += own
+                if pts and min(x for x, _ in pts) < -0.4 * length and max(x for x, _ in pts) > 0.4 * length:
+                    near, left, right = min(pts, key=lambda p: p[1]), min(pts), max(pts)
+                    if abs(near[0]) < 0.15 * length and min(left[1], right[1]) > near[1] + 0.05 * length:
+                        found[id(s)] = s
+        return found
+
     def _pentagons(self) -> None:
         """A port's outline drawn line by line, two slanted lines from its tip and three straight ones back
         round, becomes one closed outline: its straight lines, on the grid, would read as wires."""
@@ -788,11 +905,25 @@ class _Recogniser:
                 slant.append((s.points, k))
         gone, made = set(), []
 
-        def onward(p, used):
-            """The one short straight line that goes on from p: (its other end, its key)."""
-            hits = [(q if math.dist(o, p) < eps else o, key) for (o, q), key in flat
-                    if key not in used and min(math.dist(o, p), math.dist(q, p)) < eps]
-            return hits[0] if len(hits) == 1 else None
+        def back(p, way):
+            """The short straight lines from p that lead away from the tip: [(other end, key)]."""
+            out = []
+            for (o, q), key in flat:
+                for u, v in ((o, q), (q, o)):
+                    n = math.dist(u, v)
+                    if math.dist(u, p) < eps and n > eps and \
+                            (v[0] - u[0]) * way[0] + (v[1] - u[1]) * way[1] > 0.98 * n * math.hypot(*way):
+                        out.append((v, key))
+            return out
+
+        def closing(p, q):
+            """The lines from p to q: one, or two that meet on the way, where a wire comes to the port's back."""
+            n = math.dist(p, q)
+            on = [(u, v, key) for (u, v), key in flat if math.dist(u, v) < n + eps and seg_dist(u, p, q) < eps and seg_dist(v, p, q) < eps]
+            whole = [[key] for u, v, key in on if math.dist(u, v) > n - eps]
+            return whole or [[one, two] for i, (a, b, one) in enumerate(on) for c, d, two in on[i + 1:]
+                             if abs(math.dist(a, b) + math.dist(c, d) - n) < eps
+                             and min(math.dist(v, p) for v in (a, b, c, d)) < eps > min(math.dist(v, q) for v in (a, b, c, d))]
 
         for i, (s, k) in enumerate(slant):
             for r, j in slant[i + 1:]:
@@ -805,15 +936,20 @@ class _Recogniser:
                 tip, a, b = pair
                 if abs(math.dist(a, tip) - math.dist(b, tip)) > eps:
                     continue
-                one, two = onward(a, gone), onward(b, gone)
-                if not one or not two or one[1] == two[1]:
+                # ports stacked against one another share a side: a line may serve two of them
+                way = (a[0] + b[0]) / 2 - tip[0], (a[1] + b[1]) / 2 - tip[1]
+                found = [(one, two, keys) for one in back(a, way) for two in back(b, way) if one[1] != two[1]
+                         for keys in closing(one[0], two[0])]
+                if not found:
                     continue
-                back = onward(one[0], gone | {one[1]})
-                if not back or math.dist(back[0], two[0]) > eps or \
-                        any(math.dist(d, q) < eps for d in dots for q in (a, b, one[0], two[0])):
+                one, two, end = min(found, key=lambda v: math.dist(a, v[0][0]))
+                if any(math.dist(d, q) < eps for d in dots for q in (a, b, one[0], two[0])):
                     continue
-                gone |= {("a", k), ("a", j), one[1], two[1], back[1]}
+                gone |= {("a", k), ("a", j), one[1], two[1], *end}
                 made.append(Stroke([tip, a, one[0], two[0], b, tip]))
+        # stacked ports print the side they share twice: the second copy is no wire
+        sides = [side for s in made for side in zip(s.points, s.points[1:])]
+        gone |= {key for (a, b), key in flat if any(seg_dist(a, *v) < eps and seg_dist(b, *v) < eps for v in sides)}
         self.cond = [v for k, v in enumerate(self.cond) if ("c", k) not in gone]
         self.art = [v for k, v in enumerate(self.art) if ("a", k) not in gone] + made
 
@@ -845,7 +981,8 @@ class _Recogniser:
                     if k4 is None or any(len(at[v]) != 2 or v in dots for v in corners):
                         continue
                     box = bounds([Stroke([a, b, d, c])])
-                    if self.wire_color is None and sum(box_in(t.box, box) for t in self.texts) < 2:
+                    if self.wire_color is None and sum(box_in(t.box, box) for t in self.texts) < 2 \
+                            and sum(1 for t in self.texts if NUMBER.fullmatch(t.text) and self._edge_distance(t, box) < 3 * g) < 4:
                         continue                               # could as well be a loop of wire
                     gone |= {k, k2, k3, k4}
                     boxes.append(Stroke([a, b, d, c, a]))
@@ -1037,6 +1174,12 @@ class _Recogniser:
                 bars.append((*lead, s))
                 by_chance[id(s)] = lead
         ends = Counter(p for a, b, _ in self.cond for p in (a, b))
+        loose = {}                                             # as may a whole bar lie on it, touching nothing
+        for k, (a, b, sure) in enumerate(self.cond):
+            if not sure and ends[a] == ends[b] == 1 and math.dist(a, b) < 4 * g:
+                s = Stroke([a, b])
+                bars.append((a, b, s))
+                loose[id(s)] = k
         used: set[int] = set()
         drop = set()
         tops = [(a, b, k) for k, (a, b, sure) in enumerate(self.cond) if not sure]
@@ -1074,6 +1217,7 @@ class _Recogniser:
                 continue
             art = [Stroke([a, b])] + [r[2] for r in side]
             used |= {id(s) for s in art}
+            drop |= {loose[id(s)] for s in art if id(s) in loose}
             if k >= 0:
                 drop.add(k)
             else:
@@ -1723,6 +1867,9 @@ class _Recogniser:
         ats = {pin.at for pin in body.pins}
         if len(ats) < 2 or len(ats) != len(body.pins) or len(body.pins) > 16:
             return [body]
+        if body.kind in ("R", "C", "L") and any(box_gap(self.texts[i].box, body.box) < 2.3 * g for i in self._free(
+                lambda t: re.fullmatch(body.kind + r"\d{1,4}[A-Z]?", t.text))):
+            return [body]                                      # the plates of C109, not two supply bars
         # each stroke belongs to the contact it touches; strokes touching none follow the strokes they touch
         owner: list[int | None] = []
         for st in body.art:
@@ -1799,14 +1946,17 @@ class _Recogniser:
             n = math.hypot(dx, dy)
             if n < 0.1 * g:
                 return [body]
+            # a port's name can stand off its flat back by up to the port's own length
+            reach = max(2.3 * g, max(q.box[2] - q.box[0], q.box[3] - q.box[1])) if self._pointed(q) else 2.3 * g
             for i in self._free(lambda t: len(t.text) > 1 and not t.text[0].isdigit() and " " not in t.text
-                                and not FOOTPRINT.fullmatch(t.text) and not REF.fullmatch(t.text)):
+                                and not FOOTPRINT.fullmatch(t.text)
+                                and (not REF.fullmatch(t.text) or self._port_like_others(q))):
                 t = self.texts[i]
                 gap = box_gap(t.box, q.box)
                 c = t.center
                 ahead = ((c[0] - at[0]) * dx + (c[1] - at[1]) * dy) / n
                 off = abs((c[0] - at[0]) * dy - (c[1] - at[1]) * dx) / n
-                if gap <= 2.3 * g and ahead > 0 and off < 0.9 * g:
+                if gap <= reach and ahead > 0 and off < 0.9 * g:
                     costs.append((off + 0.2 * gap, k, i))
         taken, chosen = set(), {}
         for _, k, i in sorted(costs):
@@ -1882,6 +2032,8 @@ class _Recogniser:
         x0, y0, x1, y1 = part.box
         if max(x1 - x0, y1 - y0) > 40 * g:
             return None
+        if self._numbered_pin(part):
+            return None
         near = []
         field = self._field_paint()
         arrow = self._points_away(part)
@@ -1914,23 +2066,35 @@ class _Recogniser:
             return None
         return i
 
+    def _numbered_pin(self, part: Part) -> bool:
+        """Its one pin's number is printed along the pin and a designator beside it: a part (a mounting hole,
+        a test point), whose value is no net's name. Supply symbols print neither."""
+        g, pin = self.g, part.pins[0]
+        if len({q.at for q in part.pins}) != 1 or math.dist(pin.at, pin.inner) < 0.5 * g:
+            return False
+        mid = (pin.at[0] + pin.inner[0]) / 2, (pin.at[1] + pin.inner[1]) / 2
+        return any(box_gap(self.texts[i].box, (*mid, *mid)) < 0.5 * g for i in self._free(lambda t: t.text == "1")) \
+            and any(box_gap(self.texts[i].box, part.box) < 2.3 * g for i in self._free(lambda t: REF.fullmatch(t.text)))
+
     def _port_like_others(self, part: Part) -> bool:
         """An outline with one pointed end, drawn just so round other names on the page that read like no
         designator: a port, so the name beside it (DQM0, NSCS0) is a net's too."""
         def size(p):
-            return tuple(sorted((round(p.box[2] - p.box[0], 1), round(p.box[3] - p.box[1], 1))))
-
-        def pointed(p):
-            return len(p.art) == 1 and p.art[0].closed and not p.art[0].curved and len(p.art[0].points) == 6 \
-                and len({q.at for q in p.pins}) == 1 and any(math.dist(p.pins[0].inner, q) < 0.2 * self.g for q in p.art[0].points)
+            return sorted((p.box[2] - p.box[0], p.box[3] - p.box[1]))
 
         if not hasattr(self, "_ports"):
-            self._ports = Counter()
+            self._ports = []
             for p in self.bodies:
-                if pointed(p):
+                if self._pointed(p):
                     near = [t.text for t in self.texts if box_gap(t.box, p.box) < 2.3 * self.g]
-                    self._ports[size(p)] += bool(near) and not any(REF.fullmatch(t) for t in near)
-        return pointed(part) and self._ports[size(part)] >= 2
+                    if near and not any(REF.fullmatch(t) for t in near):
+                        self._ports.append(size(p))
+        return self._pointed(part) and sum(math.dist(size(part), s) < 0.1 * self.g for s in self._ports) >= 2
+
+    def _pointed(self, p: Part) -> bool:
+        """One outline of five sides with its contact at the point or the back: a port."""
+        return len(p.art) == 1 and p.art[0].closed and not p.art[0].curved and len(p.art[0].points) == 6 \
+            and len({q.at for q in p.pins}) == 1 and stroke_dist(p.pins[0].inner, p.art[0]) < 0.2 * self.g
 
     def _beyond_tip(self, part: Part, shaped: bool = False) -> int | None:
         """A supply or ground symbol's name, printed on its axis past the tip, further than a name usually
@@ -1989,8 +2153,10 @@ class _Recogniser:
                     continue
                 prefix = re.match(r"[A-Z]+", t.text).group()
                 score = doubt[i] + d + (3 if len(t.text) - len(prefix) > 3 else 0) + 0.15 * box_dist(t.center, body.box) / g
-                if any(box_dist(t.center, bounds([Stroke([pin.at, pin.inner])])) < 0.9 * g
-                       for pin in body.pins if pin.at != pin.inner):
+                # beside a pin stands a pin's or a net's name; but C148 over a capacitor's lead is that capacitor's
+                if not (body.kind in ("R", "C", "L") and prefix == body.kind) and \
+                        any(box_dist(t.center, bounds([Stroke([pin.at, pin.inner])])) < 0.9 * g
+                            for pin in body.pins if pin.at != pin.inner):
                     score += 3
                 if len(body.pins) == 1 and prefix not in ("AE", "ANT", "E", "H", "J", "MP", "P", "TP", "W", "X"):
                     score += 4
@@ -2175,14 +2341,19 @@ class _Recogniser:
         return False
 
     def labels(self) -> None:
+        bodies = [b.box for b in self.bodies if b.art] + [s.box for s in self.out.graphics if s.closed]
+        figures = Counter(self.texts[i].text for i in self._free(lambda t: t.text.isdigit()))
         for i in self._free(lambda t: " " not in t.text and t.color not in self.not_labels
                             and not FOOTPRINT.fullmatch(t.text)
+                            and not PART_VALUE.fullmatch(t.text)
                             and not re.fullmatch(r".*:|<.*>", t.text)):              # a title block's TITLE: <TITLE>
             t = self.texts[i]
             hit = self._on_wire(t)
             # Altium names nets by bare numbers on wires; a pin's number on a lead read as a wire is none:
-            # taken as a name, it would join every pin 1 on the page
-            if hit and t.text.isdigit() and self._into_a_body(hit[2]):
+            # taken as a name, it would join every pin 1 on the page. In black only, it has to stand clear of the
+            # parts and be there twice, at both ends of a net
+            if hit and t.text.isdigit() and (self._into_a_body(hit[2]) or self.wire_color is None and (
+                    figures[t.text] < 2 or any(box_gap(t.box, box) < 1.5 * self.g for box in bodies))):
                 continue
             if hit:
                 self.used.add(i)
@@ -2323,7 +2494,8 @@ def netlist(circuits: list[Circuit], refs: dict[int, str], shared: set[str] | No
 def _through_crossings(wires, dots, keep, g) -> list:
     """Two straight wires crossing with no dot are two nets. Printed in pieces, their pieces end at the
     crossing, four ends at one point, which reads as a junction and which KiCad would join: each wire's
-    two pieces there are made one, through the crossing. A dot, a pin or a name at the point keeps it."""
+    two pieces there are made one, through the crossing. A dot, a pin or a name at the point keeps it. So
+    are the two pieces of one that crosses another printed whole."""
     tol = 0.02 * g
     live = dict(enumerate(tuple(w) for w in wires))
     at = defaultdict(set)
@@ -2331,8 +2503,22 @@ def _through_crossings(wires, dots, keep, g) -> list:
         at[a].add(k)
         at[b].add(k)
     nxt = len(live)
+    whole = SegIndex([tuple(w) for w in wires])
     for p in list(at):
         ks = at[p]
+        if len(ks) == 2 and p not in dots and p not in keep:
+            q1, q2 = (live[k][live[k][0] == p] for k in ks)
+            if seg_dist(p, q1, q2) < tol and min(math.dist(p, q1), math.dist(p, q2)) > tol and any(
+                    p not in (a, b) and seg_dist(p, a, b) < tol and seg_dist(q1, a, b) > tol < seg_dist(q2, a, b)
+                    for a, b in whole.near(p, tol)):
+                for k in list(ks):
+                    for e in live.pop(k):
+                        at[e].discard(k)
+                live[nxt] = (q1, q2)
+                at[q1].add(nxt)
+                at[q2].add(nxt)
+                nxt += 1
+            continue
         if len(ks) != 4 or p in dots or p in keep:
             continue
         side = {}
