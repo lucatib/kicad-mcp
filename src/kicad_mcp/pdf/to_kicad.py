@@ -282,6 +282,17 @@ class SheetWriter:
                              make("uuid", u("j", p))))
         for p in sorted(set(c.no_connects)):
             body.append(make("no_connect", make("at", *frame.grid(p)), make("uuid", u("nc", p))))
+        for a, b in c.buses:
+            body.append(make("bus", _pts([frame.grid(a), frame.grid(b)]), _stroke(), make("uuid", u("bus", a, b))))
+        for a, b in c.bus_entries:
+            (x, y), (x2, y2) = frame.grid(a), frame.grid(b)
+            body.append(make("bus_entry", make("at", x, y), make("size", round(x2 - x, 4), round(y2 - y, 4)), _stroke(),
+                             make("uuid", u("entry", a, b))))
+        for name, at, t in c.bus_names:
+            angle = t.angle if t.angle in (0, 90) else 0
+            body.append(make("label", name, make("at", *frame.grid(at), angle),
+                             make("effects", _font_node(frame.size(t.size), t.paint), [Sym("justify"), Sym("left")]),
+                             make("uuid", u("busname", name, at))))
         for part in c.parts:
             ref = refs[id(part)]
             base, unit = kicad_ref(ref)

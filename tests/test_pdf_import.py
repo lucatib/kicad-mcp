@@ -1413,7 +1413,7 @@ def test_a_thick_line_in_the_wires_colour_is_a_bus(tmp_path):
     c = _circuit_from(d, tmp_path)
     ends = {round((p[0] - c.origin[0]) / c.grid - round((c.wires[0][0][0] - c.origin[0]) / c.grid)) for w in c.wires for p in w}
     assert max(ends) - min(ends) == 49                         # x = 2 to 51: neither the bus nor its entries
-    assert len(c.graphics) == 3
+    assert len(c.buses) == 1 and len(c.bus_entries) == 2 and not c.graphics
 
 
 def test_wires_take_the_colour_the_dots_sit_on(tmp_path):
@@ -1477,6 +1477,115 @@ def test_resistors_stacked_beside_a_ground_bar_come_apart():
     parts, rest = a._apart_boxes(recognise.Part([box(0), box(1), bar], [*pins, ground]))
     assert [p.kind for p in parts] == ["R", "R"] and all(len(p.pins) == 2 for p in parts)
     assert rest.art == [bar] and rest.pins == [ground]
+
+
+def test_pins_that_enter_a_valves_envelope_stay_pins():
+    a = recognise._Recogniser(reader.Page(1, 100, 100))
+    a.g, a.x0, a.y0, a.wire_color = 1, 0, 0, (0, 1, 0)
+    a.out = recognise.Circuit(a.page, 1)
+    a.dots, a.ladders, a.leads = set(), [], []
+    a.art = [reader.Stroke([(-3, 3), (0, 5), (3, 3)]), reader.Stroke([(-1, 4), (0, 3.5), (1, 4)])]     # envelope, heater
+    a.cond = [((x, 4), (x, 8), False) for x in (-1, 1)] + [((-1, 8), (1, 8), True)]
+    a.pins_by_colour()
+    assert set(a.pins) == {((-1, 8), (-1, 4)), ((1, 8), (1, 4))}
+
+
+def black_capacitors(shift: float = 0.0) -> Drawing:
+    """A row of capacitors between two rails, in black only: plates on the grid, touching their neighbours', and
+    much thinner than the wires, whose first piece lies over the capacitor's pin."""
+    d = Drawing()
+    thick, hair = 0.1, 0.01
+    xs = [10 + shift + 2 * k for k in range(5)]
+    for y in (5 + shift, 12 + shift):
+        d.line((xs[0], y), (xs[-1], y), width=thick)
+    for x in xs:
+        for rail, plate, way in ((5 + shift, 8 + shift, -1), (12 + shift, 9 + shift, 1)):
+            d.line((x - 1, plate), (x + 1, plate), width=hair)
+            d.line((x, plate), (x, plate + 1.5 * way), width=thick)          # the pin, and more than it
+            d.line((x, plate + way), (x, rail), width=thick)
+        if x not in (xs[0], xs[-1]):
+            d.dot(x, 5 + shift, r=0.1)
+            d.dot(x, 12 + shift, r=0.1)
+        d.text(x + 0.2, 10.4 + shift, f"C{int(x)}", size=0.5)
+    for y in range(18, 36):                                    # the rest of the sheet, on the grid
+        for x in range(4, 50):
+            d.line((x, y), (x + 1, y), width=thick)
+        d.line((4, y), (4, y + 1), width=thick)
+    return d
+
+
+@pytest.mark.parametrize("shift", [0.0, 0.3])
+def test_capacitors_with_hairline_plates_on_or_off_the_grid(tmp_path, shift):
+    c = _circuit_from(black_capacitors(shift), tmp_path)
+    caps = [p for p in c.parts if p.ref.startswith("C")]
+    assert len(caps) == 5 and all(p.kind == "C" and len(p.pins) == 2 for p in caps)
+    nets = recognise.netlist([c], {id(p): p.ref for p in c.parts})
+    rails = [pins for pins in nets.values() if len(pins) == 5]
+    assert len(rails) == 2 and all({r for r, _ in pins} == {p.ref for p in caps} for pins in rails)
+
+
+@pytest.mark.parametrize("text,name", [("DATA[0:31]", "DATA[0..31]"), ("DB[15..0]", "DB[0..15]"), ("A(0..7)", "A[0..7]"),
+                                       ("D0", None), ("X[3]", None), ("R[4:4]", None)])
+def test_bus_names_as_kicad_writes_them(text, name):
+    assert recognise.bus_name(text) == name
+
+
+def test_a_port_may_be_called_like_a_designator(tmp_path):
+    """Among ports of one shape, DQM0 beside one is a net's name; the wire reaches a port that is off the grid."""
+    d = regulator()
+    for k, name in enumerate(("CLK", "RAS", "CAS", "DQM0")):
+        y, x = 5 + 5 * k, 50.4 if name == "RAS" else 50
+        d.wire((40, y), (45, y))
+        d.line((45, y), (x, y))
+        d.line((x, y), (x + 1, y - 1), (x + 4, y - 1), (x + 4, y + 1), (x + 1, y + 1), close=True)
+        d.text(x + 4.6, y + 0.3, name)
+    c = _circuit_from(d, tmp_path)
+    ports = {n.name: n.at for n in c.names if n.name in ("CLK", "RAS", "CAS", "DQM0")}
+    assert len(ports) == 4 and not any(p.ref == "DQM0" for p in c.parts)
+    assert all(any(at in w for w in c.wires) for at in ports.values())
+    assert max(at[0] for at in ports.values()) - min(at[0] for at in ports.values()) < 0.1
+
+
+def test_a_supply_with_a_number_is_no_designator_and_a_title_block_names_no_net(tmp_path):
+    d = regulator()
+    d.wire((50, 8), (50, 12))
+    d.rect(49.5, 7, 50.5, 8)
+    d.text(48.5, 6.7, "VDD33")
+    d.wire((40, 20), (50, 20))
+    d.text(42, 19.8, "TITLE:")
+    c = _circuit_from(d, tmp_path)
+    assert "VDD33" in {n.name for n in c.names} and not any(p.ref == "VDD33" for p in c.parts)
+    assert "TITLE:" not in {n.name for n in c.names}
+
+
+def black_bus() -> Drawing:
+    d = regulator()
+    d.line((50, 3), (50, 20), width=0.3)
+    d.text(50.3, 3.5, "DATA[0:3]")
+    for k in range(4):
+        d.line((51, 6 + 3 * k), (56, 6 + 3 * k))
+        d.line((50, 5 + 3 * k), (51, 6 + 3 * k))
+        d.text(52, 5.8 + 3 * k, f"DATA{k}")
+    return d
+
+
+def test_a_bus_in_a_black_drawing_keeps_its_name_and_entries(tmp_path):
+    c = _circuit_from(black_bus(), tmp_path)
+    assert [n for n, *_ in c.bus_names] == ["DATA[0..3]"]
+    assert len(c.buses) == 1 and len(c.bus_entries) == 4
+    assert {n.name for n in c.names} >= {"DATA0", "DATA1", "DATA2", "DATA3"} and not any("[" in n.name for n in c.names)
+
+
+@pytest.mark.slow  # kicad-cli runs: run with -m slow
+def test_a_bus_is_one_in_kicad_too(install, tmp_path):
+    from kicad_mcp.pdf import importer
+    p = tmp_path / "bus.pdf"
+    p.write_bytes(black_bus().pdf())
+    report = importer.convert(install, p, tmp_path / "out")
+    assert report["aligned"], report["netlist_check"]
+    sheet = (tmp_path / "out" / "bus.kicad_sch").read_text(encoding="utf-8")
+    assert "DATA[0..3]" in sheet and sheet.count("(bus_entry") == 4 and "(bus\n" in sheet.replace("(bus (", "(bus\n(")
+    assert not any(v["type"].startswith("bus_") or v["type"] == "net_not_bus_member" for v in report["erc"]["by_type"])
 
 
 def test_the_colour_of_values_tells_them_from_net_names():

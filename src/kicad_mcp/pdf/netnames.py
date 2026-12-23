@@ -61,6 +61,15 @@ def free_point(wires, pins, near: P, others, grid: float) -> P:
     return min(spots, key=lambda q: math.dist(q, near))
 
 
+def open_end(wires, pins, near: P, others, tol: float) -> P | None:
+    """The end of the net's wires nearest to `near` that meets nothing: a label there closes it for KiCad's ERC."""
+    ends = [q for k, w in enumerate(wires) for q in w
+            if not any(math.dist(q, p) < tol for p in pins)
+            and not any(seg_dist(q, *o) < tol for j, o in enumerate(wires) if j != k)
+            and not any(seg_dist(q, *o) < tol for o in others)]
+    return min(ends, key=lambda q: (math.dist(q, near), q), default=None)
+
+
 def outward(at: P, wires) -> int:
     """A label points away from the wire it ends; along a wire it lies over it."""
     ending = [w for w in wires if at in w]

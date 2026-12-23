@@ -276,10 +276,12 @@ class _Sheet:
                   for s in net.segments for a, b in s.wires]
 
         def label(at, wires, pins, size=None):
-            at = netnames.free_point(wires, pins, at, others, GRID)
+            # an open wire end is where KiCad's ERC wants the name; its text runs back over the wire
+            end = netnames.open_end(wires, [*pins, *named], at, others, TOL)
+            at = end or netnames.free_point(wires, pins, at, others, GRID)
             if at not in named:
                 named.add(at)
-                self.names.append(NetName(net.name, at, "label", netnames.outward(at, wires),
+                self.names.append(NetName(net.name, at, "label", (netnames.outward(at, wires) + (180 if end else 0)) % 360,
                                           text=_text(net.name, at, size, 0, False) if size else None))
 
         named = {n.at for n in self.names if n.kind == "power" and n.name == net.name and n.at in pins}

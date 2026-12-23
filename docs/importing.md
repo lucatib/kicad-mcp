@@ -12,7 +12,8 @@ strokes on that grid are wires and pins, anything else is symbol drawing, and
 where the PDF is coloured the wires' colour settles it. Designators, values,
 pin numbers and names come from the text beside each part; ground and supply
 symbols, ports and labels name nets; junction dots and no-connect crosses are
-kept. Each part becomes a project-library symbol drawn as the PDF drew it, at
+kept. A thick line with a bus's name (`DATA[0:31]`) or with slanted entries
+becomes a KiCad bus, `DATA[0..31]`, with its entries. Each part becomes a project-library symbol drawn as the PDF drew it, at
 its place, with the wiring moved onto KiCad's 1.27 mm grid. KiCad's netlist of
 the result is compared with the netlist read from the page (which proves the
 writing, not the reading), and `to_review` lists what was uncertain: guessed
