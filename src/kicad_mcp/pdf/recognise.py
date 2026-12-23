@@ -353,6 +353,8 @@ def recognise_pages(pages: list[Page]) -> list[Circuit | None]:
 
 
 class _Recogniser:
+
+    wire_color: tuple | None = None                            # None: no colour tells the wires
     def __init__(self, page: Page, wire_color: tuple | None = None, grid: tuple[float, float, float] | None = None):
         self.given = grid                       # (pitch, x0, y0) when it is known
         self.page = page
@@ -2271,7 +2273,7 @@ class _Recogniser:
             self.not_labels |= {c for c, _ in plain.most_common(1)}
         parts = [b for b in self.bodies if b.ref]
         likely = {i for i, v in self.doubt.items() if v < 3}       # still free: a part number such as "CN3165"
-        free = self._free(lambda t: len(t.text) > 1)
+        free = self._free(lambda t: len(t.text) > 1 or t.text == "0")
         cost = np.full((len(parts), len(free)), np.inf)
         for r, p in enumerate(parts):
             rt = p.ref_at
@@ -2288,7 +2290,10 @@ class _Recogniser:
                 if FOOTPRINT.fullmatch(t.text) or min(d, dr) > 3 or (not aligned and d > 2.5 and dr > 1.5):
                     continue
                 # a text right under the designator is its value even when a pin of a neighbour ends beside it
-                if self.field_color != t.color and self._on_wire(t, tips=not (aligned and dr < 1)):
+                # and so is a resistor's 100 printed at its end, over the wire, in the designator's colour
+                own = self.wire_color not in (None, t.color) and t.color == rt.color and p.ref[0] in "RCL" \
+                    and len(p.pins) == 2 and d < 0.5 and QUANTITY.fullmatch(t.text)
+                if self.field_color != t.color and not own and self._on_wire(t, tips=not (aligned and dr < 1)):
                     continue
                 cost[r, c] = min(d, dr) + (0 if aligned else 2) + 0.2 * min(dr, 6) + (3 if i in likely else 0)
         for r, c in assign(cost):
@@ -2342,7 +2347,6 @@ class _Recogniser:
 
     def labels(self) -> None:
         bodies = [b.box for b in self.bodies if b.art] + [s.box for s in self.out.graphics if s.closed]
-        figures = Counter(self.texts[i].text for i in self._free(lambda t: t.text.isdigit()))
         for i in self._free(lambda t: " " not in t.text and t.color not in self.not_labels
                             and not FOOTPRINT.fullmatch(t.text)
                             and not PART_VALUE.fullmatch(t.text)
@@ -2350,14 +2354,52 @@ class _Recogniser:
             t = self.texts[i]
             hit = self._on_wire(t)
             # Altium names nets by bare numbers on wires; a pin's number on a lead read as a wire is none:
-            # taken as a name, it would join every pin 1 on the page. In black only, it has to stand clear of the
-            # parts and be there twice, at both ends of a net
-            if hit and t.text.isdigit() and (self._into_a_body(hit[2]) or self.wire_color is None and (
-                    figures[t.text] < 2 or any(box_gap(t.box, box) < 1.5 * self.g for box in bodies))):
+            # taken as a name, it would join every pin 1 on the page (in black only, _drop_pin_numbers looks again)
+            if hit and t.text.isdigit() and (self._into_a_body(hit[2]) or self.wire_color is None
+                                             and any(box_gap(t.box, box) < 1.5 * self.g for box in bodies)):
                 continue
             if hit:
                 self.used.add(i)
                 self.out.names.append(NetName(t.text, hit[1], "label", t.angle, [], t))
+
+    def _drop_pin_numbers(self) -> None:
+        """In black only, most numbers on wires are pins' numbers. One names a net where the wire it is on has no
+        other name and reaches one pin at most, and the net goes on at another wire with the same number."""
+        out, eps = self.out, 0.02 * self.g
+        if self.wire_color is not None or not any(n.name.isdigit() and n.kind == "label" for n in out.names):
+            return
+        wires = SegIndex(out.wires)
+        near = defaultdict(set)                                # wire -> the wires that meet it
+        for a, b in out.wires:
+            for p in (a, b):
+                for w in wires.near(p, eps):
+                    if w != (a, b) and seg_dist(p, *w) < eps:
+                        near[(a, b)].add(w)
+                        near[w].add((a, b))
+        for p in self.dots:
+            on = [w for w in wires.near(p, eps) if seg_dist(p, *w) < eps]
+            for w in on:
+                near[w].update(on)
+        stands = []
+        for n in out.names:
+            if not (n.name.isdigit() and n.kind == "label"):
+                continue
+            todo = [w for w in wires.near(n.at, eps) if seg_dist(n.at, *w) < eps]
+            net = set(todo)
+            while todo:
+                more = near[todo.pop()] - net
+                net |= more
+                todo += more
+
+            def on_it(p):
+                return math.dist(p, n.at) < eps or any(w in net and seg_dist(p, *w) < eps for w in wires.near(p, eps))
+
+            if not any(o is not n and o.name != n.name and on_it(o.at) for o in out.names) \
+                    and sum(on_it(q.at) for b in out.parts for q in b.pins) < 2:
+                stands.append(n)
+        twice = Counter(n.name for n in stands)
+        out.names = [n for n in out.names if not (n.name.isdigit() and n.kind == "label")
+                     or twice[n.name] > 1 and any(n is s for s in stands)]
 
     def finish(self) -> None:
         out, g = self.out, self.g
@@ -2372,6 +2414,7 @@ class _Recogniser:
                 continue
             out.graphics += body.art
         out.wires = sorted({tuple(sorted(w)) for w in self.wires if math.dist(*w) > 0.1 * g})
+        self._drop_pin_numbers()
         for pin in (p for b in out.parts for p in b.pins):     # a wire passes over the pin's end, with no dot: KiCad
             if pin.at in self.dots or not any(seg_dist(pin.at, *w) < 0.02 * g and pin.at not in w for w in out.wires):
                 continue                                       # would join them, so the pin takes in its own wire's start

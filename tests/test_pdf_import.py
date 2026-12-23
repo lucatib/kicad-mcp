@@ -847,6 +847,45 @@ def test_numbers_past_wired_pin_tips_name_nets(tmp_path):
     assert joined(c) == {frozenset({("J1", str(k)), ("U1", str(k))}) for k in range(1, 10)}
 
 
+def test_pin_numbers_on_named_or_whole_nets_name_nothing(tmp_path):
+    """The same page, but each wire runs from pin to pin or has a name already: its number is a pin's."""
+    d = numbered_net_labels()
+    for k, x in enumerate((4, 8, 12, 16)):                     # the pins 77 of four connectors
+        d.wire((x, 56), (x, 64))
+        d.rect(x - 0.4, 64, x + 0.4, 67)
+        d.wire((x, 67), (x, 70))
+        d.text(x + 0.7, 65.5, f"J{k + 11}")
+        d.text(x + 0.2, 59, "77", size=0.6, angle=90)
+        d.wire((x, 56), (x + 2, 56))
+        d.text(x + 0.6, 55.8, f"NET{k}", size=0.6)
+    c = _circuit_from(d, tmp_path)
+    assert not any(n.name == "77" for n in c.names)
+    assert {n.name for n in c.names} >= {"NET0", "NET1", "NET2", "NET3"} | {str(k) for k in range(11, 20)}
+
+
+def test_a_value_over_the_wire_at_a_resistors_end_joins_no_nets(tmp_path):
+    """No net label on the page tells the fields' colour: 100 stands on the wire like one, twice."""
+    d = Drawing()
+    for k, y in enumerate((6, 12)):
+        x0 = 10
+        d.wire((4, y), (x0, y), color=WIRE)
+        d.line((x0, y), (x0 + 1, y), color=(1, 0, 0))
+        zig = [(x0 + 1 + dx, y + dy) for dx, dy in ((0, 0), (1, -0.31), (2, 0.31), (3, 0))]
+        for a, b in zip(zig, zig[1:]):                         # a symbol the reader knows no kind for
+            d.line(a, b, color=BODY)
+        d.line((x0 + 4, y), (x0 + 5, y), color=(1, 0, 0))
+        d.wire((x0 + 5, y), (30, y), color=WIRE)
+        d.dot(4, y, color=WIRE)
+        d.dot(30, y, color=WIRE)
+        d.text(x0, y - 0.2, f"R{k + 1}")
+        d.text(x0 + 4, y - 0.2, "100")
+        for x in (4, 30):
+            d.wire((x, y), (x, y + 3), color=WIRE)
+    c = _circuit_from(d, tmp_path)
+    assert sorted((p.ref, p.value) for p in c.parts) == [("R1", "100"), ("R2", "100")]
+    assert not any(n.name == "100" for n in c.names)
+
+
 def test_a_level_capacitor_on_ground_does_not_short_it(tmp_path):
     p = tmp_path / "bw.pdf"
     p.write_bytes(level_cap_on_ground().pdf())
