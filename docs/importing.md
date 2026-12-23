@@ -18,13 +18,22 @@ its place, with the wiring moved onto KiCad's 1.27 mm grid. KiCad's netlist of
 the result is compared with the netlist read from the page (which proves the
 writing, not the reading), and `to_review` lists what was uncertain: guessed
 pin numbers, parts without a designator, unnamed ground symbols. Hidden pins
-and footprints are not in a PDF. Text extraction uses
+and footprints are not in a PDF.
+
+Some programs plot their lettering as short lines, so the PDF has no text. Then the
+strokes that make letters are told from the drawing and read by OCR (the `image`
+extra), all alike letters voting on what they are; wires and pins keep their exact
+lines. Such drawings often mark each pin's tip with a dot or a small cross and keep
+to no grid: the marks then tell parts from wires. The report lists the pages under
+`text_read_by_ocr_on_pages`; check their names and values.
+
+Text extraction uses
 [pdfminer.six](https://github.com/pdfminer/pdfminer.six) (MIT).
 
 ## Schematic images
 
 `import_image` (PNG, JPEG, BMP, TIFF, WebP) and `import_pdf_image` (scanned
-PDFs, and vector ones whose text was plotted as strokes) rebuild a project from
+PDFs) rebuild a project from
 a picture of a schematic. The picture is
 straightened, its text read by OCR (RapidOCR) and its lines traced into the
 strokes a vector PDF would hold, then read and written as `import_pdf` does.

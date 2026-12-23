@@ -1902,8 +1902,10 @@ def import_pdf(source: str, output_dir: str | None = None, project_name: str | N
     """Rebuild a KiCad project from a schematic PDF printed by any CAD program (Altium, KiCad, OrCAD, Eagle, ...). Works with KiCad closed.
 
     For when the PDF is all there is. It needs a vector PDF, as CAD programs
-    print them; a scanned page, or one whose text was plotted as strokes, is
-    left to import_pdf_image. The page's own grid is measured,
+    print them; a scanned page is left to import_pdf_image. Lettering plotted
+    as short lines is read by OCR (the image extra), listed in
+    `text_read_by_ocr_on_pages`: check those names and values; the wiring
+    stays exact. The page's own grid is measured,
     straight strokes on it are wires and pins, everything else is symbol
     drawing; colour, where the PDF has it, tells wires apart for certain.
     Parts get their designators, values, pin numbers and names from the text

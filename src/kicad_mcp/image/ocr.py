@@ -31,6 +31,12 @@ LINE_MM = 3.0           # a straight run at least this long is a line, not part 
 WORD = re.compile(r"\S+")
 
 
+def available() -> bool:
+    """Whether the image extra is installed."""
+    from importlib.util import find_spec
+    return find_spec("rapidocr_onnxruntime") is not None and find_spec("cv2") is not None
+
+
 @functools.cache
 def _engine():
     rapidocr = need("rapidocr_onnxruntime", "rapidocr-onnxruntime")

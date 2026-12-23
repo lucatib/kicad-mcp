@@ -28,10 +28,12 @@ from .realign import realign
 
 P = tuple[float, float]
 
-PREFIXES = set("ANT AE BAT BT CN CON CR C DS D E FB FD FID F G H IC IR JP J K LED LS L MOD MK MP M NT OSC PCB PS P Q RN "
-               "RP RT RV RR R SW S TP TR T U VR VD VT V W XTAL X Y ZD Z".split())
+PREFIXES = set("ANT AE BAT BT BZ CF CN CON CR C DS D E FB FD FID F G H IC IR JP J K LED LS L MOD MK MP M NT OSC PCB PS P Q RN "
+               "RP RT RV RR R SW S TP TR T U VR VD VT V W XTAL X XA XB XC XD XT Y ZD Z".split())
 REF = re.compile(r"(?!(?:V(?:CC|DD|SS|EE)|A?GND)\d)[A-Z]{1,4}\d{1,4}[A-Z]?")      # not VDD33, a supply
 QUANTITY = re.compile(r"(?i)(NC|DNP|DNI|[\d.,]+\s*(?:[pnuµμmkKMGR]?\s*(?:F|H|R|Ω|ohms?|Hz)?)(?:\d+)?(?:[/@,\s].*)?)")
+RAIL = re.compile(r"[+-]\d*V\w*|[+-]\d|\d+V\d*$|V(?:CC|DD|IN|BAT|REF)\w*$")
+CASES = {"0201", "0402", "0603", "0805", "1206", "1210", "1812", "2010", "2512"}         # sizes of chip parts, no values
 NUMBER = re.compile(r"[A-Z]{0,2}\d{1,3}|[A-Z]")
 
 
@@ -91,6 +93,7 @@ class Circuit:
     junctions: list[P] = field(default_factory=list)
     names: list[NetName] = field(default_factory=list)
     no_connects: list[P] = field(default_factory=list)
+    wires_by: str = ""    # what told the wires, when it was neither colour nor grid
     graphics: list[Stroke] = field(default_factory=list)
     notes: list[Text] = field(default_factory=list)
     warnings: list[dict] = field(default_factory=list)
@@ -130,6 +133,20 @@ class SegIndex:
         return [self.segments[k] for k in np.flatnonzero(hit)]
 
 
+class _Near:
+    """Points with a value each, for asking for the values of those less than `reach` from a point."""
+
+    def __init__(self, items, reach: float):
+        self.reach, self.cells = reach, defaultdict(list)
+        for p, value in items:
+            self.cells[math.floor(p[0] / reach), math.floor(p[1] / reach)].append((p, value))
+
+    def near(self, p: P) -> list:
+        x, y = math.floor(p[0] / self.reach), math.floor(p[1] / self.reach)
+        return [v for i in (x - 1, x, x + 1) for j in (y - 1, y, y + 1)
+                for q, v in self.cells.get((i, j), ()) if math.dist(p, q) < self.reach]
+
+
 def stroke_dist(p: P, s: Stroke) -> float:
     return min(seg_dist(p, a, b) for a, b in zip(s.points, s.points[1:]))
 
@@ -156,7 +173,7 @@ def bounds(strokes: list[Stroke]):
 
 
 # 10K, 0R, 4.7K, 2K2, 100NF, 10uF: printed over a wire it is still a part's value, and would join every such wire
-PART_VALUE = re.compile(r"(?i)\d+(?:\.\d+)?(?:[RK]\d*|M?OHM|KOHM|[UNPµ]F\d*|(?<=\d\d)[UNP]\d*|[MUNµ]H)(?:/\d+(?:\.\d+)?V|[,/]?\d+%)?")
+PART_VALUE = re.compile(r"(?i)(?:\d+-(?=\d+[UNPµ]F))?\d+(?:\.\d+)?(?:[RK]\d*|M?OHM|KOHM|[UNPµ]F\d*|(?<=\d\d)[UNP]\d*|[MUNµ]H)(?:/\d+(?:\.\d+)?V|[,/]?\d+%)?")
 BUS_NAME = re.compile(r"([^\s\[\](){}]+)[\[(](\d+)(?::|\.\.+|-)(\d+)[\])]")
 
 
@@ -355,6 +372,8 @@ def recognise_pages(pages: list[Page]) -> list[Circuit | None]:
 class _Recogniser:
 
     wire_color: tuple | None = None                            # None: no colour tells the wires
+    phrases = False                                            # whether nets have names of several words
+    step: float | None = None                                  # the grid, where `g` as a measure of distance is another
     def __init__(self, page: Page, wire_color: tuple | None = None, grid: tuple[float, float, float] | None = None):
         self.given = grid                       # (pitch, x0, y0) when it is known
         self.page = page
@@ -394,11 +413,11 @@ class _Recogniser:
         return self.out
 
     def snap(self, p: P) -> P:
-        g = self.g
+        g = self.step or self.g
         return (round(round((p[0] - self.x0) / g) * g + self.x0, 4), round(round((p[1] - self.y0) / g) * g + self.y0, 4))
 
     def on_grid(self, p: P) -> bool:
-        return math.dist(p, self.snap(p)) < 0.09 * self.g or (round(p[0], 2), round(p[1], 2)) in self.wired
+        return math.dist(p, self.snap(p)) < 0.09 * (self.step or self.g) or (round(p[0], 2), round(p[1], 2)) in self.wired
 
     def split(self) -> None:
         """Strokes into grid strokes, leads (one end on the grid) and body marks."""
@@ -450,9 +469,9 @@ class _Recogniser:
         self.wire_color = None
         if dots:
             color = Counter(s.color for s in dots).most_common(1)[0][0]
-            under = Counter(s.color for d in dots for s in lines
-                            if seg_dist(((d.box[0] + d.box[2]) / 2, (d.box[1] + d.box[3]) / 2),
-                                        s.points[0], s.points[-1]) < 0.1)
+            index = SegIndex([(s.points[0], s.points[-1], s.color) for s in lines])
+            centres_ = [((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) for b in (d.box for d in dots)]
+            under = Counter(c for m in centres_ for p, q, c in index.near(m, 0.1) if seg_dist(m, p, q) < 0.1)
             if not any(s.color == color for s in lines):
                 if under:
                     (color, n), = under.most_common(1)
@@ -490,9 +509,13 @@ class _Recogniser:
             raise NotASchematic
         self.g, self.x0, self.y0 = self.given or find_grid(grid_points)
         g = self.g
+        sizes = sorted(t.size for t in self.texts)
+        if len(sizes) > 20 and sizes[len(sizes) // 2] > 1.6 * g:   # drawn to half steps: symbols are as large as ever
+            self.step, self.g = g, 2 * g
         if self.wire_color is not None:
             self.wired = {(round(p[0], 2), round(p[1], 2)) for s in lines if s.color == self.wire_color for p in s.points}
         self.out = Circuit(page, g, origin=(self.x0, self.y0), wire_color=self.wire_color)
+        g = self.g
         lines, cut = self._hairline_plates(lines) if self.wire_color is None else (lines, [])
         if self.wire_color is None:
             facing = self._plates_before_arcs(lines, art)
@@ -534,6 +557,8 @@ class _Recogniser:
             lines = [s for s in lines if id(s) not in taken]
             art = [s for s in art if id(s) not in taken]
 
+        if self.step:
+            lines = self._runs_onto_grid(lines)
         self.cond: list[tuple[P, P, bool]] = []      # grid strokes: (a, b, surely a wire)
         self.leads: list[tuple[P, P]] = []           # (end on the grid, end on a body)
         self.art: list[Stroke] = list(self.thick_boxes)
@@ -543,6 +568,12 @@ class _Recogniser:
             if self.wire_color is not None and not sure and len(s.points) > 3 and min(s.box[2] - s.box[0], s.box[3] - s.box[1]) > 40 * g \
                     and sum(inside(p, s.box) for p in refs) > 1:
                 self.out.graphics.append(s)                    # three sides around a section of the sheet
+                continue
+            if not sure and not s.closed and len(s.points) == 4 and s.width > 1.5 * max(normal, 0.05) \
+                    and max(s.box[2] - s.box[0], s.box[3] - s.box[1]) < 4 * g \
+                    and math.dist(s.points[0], s.points[1]) < math.dist(s.points[1], s.points[2]) \
+                    and abs(math.dist(s.points[0], s.points[3]) - math.dist(s.points[1], s.points[2])) < 0.1 * g:
+                self.art.append(s)                             # an electrolytic capacitor's plate, bent round the other
                 continue
             if s.width > 2.2 * max(normal, 0.05) and not sure and id(s) not in rails:
                 long = max(s.box[2] - s.box[0], s.box[3] - s.box[1])
@@ -557,7 +588,7 @@ class _Recogniser:
                     if self.snap(a) != self.snap(b):           # a small step in a wire
                         self.cond.append((self.snap(a), self.snap(b), sure))
                     continue
-                if ga and gb and math.dist(a, b) > 0.5 * g:
+                if ga and gb and math.dist(a, b) > 0.5 * (self.step or g):
                     self.cond.append((self.snap(a), self.snap(b), sure))
                 elif (ga or gb) and not sure and len(s.points) == 2:
                     end, inner = (a, b) if ga else (b, a)
@@ -573,6 +604,42 @@ class _Recogniser:
         self._dashes()
         self.art += cut                                        # after the rest: a row of plates looks like dashes
 
+    def _runs_onto_grid(self, lines: list[Stroke]) -> list[Stroke]:
+        """A stretch of wire between two corners that stands off the grid, its neighbours on it: moved to the
+        nearest grid line where no other line runs, and its neighbours made to reach it."""
+        g = self.step or self.g
+        ends = defaultdict(list)
+        for k, s in enumerate(lines):
+            if len(s.points) == 2:
+                for e, p in enumerate(s.points):
+                    ends[round(p[0], 1), round(p[1], 1)].append((k, e))
+        points = {k: list(s.points) for k, s in enumerate(lines) if len(s.points) == 2}
+        for k, s in enumerate(lines):
+            if len(s.points) != 2 or math.dist(*s.points) < 4 * g:
+                continue
+            (ax, ay), (bx, by) = s.points
+            i = 0 if abs(ax - bx) < 0.02 else 1                # the coordinate that is the same all along
+            if any(abs(self.snap(p)[1 - i] - p[1 - i]) > 0.09 * g for p in s.points) or abs(self.snap((ax, ay))[i] - s.points[0][i]) < 0.09 * g:
+                continue
+            turns = [[v for v in ends[round(p[0], 1), round(p[1], 1)] if v[0] != k] for p in s.points]
+            if any(len(t) != 1 for t in turns):
+                continue
+            beside = [(lines[j].points[e], lines[j].points[1 - e], j, e) for (j, e), in turns]
+            if any(abs(p[1 - i] - q[1 - i]) > 0.02 or math.dist(p, q) < 2 * g for p, q, _, _ in beside):
+                continue
+            at = s.points[0][i]
+            low, high = sorted(p[1 - i] for p in s.points)
+            near = self.snap((ax, ay))[i]
+            for to in sorted((near - g, near, near + g), key=lambda v: abs(v - at)):
+                if not any(o is not s and len(o.points) == 2 and abs(o.points[0][i] - to) < 0.3 * g and abs(o.points[1][i] - to) < 0.3 * g
+                           and min(max(p[1 - i] for p in o.points), high) > max(min(p[1 - i] for p in o.points), low) for o in lines):
+                    for j, e in [(k, 0), (k, 1), *((j, e) for _, _, j, e in beside)]:
+                        p = list(points[j][e])
+                        p[i] = to
+                        points[j][e] = tuple(p)
+                    break
+        return [replace(s, points=points[k]) if k in points and points[k] != list(s.points) else s for k, s in enumerate(lines)]
+
     def _bars(self) -> None:
         """A line from grid point to grid point that a symbol's mark ends on between grid points is part of
         that symbol (a transistor's base bar, with collector and emitter slanting onto it): wiring is only
@@ -587,6 +654,8 @@ class _Recogniser:
             tips = [p for s in self.art if not s.closed for p in (s.points[0], s.points[-1])]
             ends = [p for p in tips if not self.on_grid(p)]
             end_xy = np.array(ends, float).reshape(-1, 2)
+            by_tip, by_dot = _Near(((p, 0) for p in tips), eps), _Near(((d, 0) for d in self.dots), eps)
+            by_line = _Near(((p, j) for j, (c, e, _) in enumerate(self.cond) for p in (c, e)), eps)
 
             def ends_by(a, b):
                 """The ends that may lie within eps of segment a-b: its box grown by eps (never stricter)."""
@@ -597,8 +666,7 @@ class _Recogniser:
 
             def closes(p, k):
                 """p is a symbol stroke's end, and no other grid line or junction is there."""
-                return any(math.dist(p, q) < eps for q in tips) and not any(math.dist(p, d) < eps for d in self.dots) \
-                    and not any(j != k and min(math.dist(p, c), math.dist(p, e)) < eps for j, (c, e, _) in enumerate(self.cond))
+                return bool(by_tip.near(p)) and not by_dot.near(p) and all(j == k for j in by_line.near(p))
 
             def joined(a, b):
                 """Symbol strokes lead from a to b, touching one another."""
@@ -648,6 +716,12 @@ class _Recogniser:
                     # its tip touching a symbol stroke, it is that symbol's own arrow (a MOSFET's channel)
                     if any(t is not s and stroke_dist(tip, t) < eps for t in self.art):
                         continue
+                    ahead = (2 * tip[0] - base[0], 2 * tip[1] - base[1])
+                    if any(RAIL.match(t.text) and box_dist(ahead, t.box) < 0.8 * g for t in self.texts):
+                        continue                               # a supply symbol, its name past the tip
+                    behind = (2 * base[0] - tip[0], 2 * base[1] - tip[1])
+                    if any(t.text[0] in "+-" and RAIL.match(t.text) and box_dist(behind, t.box) < 0.8 * g for t in self.texts):
+                        continue                               # or behind it
                     if any(min(math.dist(tip, a), math.dist(tip, b)) < eps and seg_dist(base, a, b) < eps
                            for a, b, sure in self.cond if not sure):
                         arrow = True
@@ -958,25 +1032,35 @@ class _Recogniser:
     def _outlines(self) -> None:
         """Boxes drawn as four separate lines become one closed outline."""
         g = self.g
+        spots: dict[tuple, list] = defaultdict(list)
+
         def key(p):
-            return round(p[0] / g * 5), round(p[1] / g * 5)
+            """The corner p is at: ends moved onto the grid lie a little off those that were not."""
+            x, y = math.floor(p[0] / g * 5), math.floor(p[1] / g * 5)
+            near = [q for i in (x - 1, x, x + 1) for j in (y - 1, y, y + 1) for q in spots[i, j] if math.dist(p, q) < 0.15 * g]
+            if near:
+                return min(near, key=lambda q: math.dist(p, q))
+            spots[x, y].append(p)
+            return p
 
         lines = [(a, b, ("c", k)) for k, (a, b, sure) in enumerate(self.cond) if not sure]
         lines += [(s.points[0], s.points[1], ("a", k)) for k, s in enumerate(self.art)
                   if len(s.points) == 2 and straight(s)]
+        # a side that only starts on the grid
+        lines += [(a, b, ("l", k)) for k, (a, b) in enumerate(self.leads) if straight(Stroke([a, b]))]
         at = defaultdict(list)
         for a, b, k in lines:
-            if math.dist(a, b) > 1.5 * g:
+            if math.dist(a, b) > 1.5 * (self.step or g):
                 at[key(a)].append((b, k))
                 at[key(b)].append((a, k))
         dots = {key(p) for p in self.dots}
         gone, boxes = set(), []
         for a, b, k in lines:
-            if k in gone or abs(a[1] - b[1]) > 0.02 or math.dist(a, b) <= 1.5 * g:
+            if k in gone or abs(a[1] - b[1]) > 0.02 or math.dist(a, b) <= 1.5 * (self.step or g):
                 continue
             for c, k2 in at[key(a)]:
                 for d, k3 in at[key(b)]:
-                    if abs(c[0] - a[0]) > 0.02 or abs(d[0] - b[0]) > 0.02 or abs(c[1] - d[1]) > 0.02 or k2 in gone or k3 in gone:
+                    if max(abs(c[0] - a[0]), abs(d[0] - b[0]), abs(c[1] - d[1])) > 0.1 * g or k2 in gone or k3 in gone:
                         continue
                     k4 = next((q for e, q in at[key(c)] if key(e) == key(d) and q not in gone), None)
                     corners = [key(v) for v in (a, b, c, d)]
@@ -993,17 +1077,23 @@ class _Recogniser:
                     break
         self.cond = [v for k, v in enumerate(self.cond) if ("c", k) not in gone]
         self.art = [v for k, v in enumerate(self.art) if ("a", k) not in gone] + boxes
+        self.leads = [v for k, v in enumerate(self.leads) if ("l", k) not in gone]
         rest = []
         for s in self.art:                                     # a box with wiring inside is drawn round parts, not one
             b = s.box
-            ref_near = any(REF.fullmatch(t.text) and
-                           re.match(r"[A-Z]+", t.text).group() in PREFIXES and
-                           self._edge_distance(t, b) < 3 * g for t in self.texts)
-            pin_numbers = sum(1 for t in self.texts if NUMBER.fullmatch(t.text) and
-                              self._edge_distance(t, b) < 3 * g)
-            component = ref_near and pin_numbers >= 2
-            if is_rect(s) and not component and min(b[2] - b[0], b[3] - b[1]) > 4 * g and \
-                    sum(inside(a, b, -0.1 * g) and inside(c, b, -0.1 * g) for a, c, _ in self.cond) > 3:
+            if is_rect(s) and b[2] - b[0] > 0.7 * self.page.width and b[3] - b[1] > 0.7 * self.page.height:
+                self.out.graphics.append(s)                    # the sheet's frame
+                continue
+            if is_rect(s) and min(b[2] - b[0], b[3] - b[1]) > 8 * g and \
+                    sum(re.fullmatch(r"[RCLD]\d+", t.text) is not None and box_in(t.box, b) for t in self.texts) > 1 and \
+                    not any(re.fullmatch(r"\d{1,3}", t.text) and self._edge_distance(t, b) < 2 * g for t in self.texts):
+                self.out.graphics.append(s)
+                continue
+            if is_rect(s) and min(b[2] - b[0], b[3] - b[1]) > 4 * g and \
+                    sum(inside(a, b, -0.1 * g) and inside(c, b, -0.1 * g) for a, c, _ in self.cond) > 3 and \
+                    not (any(REF.fullmatch(t.text) and re.match(r"[A-Z]+", t.text).group() in PREFIXES and
+                             self._edge_distance(t, b) < 3 * g for t in self.texts)
+                         and sum(1 for t in self.texts if NUMBER.fullmatch(t.text) and self._edge_distance(t, b) < 3 * g) >= 2):
                 self.out.graphics.append(s)
             else:
                 rest.append(s)
@@ -1017,6 +1107,12 @@ class _Recogniser:
         if x0 <= x <= x1 and y0 <= y <= y1:
             return min(x - x0, x1 - x, y - y0, y1 - y)
         return box_gap(t.box, box)
+
+    def _is_part(self, box) -> bool:
+        """Whether a designator and pin numbers stand along an outline."""
+        near = [t for t in self.texts if self._edge_distance(t, box) < 3 * self.g]
+        return any(REF.fullmatch(t.text) and re.match(r"[A-Z]+", t.text).group() in PREFIXES for t in near) \
+            and sum(bool(re.fullmatch(r"\d{1,3}", t.text)) for t in near) >= 4
 
     def _dashes(self) -> None:
         """Dashed lines are drawn around things; they are no part of a symbol."""
@@ -1387,6 +1483,7 @@ class _Recogniser:
     def cluster(self) -> None:
         """Bodies: marks that touch, then pieces of one symbol drawn apart."""
         eps = 0.1 * self.g
+        self._crystals()
         art, pending, leads = list(self.art), self.leads, []
         loose = []
         for a, b in pending:             # a lead is a pin only when its other end rests on a body
@@ -1403,6 +1500,25 @@ class _Recogniser:
                             or any(stroke_dist(p, art[i]) < eps for p in art[j].points):
                         sets.join(i, j)
         self.bodies = self._gather([[art[i] for i in grp] for grp in sets.groups()])
+
+    def _crystals(self) -> None:
+        """A small box between two bars drawn from grid point to grid point: the bars are a crystal's plates."""
+        g = self.g
+        ends = Counter(p for a, b, _ in self.cond for p in (a, b))
+        bars = [(k, a, b) for k, (a, b, sure) in enumerate(self.cond)
+                if not sure and ends[a] == ends[b] == 1 and math.dist(a, b) < 4 * g]
+        gone = set()
+        for s in [s for s in self.art if is_rect(s) and max(s.box[2] - s.box[0], s.box[3] - s.box[1]) < 4 * g] if bars else ():
+            x0, y0, x1, y1 = s.box
+            for i, (low, high) in ((0, (x0, x1)), (1, (y0, y1))):
+                mid, tall = (s.box[1 - i] + s.box[3 - i]) / 2, s.box[3 - i] - s.box[1 - i]
+                two = [[k for k, a, b in bars if abs(a[i] - b[i]) < 0.02 and 0 < way * (a[i] - edge) < 1.1 * g
+                        and abs((a[1 - i] + b[1 - i]) / 2 - mid) < 0.15 * g and math.dist(a, b) > 0.8 * tall]
+                       for way, edge in ((-1, low), (1, high))]
+                if len(two[0]) == len(two[1]) == 1:
+                    gone |= {two[0][0], two[1][0]}
+        self.art += [Stroke([a, b]) for k, (a, b, _) in enumerate(self.cond) if k in gone]
+        self.cond = [c for k, c in enumerate(self.cond) if k not in gone]
 
     def _gather(self, bodies: list[list[Stroke]]) -> list[list[Stroke]]:
         g = self.g
@@ -1433,7 +1549,10 @@ class _Recogniser:
                     off = abs(a[1] + a[3] - b[1] - b[3]) if va else abs(a[0] + a[2] - b[0] - b[2])
                     la, lb = max(size(a)), max(size(b))
                     plates = off < 0.2 * g and gap > 0.02 and va == vb and min(la, lb) > 0.4 * max(la, lb)
-                if plates or gap < 0.45 * g and (min(own[i], own[j]) < 2 or box_in(a, b, 0.1 * g) or box_in(b, a, 0.1 * g)) \
+                # the little rings that a connector's pins end in stand on its outline, however long that is
+                ring = any(len(bodies[k]) == 1 and bodies[k][0].curved and bodies[k][0].closed and max(size(boxes[k])) < 0.7 * g
+                           and any(s.closed and not s.curved for s in bodies[o]) for k, o in ((i, j), (j, i)))
+                if plates or ring and gap < 0.3 * g or gap < 0.45 * g and (min(own[i], own[j]) < 2 or box_in(a, b, 0.1 * g) or box_in(b, a, 0.1 * g)) \
                         and max(*size(a), *size(b)) < 12 * g:
                     sets.join(i, j)
         groups = [([s for i in grp for s in bodies[i]], sum(own[i] for i in grp)) for grp in sets.groups()]
@@ -1476,11 +1595,20 @@ class _Recogniser:
                  for p in bodies]
         tips = [p for a, b, _ in self.cond for p in (a, b)] + [b for _, b in self.leads] + [b for _, b in self.pins]
         for i, rect in enumerate(rects):
-            if rect is not None and len(bodies[i].art) == 1:
+            if rect is not None and (len(bodies[i].art) == 1 or all(
+                    s is rect or box_in(s.box, rect.box, -0.3 * g) for s in bodies[i].art)):
                 held = [q for j, q in enumerate(bodies) if j != i and box_in(boxes[j], rect.box)
                         and sum(1 for t in tips if box_dist(t, boxes[j]) < eps) > 1]
-                if len(held) > 1:                              # a frame around a group of parts
-                    self.out.graphics.append(rect)
+                if len(held) > 1 and self._is_part(rect.box):  # gates drawn inside their IC
+                    for q in held:
+                        bodies[i].art = bodies[i].art + q.art
+                        q.art = []
+                    inside_ = [(a, b) for a, b, sure in self.cond if not sure and box_in(bounds([Stroke([a, b])]), rect.box, eps)]
+                    bodies[i].art = bodies[i].art + [Stroke([a, b]) for a, b in inside_]
+                    self.cond = [c for c in self.cond if (c[0], c[1]) not in inside_]
+                    self.leads = [v for v in self.leads if not box_in(bounds([Stroke(list(v))]), rect.box, eps)]
+                elif len(held) > 1:                            # a frame around a group of parts
+                    self.out.graphics += bodies[i].art
                     bodies[i].art = []
         rects = [r for r, p in zip(rects, bodies) if p.art]
         boxes = [b for b, p in zip(boxes, bodies) if p.art]
@@ -1655,12 +1783,23 @@ class _Recogniser:
                 return "L"
             if len(p.art) == 2 and all(len(s.points) == 2 for s in p.art):
                 return "C"
+            if len(p.art) == 2 and all(is_rect(s) for s in p.art) and self._plates(*(s.box for s in p.art)):
+                return "C"
             if len(p.art) == 1 and len(p.art[0].points) > 5 and not p.art[0].closed:
                 return "R"                                     # a zigzag
             if self._zigzag(p.art, self.g):
                 return "R"                                     # plotters often split each resistor segment
             return ""
         return "box" if rect is not None else ""
+
+    def _plates(self, a, b) -> bool:
+        """Two bars side by side, drawn as boxes: a capacitor."""
+        for i in (0, 1):
+            wide, other = a[2 + i] - a[i], b[2 + i] - b[i]
+            thick = max(a[3 - i] - a[1 - i], b[3 - i] - b[1 - i])
+            if min(wide, other) > max(2 * thick, 0.8 * max(wide, other)) and abs(a[i] + a[2 + i] - b[i] - b[2 + i]) < 0.3 * self.g:
+                return True
+        return False
 
     def _recover_switches(self) -> None:
         """Rejoin a four-terminal pushbutton when its colored contacts were split from its artwork.
@@ -2051,7 +2190,8 @@ class _Recogniser:
             if field is not None and t.color == field and not GROUND.search(t.text):
                 continue                                       # a part's value ("JP1X2"), as its colour says
             d = box_gap(t.box, part.box)
-            if arrow and d > 0.8 * g and not GROUND.search(t.text):
+            rail = t.text[0] == "+" and abs(t.center[0] - (x0 + x1) / 2) < g and d < max(g, t.size)
+            if arrow and d > 0.8 * g and not rail and not GROUND.search(t.text):
                 continue                                       # its name is hidden and this is someone else's
             if d <= 2.3 * g and not (d > 0.5 * g and self._on_wire(t, tips=False)):
                 c = t.center
@@ -2145,6 +2285,11 @@ class _Recogniser:
             doubt[i] = (0 if re.match(r"[A-Z]+", t.text).group() in PREFIXES else 3) \
                 + (4 if any(box_in(t.box, o) for o in outlines) else 0) + (3 if self._on_wire(t, tips=False) else 0)
             doubt[i] += 0 if count[t.text] < 2 else 6 if count[t.text] > 2 or len(t.text) > 4 else 2          # more likely a type or the name of a pin
+        for i in refs:                                         # K1 and K2 in a pair of diodes are its cathodes
+            t = self.texts[i]
+            if t.text in ("K1", "K2") and any(self.texts[j].text == {"K1": "K2", "K2": "K1"}[t.text]
+                                              and math.dist(t.center, self.texts[j].center) < 6 * g for j in refs):
+                doubt[i] += 6
         self.doubt = doubt
         cost = np.full((len(bodies), len(refs)), np.inf)
         for r, body in enumerate(bodies):
@@ -2156,15 +2301,16 @@ class _Recogniser:
                 prefix = re.match(r"[A-Z]+", t.text).group()
                 score = doubt[i] + d + (3 if len(t.text) - len(prefix) > 3 else 0) + 0.15 * box_dist(t.center, body.box) / g
                 # beside a pin stands a pin's or a net's name; but C148 over a capacitor's lead is that capacitor's
-                if not (body.kind in ("R", "C", "L") and prefix == body.kind) and \
+                if not (body.kind in ("R", "C", "L") and prefix == body.kind) and prefix != "TP" and \
                         any(box_dist(t.center, bounds([Stroke([pin.at, pin.inner])])) < 0.9 * g
                             for pin in body.pins if pin.at != pin.inner):
                     score += 3
                 if len(body.pins) == 1 and prefix not in ("AE", "ANT", "E", "H", "J", "MP", "P", "TP", "W", "X"):
-                    score += 4
+                    score += 12 if prefix in ("IC", "U", "Q", "D") else 4
                 if body.kind in ("R", "C", "L"):
                     # a fuse or a ferrite bead is drawn much like an inductor
-                    score += 0 if prefix[0] == body.kind else 1 if body.kind == "L" and prefix in ("F", "FB") else 12
+                    score += 0 if prefix[0] == body.kind else 1 if body.kind == "L" and prefix in ("F", "FB") else \
+                        4 if body.kind == "R" and prefix in ("L", "F", "FB") and body.art[0].filled else 12
                 elif prefix in ("R", "C", "L"):
                     score += 4 if len(body.pins) == 2 else 8
                 # A reference such as U2 must win over the IC part number printed beside it.
@@ -2186,7 +2332,8 @@ class _Recogniser:
         for body in self.bodies:
             if not body.pins:
                 continue
-            rect = next((s for s in body.art if is_rect(s)), None)
+            rects = [s.box for s in body.art if is_rect(s)]    # two side by side make one connector
+            rect = rects[0] if rects else None
             free = self._free()
             num = np.full((len(body.pins), len(free)), np.inf)
             tip = np.full((len(body.pins), len(free)), np.inf)
@@ -2222,12 +2369,14 @@ class _Recogniser:
                             nam[r, c] = across * 3 + 2 * g
                     lengthwise = (t.angle % 180 == 0) == (abs(ux) > 0.5)
                     start = along - (t.length / 2 if lengthwise else t.size * 0.35)
-                    if (rect is None or inside((cx, cy), rect.box)) and across < 0.75 * g and -0.2 * g < start < 2.2 * g:
+                    if (rect is None or any(inside((cx, cy), b) for b in rects)) and across < 0.75 * g and -0.2 * g < start < 2.2 * g:
                         nam[r, c] = across * 3 + abs(start)
             pairs = assign(num)
             if len(body.pins) == 2 and len(pairs) == 1:        # half numbered: the figure is something else
                 pairs = []
             for r, c in pairs:
+                if body.pins[r].number:                        # known already (marked.py)
+                    continue
                 body.pins[r].number = self.texts[free[c]].text
                 self.used.add(free[c])
             if body.kind in ("R", "C", "L"):
@@ -2271,9 +2420,9 @@ class _Recogniser:
         if self.field_color:
             plain = Counter(self.texts[i].color for i in self.used if self.texts[i].text in numbers)
             self.not_labels |= {c for c, _ in plain.most_common(1)}
-        parts = [b for b in self.bodies if b.ref]
+        parts = [b for b in self.bodies if b.ref and b.value_at is None]
         likely = {i for i, v in self.doubt.items() if v < 3}       # still free: a part number such as "CN3165"
-        free = self._free(lambda t: len(t.text) > 1 or t.text == "0")
+        free = self._free(lambda t: (len(t.text) > 1 or t.text == "0") and t.text not in CASES)
         cost = np.full((len(parts), len(free)), np.inf)
         for r, p in enumerate(parts):
             rt = p.ref_at
@@ -2347,7 +2496,8 @@ class _Recogniser:
 
     def labels(self) -> None:
         bodies = [b.box for b in self.bodies if b.art] + [s.box for s in self.out.graphics if s.closed]
-        for i in self._free(lambda t: " " not in t.text and t.color not in self.not_labels
+        for i in self._free(lambda t: (" " not in t.text or self.phrases and re.fullmatch(r"[A-Z\d_+/ -]{3,24}", t.text))
+                            and t.color not in self.not_labels
                             and not FOOTPRINT.fullmatch(t.text)
                             and not PART_VALUE.fullmatch(t.text)
                             and not re.fullmatch(r".*:|<.*>", t.text)):              # a title block's TITLE: <TITLE>

@@ -13,7 +13,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from ..errors import ToolInputError
-from . import reader, recognise, target
+from ..image import ocr
+from . import marked, pictured, plotted, reader, recognise, target
 from .project import out_dir, place
 
 
@@ -30,28 +31,49 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
         out_dir(src, output_dir, project_name, overwrite)      # a folder in the way is refused before reading
 
     read = reader.read(src, pages)
-    circuits, skipped = [], []
+    circuits, skipped, read_by_ocr = [], [], []
     drawings = []
     for page in read:
         if not page.strokes and page.images:
             skipped.append({"page": page.number, "why": "a scanned image: there are no lines to read"})
             continue
-        if page.strokes and not page.texts:
-            skipped.append({"page": page.number, "why": "its text is drawn as strokes: import_pdf_image reads it by OCR"})
-            continue
+        if page.images >= pictured.FEW and not page.texts:
+            if not ocr.available():
+                skipped.append({"page": page.number, "why": "its words are pictures, which takes OCR to read, and that is "
+                                                            "not installed"})
+                continue
+            if pictured.read_pictured(page, src, ocr._recognise):
+                read_by_ocr.append(page.number)
+                drawings.append(page)
+                continue
+        if plotted.is_plotted(page):
+            if not ocr.available():
+                skipped.append({"page": page.number, "why": "its text is drawn as strokes, which takes OCR to read, and "
+                                                            "that is not installed"})
+                continue
+            if plotted.read_plotted(page, ocr._recognise):
+                read_by_ocr.append(page.number)
         drawings.append(page)
     for page, circuit in zip(drawings, recognise.recognise_pages(drawings)):
+        if page.number in read_by_ocr:                         # such plots mark their pins, and seldom keep to a grid
+            circuit = max(marked.recognise(page), circuit, key=_named)
         if circuit is None:
             skipped.append({"page": page.number, "why": "no wiring found"})
         else:
             circuits.append(circuit)
     if not circuits:
-        scanned = any("scanned" in s["why"] or "OCR" in s["why"] for s in skipped)
+        scanned = any("scanned" in s["why"] for s in skipped)
         raise ToolInputError(
             f"No schematic could be read from {src.name}: " + "; ".join(f"page {s['page']}: {s['why']}" for s in skipped),
-            remedy="This needs a PDF with its lines and its text in it; for a scan, or text drawn as strokes, use "
-                   "import_pdf_image." if scanned
+            remedy='Install the image extra: pip install "kicad-mcp[image]".' if any("OCR" in s["why"] for s in skipped)
+            else "This needs a PDF with its lines in it; for a scan use import_pdf_image." if scanned
             else "Check that the PDF is a schematic.")
 
     return place(install, circuits, source=src, mode=mode, project=project, output_dir=output_dir,
-                 project_name=project_name, overwrite=overwrite, net_scope=net_scope, skipped=skipped)
+                 project_name=project_name, overwrite=overwrite, net_scope=net_scope, skipped=skipped,
+                 extra={"text_read_by_ocr_on_pages": read_by_ocr} if read_by_ocr else None)
+
+
+def _named(c: recognise.Circuit | None) -> int:
+    """How many parts of a page have a name and pins to join."""
+    return sum(bool(p.ref) and len(p.pins) > 1 for p in c.parts) if c else -1

@@ -140,7 +140,7 @@ def write_project(install, circuits: list[Circuit], *, source: Path, out: Path, 
                    "wires": len(c.wires), "net_names": len(c.names),
                    "power_symbols": sum(1 for n in c.names if n.kind == "power"),
                    "no_connects": len(c.no_connects), "texts_left_as_notes": len(c.notes),
-                   "wire_colour": "found" if _coloured(c) else "none (wires told apart by the grid)"}
+                   "wire_colour": "found" if _coloured(c) else c.wires_by or "none (wires told apart by the grid)"}
                   for c, f in zip(circuits, files if len(circuits) > 1 else files * 1)],
         "pages_skipped": skipped,
         "components": len(groups),
