@@ -53,6 +53,10 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
                 continue
             if plotted.read_plotted(page, ocr._recognise):
                 read_by_ocr.append(page.number)
+            elif not page.texts:
+                skipped.append({"page": page.number, "why": "no words in it, as text or by OCR of its strokes: "
+                                                            "import_pdf_image reads it as a picture"})
+                continue
         elif plotted.is_filled(page):
             plotted.as_lines(page)
             if ocr.available() and plotted.read_plotted(page, ocr._recognise):   # pin names may be drawn as well
@@ -67,11 +71,11 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
         else:
             circuits.append(circuit)
     if not circuits:
-        scanned = any("scanned" in s["why"] for s in skipped)
+        scanned = any("scanned" in s["why"] or "no words" in s["why"] for s in skipped)
         raise ToolInputError(
             f"No schematic could be read from {src.name}: " + "; ".join(f"page {s['page']}: {s['why']}" for s in skipped),
-            remedy='Install the image extra: pip install "kicad-mcp[image]".' if any("OCR" in s["why"] for s in skipped)
-            else "This needs a PDF with its lines in it; for a scan use import_pdf_image." if scanned
+            remedy='Install the image extra: pip install "kicad-mcp[image]".' if any("not installed" in s["why"] for s in skipped)
+            else "This needs a PDF with its lines in it; for a scan, or words it cannot tell, use import_pdf_image." if scanned
             else "Check that the PDF is a schematic.")
 
     return place(install, circuits, source=src, mode=mode, project=project, output_dir=output_dir,
