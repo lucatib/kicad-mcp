@@ -77,7 +77,7 @@ below. `search_tools` searches them from the client.
 | [Board checks and analysis](#board-checks-and-analysis) | 20 | Rules and review (9), Signals and power (7), Thermal and mechanical (4) |
 | [Parts and cost](#parts-and-cost) | 7 | Find parts (4), BOM cost (3) |
 | [Manufacturing and export](#manufacturing-and-export) | 14 | Production package (3), Single exports (7), Assembled boards (4) |
-| [Import](#import) | 5 | CAD files (2), PDFs and pictures (3) |
+| [Import](#import) | 7 | CAD files (4), PDFs and pictures (3) |
 | [Firmware](#firmware) | 5 | Pinouts (4), Test programs (1) |
 | [Undocumented boards](#undocumented-boards) | 13 | Phone photographs (6), Board model (7) |
 

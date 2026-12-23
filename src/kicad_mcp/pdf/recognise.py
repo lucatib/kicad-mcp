@@ -308,13 +308,18 @@ def recognise_pages(pages: list[Page]) -> list[Circuit | None]:
         except NotASchematic:
             return None
 
+    def named(c):
+        return len({p.ref for p in c.parts if p.ref and len(p.pins) > 1})
+
     out = [one(p) for p in pages]
     found = Counter(c.wire_color for c in out if c and c.wire_color is not None)
     if len(found) == 1:
         (color, _), = found.items()
         for k, (page, c) in enumerate(zip(pages, out)):
             if c and c.wire_color is None and sum(s.color == color and straight(s) for s in page.strokes) > 3:
-                out[k] = one(page, color) or c
+                again = one(page, color)
+                if again and named(again) >= named(c):         # the colour must not cost any part
+                    out[k] = again
     return out
 
 
@@ -889,10 +894,8 @@ class _Recogniser:
     def _apart(self, p: P, q: P) -> bool:
         """Whether the marks at p and at q belong to different symbols."""
         eps = 0.1 * self.g
-        marks = self.art + [Stroke([a, b]) for a, b in self.leads]
-        at_p = [s for s in marks if stroke_dist(p, s) < eps]
-        at_q = [s for s in marks if stroke_dist(q, s) < eps]
-        return bool(at_p and at_q) and box_gap(bounds(at_p), bounds(at_q)) > 1.5 * self.g
+        at_p, at_q = ([s for s in self.art if box_dist(v, s.box) < eps and stroke_dist(v, s) < eps] for v in (p, q))
+        return bool(at_p and at_q) and box_gap(bounds(at_p), bounds(at_q)) > 1.1 * self.g
 
     def pins_by_colour(self) -> None:
         """When wires have a colour of their own, the other strokes are symbols: the ones whose
@@ -910,37 +913,53 @@ class _Recogniser:
                 return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
             return any(side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0
                        for st in self.art if box_gap(st.box, bounds([Stroke([a, b])])) < eps
-                       for c, d in zip(st.points, st.points[1:]))
+                       for c, d in zip(st.points, st.points[1:])
+                       if min(seg_dist(a, c, d), seg_dist(b, c, d)) > eps)     # a lead just ends on a plate
 
         body = {(a, b) for a, b in own if through(a, b)}
+        touched: dict[P, bool] = {}
+
+        def on_art(p):
+            if p not in touched:
+                touched[p] = any(box_dist(p, s.box) < eps and stroke_dist(p, s) < eps for s in self.art)
+            return touched[p]
+
         # Plotters can split a pin into several collinear strokes before its body.
-        changed = True
-        while changed:
-            changed = False
-            for i, (a, b) in enumerate(own):
-                for j in range(i + 1, len(own)):
+        pieces, wiring = SegIndex(own), SegIndex(wires)
+
+        def cell(p):
+            return math.floor(p[0] / self.g), math.floor(p[1] / self.g)
+
+        ends = defaultdict(set)
+        for k, piece in enumerate(own):
+            for p in piece:
+                ends[cell(p)].add(k)
+
+        def partner(i):
+            """(j, far end of i, far end of j) of a piece that goes straight on from piece i."""
+            a, b = own[i]
+            for p, q in ((a, b), (b, a)):
+                x, y = cell(p)
+                for j in sorted({j for dx in (-1, 0, 1) for dy in (-1, 0, 1) for j in ends.get((x + dx, y + dy), ())}):
+                    if j == i or own[j] is None or own[j] in body:
+                        continue
                     c, d = own[j]
-                    if (a, b) in body or (c, d) in body:
+                    v = d if math.dist(p, c) < eps else c if math.dist(p, d) < eps else None
+                    if v is None or seg_dist(p, q, v) > eps or on_art(p) or on_art(q) and on_art(v) and self._apart(q, v):
                         continue
-                    match = next(((p, q, v) for p, q in ((a, b), (b, a))
-                                  for u, v in ((c, d), (d, c)) if math.dist(p, u) < eps), None)
-                    if match is None:
-                        continue
-                    p, q, v = match
-                    if self._apart(q, v):
-                        continue
-                    if seg_dist(p, q, v) > eps or any(stroke_dist(p, s) < eps for s in self.art):
-                        continue
-                    if any(seg_dist(p, x, y) < eps for k, (x, y) in enumerate(own) if k not in (i, j)):
-                        continue
-                    if any(seg_dist(p, *w) < eps for w in wires):
-                        continue
-                    own[i] = (q, v)
-                    own.pop(j)
-                    changed = True
-                    break
-                if changed:
-                    break
+                    if sum(seg_dist(p, *s) < eps for s in pieces.near(p, eps)) > 2 or \
+                            any(seg_dist(p, *w) < eps for w in wiring.near(p, eps)):
+                        continue                               # something else joins there
+                    return j, q, v
+            return None
+
+        for i in range(len(own)):
+            while own[i] is not None and own[i] not in body and (found := partner(i)):
+                j, q, v = found
+                own[i], own[j] = (q, v), None
+                ends[cell(q)].add(i)
+                ends[cell(v)].add(i)
+        own = [o for o in own if o is not None]
         met = set(self.out.no_connects) | self.dots | {p.pins[0].at for p in self.ladders}
         for k, (a, b) in enumerate(own):
             for inner, outer in ((a, b), (b, a)):
@@ -964,6 +983,10 @@ class _Recogniser:
             return not any(j != k and (on(v, mark) or on(w, mark)) for j, (v, w) in enumerate(own)) \
                 and not any(s is not mark and any(on(p, mark) for p in s.points) for s in self.art)
 
+        # outlines of symbols; one with wires or junctions inside is a frame drawn round a group of parts
+        outlines = [s.box for s in self.art if s.closed and is_rect(s)
+                    and not any(inside(d, s.box, -0.1 * self.g) for d in self.dots)
+                    and not any(inside(a, s.box, -0.1 * self.g) and inside(b, s.box, -0.1 * self.g) for a, b in wires)]
         marks = []
         for k, (a, b) in enumerate(own):
             chosen = None
@@ -1007,7 +1030,7 @@ class _Recogniser:
                     break
             # a pin sticks out of its outline: a line whose free end lies within a drawn outline is part of
             # the drawing inside it (the lines between the diodes of a TVS array), whatever number is near
-            if chosen and any(s.closed and is_rect(s) and inside(chosen[0], s.box, -0.1 * self.g) for s in self.art):
+            if chosen and any(inside(chosen[0], box, -0.1 * self.g) for box in outlines):
                 chosen = None
             if chosen:
                 self.pins.append(chosen)

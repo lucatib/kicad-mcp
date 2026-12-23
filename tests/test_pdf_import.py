@@ -1499,3 +1499,21 @@ def test_rows_of_a_connector_get_their_units_letter():
     changed = pins_apart([c], refs, {"X2": c.parts}, None)
     assert changed[0]["part"] == "X2" and changed[0]["numbers"] == ["1", "2", "3", "4"]
     assert [[q.number for q in p.pins] for p in c.parts] == [["A1", "A2", "A3", "A4"], ["B1", "B2", "B3", "B4"]]
+
+
+def test_a_frame_round_a_group_of_parts_leaves_them_their_pins(tmp_path):
+    d = with_a_diode()
+    d.rect(5, 2.5, 38, 23.4)
+    c = _circuit_from(d, tmp_path)
+    assert {p.ref: len(p.pins) for p in c.parts if p.ref} == {"D1": 2, "R1": 2, "R2": 2}
+
+
+def test_a_lead_that_just_passes_a_plate_is_still_a_pin():
+    a = recognise._Recogniser(reader.Page(1, 100, 100))
+    a.g, a.x0, a.y0, a.wire_color = 1, 0, 0, (0, 1, 0)
+    a.out = recognise.Circuit(a.page, 1)
+    a.dots, a.ladders, a.leads = set(), [], []
+    a.art = [reader.Stroke([(x, -1), (x, 1)]) for x in (3.5, 4.1)]
+    a.cond = [((-2, 0), (0, 0), True), ((0, 0), (3, 0), False), ((3, 0), (3.52, 0), False)]    # the last ends beyond
+    a.pins_by_colour()
+    assert a.pins == [((0, 0), (3.52, 0))]
