@@ -238,18 +238,32 @@ def read_pictured(page: Page, path: str | Path, read) -> int:
         for w, k in zip(words, keys):
             if w[0].angle in (90, 270):
                 x, y = _place(w[0].u0 + w[1] + w[2] / 2, (w[0].v0 + w[0].v1) / 2, w[0].angle)
-                spots[round(x, 1), round(y, 1)][w[0].angle] = said[k][1] * (1.5 if w[0].angle == usual else 1)
+                near = next((s for i in (0, -1, 1) for j in (0, -1, 1) if (s := (round(x * 4) + i, round(y * 4) + j)) in spots
+                             and w[0].angle not in spots[s]), (round(x * 4), round(y * 4)))
+                spots[near][w[0].angle] = said[k][1] * (1.5 if w[0].angle == usual else 1)
     for (first, u, length, base, cap, part), key in zip(words, keys):
         if first.angle in (90, 270) and any(lying):
             x, y = _place(first.u0 + u + length / 2, (first.v0 + first.v1) / 2, first.angle)
-            both = spots[round(x, 1), round(y, 1)]
+            both = next((spots[s] for i in (0, -1, 1) for j in (0, -1, 1) if (s := (round(x * 4) + i, round(y * 4) + j)) in spots
+                         and len(spots[s]) > 1), {})
             if both and max(both, key=lambda way: both[way]) != first.angle:
                 continue
         text = re.sub(r"^OR(?=\d|\s+(?:\d|D?NP))", "0R", said[key][0].strip())       # a zero ohm resistor
-        if not text:
+        if not re.search(r"[!-~]", text):
             continue
         x, y = _place(first.u0 + u, first.v0 + base, first.angle)
         page.texts.append(Text(text, x, y, first.angle, cap / CAP, length))
+    size = float(np.median([t.size for t in page.texts[before:]] or [0]))
+    rings = Counter(round(s.box[2] - s.box[0], 1) for s in page.strokes
+                    if s.closed and len(s.points) > 12 and s.box[2] - s.box[0] > 0.7 * size > 0)
+    if rings and max(rings.values()) > 10:                     # Eagle's pin layer: a ring at each pin, its kind beside it
+        wide = max(rings, key=lambda k: rings[k])
+        ring = [s for s in page.strokes if s.closed and len(s.points) > 12 and abs(s.box[2] - s.box[0] - wide) < 0.06]
+        at = np.array([((s.box[0] + s.box[2]) / 2, (s.box[1] + s.box[3]) / 2) for s in ring])
+        page.texts = page.texts[:before] + [t for t in page.texts[before:] if t.size > 0.75 * size
+                                            and np.hypot(*(at - t.center).T).min() > 0.4 * wide]
+        gone = {id(s) for s in ring}
+        page.strokes = [s for s in page.strokes if id(s) not in gone]
     page.strokes = [s for s in page.strokes if not (s.filled and s.closed and len(s.color) and min(s.color) > 0.99)]
     plotted.read_plotted(page, read, only=GATE)                # some symbols have their designator drawn within
     page.lettered = len(page.texts) > before

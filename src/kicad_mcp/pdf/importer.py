@@ -53,6 +53,11 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
                 continue
             if plotted.read_plotted(page, ocr._recognise):
                 read_by_ocr.append(page.number)
+        elif plotted.is_filled(page):
+            plotted.as_lines(page)
+            if ocr.available() and plotted.read_plotted(page, ocr._recognise):   # pin names may be drawn as well
+                read_by_ocr.append(page.number)
+                page.lettered = False                          # its symbols keep to the grid as others do
         drawings.append(page)
     for page, circuit in zip(drawings, recognise.recognise_pages(drawings)):
         if page.number in read_by_ocr:                         # such plots mark their pins, and seldom keep to a grid

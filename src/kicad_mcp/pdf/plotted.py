@@ -439,7 +439,7 @@ def _spell(chars: str) -> str:
     return "".join(out)
 
 
-def spines(page: Page) -> None:
+def spines(page: Page, sure: bool = False) -> None:
     """Some printers give every line as the outline of its ink, a long thin polygon, and often twice: back to lines."""
     thin = {}
     for k, s in enumerate(page.strokes):
@@ -459,7 +459,7 @@ def spines(page: Page) -> None:
             mid = c + np.array((-u[1], u[0])) * ((across.max() + across.min()) / 2) + u * ((along.max() + along.min()) / 2)
             half = max(long - wide, 0.02) / 2
             thin[k] = Stroke([tuple((mid - u * half).tolist()), tuple((mid + u * half).tolist())], float(wide), s.color)
-    if len(thin) < 0.8 * len(page.strokes) or len(thin) < 200:
+    if not sure and (len(thin) < 0.8 * len(page.strokes) or len(thin) < 200):
         return
     out, seen = [], set()
     for k, s in enumerate(page.strokes):
@@ -659,6 +659,56 @@ def is_plotted(page: Page) -> bool:
     """Whether a page has its lettering as lines: no text, or next to none for so many short lines."""
     short = sum(len(s.points) < 12 and max(s.box[2] - s.box[0], s.box[3] - s.box[1]) < 3 for s in page.strokes)
     return bool(page.strokes) and (not page.texts or short > max(500, 50 * len(page.texts)))
+
+
+def is_filled(page: Page) -> bool:
+    """Whether a page has its lines as thin filled shapes instead of strokes."""
+    return len(page.strokes) > 100 and sum(s.filled and s.closed for s in page.strokes) > 0.9 * len(page.strokes)
+
+
+def _bands(page: Page) -> None:
+    """Boxes that were filled band by band, whole again; the thin ones as the lines they are."""
+    out, bands = [], []
+    for s in page.strokes:
+        (bands if len(s.points) == 5 and s.closed and s.filled and _is_box(s) else out).append(s)
+    boxes = [s.box for s in bands]
+    for i in (1, 0):                                           # bands one above another, then side by side
+        rows = defaultdict(list)
+        for b in boxes:
+            rows[round(b[1 - i], 2), round(b[3 - i], 2)].append(b)
+        boxes = []
+        for row in rows.values():
+            row.sort(key=lambda b: b[i])
+            run = list(row[0])
+            for b in row[1:]:
+                if b[i] < run[2 + i] + 0.01:
+                    run[2 + i] = max(run[2 + i], b[2 + i])
+                else:
+                    boxes.append(tuple(run))
+                    run = list(b)
+            boxes.append(tuple(run))
+    for x0, y0, x1, y1 in boxes:
+        w, h = x1 - x0, y1 - y0
+        if min(w, h) < 0.6 and max(w, h) > 2 * min(w, h):
+            r = min(w, h) / 2
+            ends = [(x0 + r, (y0 + y1) / 2), (x1 - r, (y0 + y1) / 2)] if w > h else [((x0 + x1) / 2, y0 + r), ((x0 + x1) / 2, y1 - r)]
+            out.append(Stroke(ends, 2 * r, bands[0].color))
+        else:
+            out.append(Stroke([(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)], 0.0, bands[0].color, filled=True))
+    page.strokes = out
+
+
+def _is_box(s: Stroke) -> bool:
+    return all(a[0] == b[0] or a[1] == b[1] for a, b in zip(s.points, s.points[1:]))
+
+
+def as_lines(page: Page) -> None:
+    """The lines of such a page, and its dots and thick outlines, as other pages have them."""
+    _bands(page)
+    spines(page, sure=True)
+    discs(page)
+    solids(page)
+    outlines(page)
 
 
 def read_plotted(page: Page, read, only=None) -> int:

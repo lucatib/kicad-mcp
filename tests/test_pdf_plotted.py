@@ -195,3 +195,17 @@ def test_without_ocr_the_page_is_refused_with_the_reason(tmp_path, monkeypatch):
     with pytest.raises(ToolInputError, match="takes OCR to read") as e:
         importer.convert(None, pdf, output_dir=tmp_path / "out")
     assert "image extra" in e.value.remedy
+
+
+def test_lines_filled_band_by_band_are_lines_again():
+    def band(x0, y0, x1, y1):
+        return Stroke([(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)], 0.02, (0.0,), filled=True)
+
+    strokes = [band(0, 10 + 0.02 * k, 20, 10.02 + 0.02 * k) for k in range(10)]      # a line 0.2 wide
+    strokes += [band(30, 5 + 0.02 * k, 33, 5.02 + 0.02 * k) for k in range(100)]     # a solid box, 3 x 2
+    page = Page(1, 100, 100, strokes, [])
+    assert plotted.is_filled(page)
+    plotted._bands(page)
+    line, box = sorted(page.strokes, key=lambda s: len(s.points))
+    assert len(line.points) == 2 and abs(line.width - 0.2) < 0.01 and abs(line.points[0][1] - 10.1) < 0.01
+    assert box.filled and tuple(round(v, 2) for v in box.box) == (30, 5, 33, 7)

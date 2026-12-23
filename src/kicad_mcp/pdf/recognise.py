@@ -30,7 +30,7 @@ P = tuple[float, float]
 
 PREFIXES = set("ANT AE BAT BT BZ CF CN CON CR C DS D E FB FD FID F G H IC IR JP J K LED LS L MOD MOS MK MP M NT OSC PCB PS P Q RN "
                "RP RT RV RR R SV SW S TP TR T U VR VD VT V W XTAL X XA XB XC XD XT Y ZD Z".split())
-REF = re.compile(r"(?!(?:V(?:CC|DD|SS|EE)|A?GND)\d)[A-Z]{1,4}\d{1,4}(?:-?[A-Z])?")   # not VDD33, a supply
+REF = re.compile(r"(?!(?:V(?:CC|DD|SS|EE)|A?GND)\d)(?:[A-Z]{1,4}|U\$)\d{1,4}(?:-?[A-Z])?")   # not VDD33, a supply
 QUANTITY = re.compile(r"(?i)(NC|DNP|DNI|[\d.,]+\s*(?:[pnuµμmkKMGR]?\s*(?:F|H|R|Ω|ohms?|Hz)?)(?:\d+)?(?:[/@,\s].*)?)")
 RAIL = re.compile(r"[+-]\d*V\w*|[+-]\d|\d+V\d*$|V(?:CC|DD|IN|BAT|REF)\w*$")
 CASES = {"0201", "0402", "0603", "0805", "1206", "1210", "1812", "2010", "2512"}         # sizes of chip parts, no values
@@ -1087,7 +1087,8 @@ class _Recogniser:
                 self.out.graphics.append(s)                    # the sheet's frame
                 continue
             if is_rect(s) and min(b[2] - b[0], b[3] - b[1]) > 8 * g and \
-                    sum(re.fullmatch(r"[RCLD]\d+", t.text) is not None and box_in(t.box, b) for t in self.texts) > 1 and \
+                    sum(re.fullmatch(r"[RCLD]\d+", t.text) is not None and box_in(t.box, b) and self._edge_distance(t, b) > 3 * g
+                        for t in self.texts) > 1 and \
                     not any(re.fullmatch(r"\d{1,3}", t.text) and self._edge_distance(t, b) < 2 * g for t in self.texts):
                 self.out.graphics.append(s)
                 continue
@@ -2333,7 +2334,7 @@ class _Recogniser:
         refs = self._free(lambda t: REF.fullmatch(t.text) is not None and
                           re.match(r"[A-Z]+", t.text).group() in PREFIXES)
         count = Counter(self.texts[i].text for i in refs)
-        for b in [b for b in self.bodies if sum(inside(self.texts[i].center, b.box) for i in refs) > 2 and self._table(b)]:
+        for b in [b for b in self.bodies if sum(inside(self.texts[i].center, b.box) for i in refs) > 2 and len(b.pins) < 4 and self._table(b)]:
             self.bodies.remove(b)
             self.out.graphics += b.art
         bodies = [b for b in self.bodies if b.pins]

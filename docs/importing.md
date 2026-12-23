@@ -25,7 +25,9 @@ strokes that make letters are told from the drawing and read by OCR (the `image`
 extra), all alike letters voting on what they are; wires and pins keep their exact
 lines. Such drawings often mark each pin's tip with a dot or a small cross and keep
 to no grid: the marks then tell parts from wires. The report lists the pages under
-`text_read_by_ocr_on_pages`; check their names and values.
+`text_read_by_ocr_on_pages`; check their names and values. Words given as many small
+pictures are read the same way, and lines given as thin filled shapes become lines again.
+A page that is one scanned picture has no lines: use `import_pdf_image` for it.
 
 Text extraction uses
 [pdfminer.six](https://github.com/pdfminer/pdfminer.six) (MIT).
