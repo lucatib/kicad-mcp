@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
@@ -177,3 +178,20 @@ def test_the_board_of_a_model_has_its_parts_nets_and_tracks(tmp_path):
     assert [pads["J1.2"].GetPosition().x / 1e6, pads["J1.2"].GetPosition().y / 1e6] == pytest.approx([57, 62], abs=.01)
     with pytest.raises(ToolInputError, match="exists"):
         model_board.generate(server.install(), path, drawn["schematic"])
+
+
+@pytest.mark.parametrize("turn, angle", [(0, 180), (90, 90), (180, 0), (270, 270)])
+def test_a_part_on_the_back_is_not_mirrored(turn, angle):
+    """Seen from the back a chip there looks as any chip does; the angle is the one KiCad gives a flipped footprint."""
+    sot = (("1", -.94, -.95, 1.3, .6), ("2", -.94, .95, 1.3, .6), ("3", .94, 0, 1.3, .6))
+    a = np.deg2rad(turn)
+    seen = {n: (10 + x * np.cos(a) + y * np.sin(a), 8 - x * np.sin(a) + y * np.cos(a)) for n, x, y, _, _ in sot}
+    img = face([], vias=[])
+    for x, y in seen.values():
+        w, h = (.6, 1.3) if turn % 180 else (1.3, .6)
+        p, q = px([(x - w / 2, y - h / 2), (x + w / 2, y + h / 2)])
+        cv2.rectangle(img, tuple(map(int, p // 16)), tuple(map(int, q // 16)), SOLDER, -1)
+    f = SimpleNamespace(img=img, k=K, origin=[M, M], size=[W, H], name="back", px=lambda p: np.float64(p) * K + M)
+    laid, _, kicad, _ = board_pads.Fitter(f, np.zeros(img.shape[:2], bool)).fit(sot, np.array([10., 8.]))
+    assert kicad == angle
+    assert all(laid[n][0][:2] == pytest.approx(seen[n], abs=.2) for n in seen)

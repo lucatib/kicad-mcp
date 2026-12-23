@@ -115,15 +115,14 @@ class Fitter:
         where the footprint's own origin lies."""
         _, np = _cv()
         base = np.array([p[1:] for p in pads], float)
-        mirror = -1 if self.face.name == "back" else 1
         near = np.arange(-shift, shift + 1e-6, .1)
         ox, oy = (g.ravel()[:, None] for g in np.meshgrid(near, near))
         best = None
         # a rigid many-pinned package is not stretched, or its pins would slip by one
         for turn in (0, 90, 180, 270) if rotation is None else (rotation,):
             a = np.deg2rad(turn)
-            x = base[:, 0] * mirror * np.cos(a) + base[:, 1] * np.sin(a)
-            y = -base[:, 0] * mirror * np.sin(a) + base[:, 1] * np.cos(a)
+            x = base[:, 0] * np.cos(a) + base[:, 1] * np.sin(a)
+            y = -base[:, 0] * np.sin(a) + base[:, 1] * np.cos(a)
             across = round(turn / 90) % 2
             w, h = (base[:, 3], base[:, 2]) if across else (base[:, 2], base[:, 3])
             # beside a slender pad lies the next one: only its ends tell where it is
@@ -149,7 +148,8 @@ class Fitter:
         placed: dict = {}
         for p, *box in zip(pads, px, py, w, h):
             placed.setdefault(p[0], []).append([round(float(v), 2) for v in box])
-        return placed, round(clear, 2), turn, origin
+        # KiCad turns a footprint over top to bottom, so on the back its angle runs the other way from half a turn
+        return placed, round(clear, 2), (180 - turn) % 360 if self.face.name == "back" else turn, origin
 
     def unexplained(self, boxes) -> list[list[float]]:
         """Metal the size of a pad under none of these boxes: [x, y, width, height] in mm, largest first."""
