@@ -17,8 +17,8 @@ from __future__ import annotations
 import struct
 
 from .dsn import (
-    DEVICE, DRAWN_INSTANCE, GLOBAL, GLOBAL_SYMBOL, LIBRARY_PART, OFFPAGE, OFFPAGE_SYMBOL, P_ARC, P_BEZIER, P_ELLIPSE, P_LINE,
-    P_POLYGON, P_POLYLINE, P_RECT, P_TEXT, P_VECTOR, PACKAGE, PLACED_INSTANCE, PORT, PORT_SYMBOL, PORT_TYPES, TITLE_BLOCK,
+    DEVICE, DRAWN_INSTANCE, GLOBAL, GLOBAL_SYMBOL, LIBRARY_PART, OFFPAGE, OFFPAGE_SYMBOL, P_ARC, P_BEZIER, P_BITMAP, P_ELLIPSE,
+    P_LINE, P_POLYGON, P_POLYLINE, P_RECT, P_TEXT, P_VECTOR, PACKAGE, PLACED_INSTANCE, PORT, PORT_SYMBOL, PORT_TYPES, TITLE_BLOCK,
     WIRE_BUS, WIRE_SCALAR, Block, Device, DisplayProp, DsnError, Graphic, Instance, LibPart, Package, Page, Pin,
     Primitive, Reader, Wire,
 )
@@ -106,6 +106,14 @@ def _prim(r: LReader, in_vector: bool = False) -> Primitive:
         font = r.u16()
         r.p += 2
         return Primitive("text", [(x, y), (x1, y1), (x2, y2)], text=r.text(), font=font)
+    if t == P_BITMAP:              # a picture (a logo): its place is kept as a frame, its pixels are not
+        x1, y1, x2, y2 = (r.i32() for _ in range(4))
+        r.p += 16
+        size = r.u32()
+        if size < 40 or r.p + size > len(r.b) or struct.unpack_from("<I", r.b, r.p)[0] != 40:     # BITMAPINFOHEADER
+            raise DsnError(f"bitmap not understood at {at}")
+        r.p += size
+        return Primitive("rect", [(x1, y1), (x2, y2)])
     raise DsnError(f"unknown primitive type {t} at {at}")
 
 

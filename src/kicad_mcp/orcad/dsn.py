@@ -749,6 +749,11 @@ def _page(data: bytes, strings: list[str], warnings: list[str]) -> Page:
     return Page(name, width, height, nets, wires, instances, ports, globs, offs, ncs, entries, graphics, titles)
 
 
+def _stream_name(name: str) -> str:
+    """A schematic or page name as the user wrote it: a compound file cannot store "/", so Capture writes \\x02."""
+    return name.replace("\x02", "/")
+
+
 def _attach_blocks(pages: list[Page], by_view: dict, pages_of, unread: list[str], warnings: list[str]) -> None:
     """Read the schematic each hierarchical block stands for and add its page to `pages`.
 
@@ -820,8 +825,8 @@ def read(path: str | Path, schematic: str | None = None) -> Design:
         by_view: dict[str, list[str]] = {}
         for s in streams:
             if s.startswith("Views/") and "/Pages/" in s:
-                by_view.setdefault(s.split("/")[1], []).append(s)
-        schematics = {v: [s.split("/")[-1] for s in ss] for v, ss in by_view.items()}
+                by_view.setdefault(_stream_name(s.split("/")[1]), []).append(s)
+        schematics = {v: [_stream_name(s.split("/")[-1]) for s in ss] for v, ss in by_view.items()}
         if schematic is not None:
             chosen = next((v for v in by_view if v.lower() == schematic.lower()), None)
             if chosen is None:
@@ -847,7 +852,7 @@ def read(path: str | Path, schematic: str | None = None) -> Design:
                     page = (dsn_legacy.page(page_data[s], strings, warnings, major) if legacy
                             else _page(page_data[s], strings, warnings))
                 except (DsnError, struct.error, IndexError) as exc:
-                    name = s.split("/")[-1]
+                    name = _stream_name(s.split("/")[-1])
                     unread.append(name if view == chosen else f"{view}/{name}")
                     warnings.append(f"page {name!r} unreadable: {exc}")
                     continue

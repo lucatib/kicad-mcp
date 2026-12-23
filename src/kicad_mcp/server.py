@@ -32,6 +32,8 @@ from . import freshness  # first: its snapshot of src/ is the code this process 
 from . import access, checkpoints, firmware, readback
 from . import cli as kcli
 from .altium import importer as _altium_importer
+from .eagle import importer as _eagle_importer
+from .multisim import importer as _multisim_importer
 from .orcad import importer as _orcad_importer
 from .pdf import importer as _pdf_importer
 from .image import importer as _image_importer
@@ -76,7 +78,7 @@ mcp = MCPServer(
         "export_pcb calls. Check with run_drc (schematic_parity) and check_dfm first. "
         "For real parts, stock and prices use search_parts, assign_lcsc_parts and "
         "price_bom; a part missing from KiCad's libraries comes in whole (symbol, "
-        "footprint, 3D) with import_lcsc_part. Altium and OrCAD Capture designs convert with import_altium and import_orcad; a schematic that exists only as a PDF (from any CAD program) with import_pdf, and one that exists only as a picture or scanned PDF with import_image or import_pdf_image. "
+        "footprint, 3D) with import_lcsc_part. Altium and OrCAD Capture designs convert with import_altium and import_orcad, binary Eagle schematics (Eagle 3 to 5) with import_eagle, NI Multisim ones with import_multisim; a schematic that exists only as a PDF (from any CAD program) with import_pdf, and one that exists only as a picture or scanned PDF with import_image or import_pdf_image. "
         "To tidy a drawn schematic sheet: schematic_audit, then redraw_nets or move_symbols. "
         "To finish a routed board: add_teardrops, tune_length. To see what changed between "
         "two revisions (files or git revisions) use diff_revisions. "
@@ -183,7 +185,7 @@ def tool_result(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs) -> dict:
         result = invoke(*args, **kwargs)
-        if fn.__name__ in {"import_altium", "import_orcad", "import_pdf", "import_image", "import_pdf_image"}:
+        if fn.__name__ in {"import_altium", "import_orcad", "import_eagle", "import_multisim", "import_pdf", "import_image", "import_pdf_image"}:
             return import_policy(result)
         return result
 
@@ -1839,6 +1841,57 @@ def import_orcad(source: str, output_dir: str | None = None, project_name: str |
     """
     return _orcad_importer.convert(install(), source, output_dir=output_dir, project_name=project_name,
                                    overwrite=overwrite, board=board, schematic=schematic)
+
+
+@mcp.tool(annotations=EDIT)
+@tool_result
+def import_eagle(source: str, output_dir: str | None = None, project_name: str | None = None,
+                 overwrite: bool = False, mode: str = "auto", project: str | None = None) -> dict:
+    """Convert a binary Eagle schematic (.sch saved by Eagle 3 to 5), which KiCad cannot open, into a KiCad project, checked net by net. Works with KiCad closed.
+
+    Eagle 6 and later save XML, which KiCad imports itself (File > Import
+    Non-KiCad Project); such a file is refused with that advice. Every sheet
+    becomes a sheet; parts keep designators, values, pad numbers and pin
+    names, gates become units, supply symbols power symbols, and net labels
+    labels. KiCad's netlist of the result is compared with the pins and pads
+    Eagle stores for every net: `aligned` says whether they all match.
+    Footprints are not converted: Eagle's package name stays in the
+    Eagle_Package field. Boards (.brd) are not read.
+
+    The project goes to `output_dir` (default `<name>_kicad` beside the
+    file), which must be empty unless `overwrite`; the full report is
+    `import_report.json` there. `mode` and `project` add the sheets to an
+    existing project instead, as in import_pdf ('auto': a single sheet goes
+    to the project open in KiCad).
+    """
+    return _eagle_importer.convert(install(), source, output_dir=output_dir, project_name=project_name,
+                                   overwrite=overwrite, mode=mode, project=project)
+
+
+@mcp.tool(annotations=EDIT)
+@tool_result
+def import_multisim(source: str, output_dir: str | None = None, project_name: str | None = None,
+                    overwrite: bool = False, mode: str = "auto", project: str | None = None) -> dict:
+    """Convert an NI Multisim schematic (.ms11 to .ms14) into a KiCad project, checked net by net. Works with KiCad closed.
+
+    Symbols are drawn as Multisim draws them, with designators, values, pins
+    and wires; ground symbols become power symbols. KiCad's netlist of the
+    result is compared with the nodes Multisim stores for its simulator:
+    `aligned` says whether they all match. Simulation models, analyses and
+    instrument settings are not converted, and footprints are not either.
+    Several sheets become separate sheets, whose connectors must be joined by
+    hand. Multisim 10 and earlier store the sheet in a form this tool does
+    not know: save the design again in Multisim 11 or later, or use
+    import_pdf on a print.
+
+    The project goes to `output_dir` (default `<name>_kicad` beside the
+    file), which must be empty unless `overwrite`; the full report is
+    `import_report.json` there. `mode` and `project` add the sheets to an
+    existing project instead, as in import_pdf ('auto': a single sheet goes
+    to the project open in KiCad).
+    """
+    return _multisim_importer.convert(install(), source, output_dir=output_dir, project_name=project_name,
+                                      overwrite=overwrite, mode=mode, project=project)
 
 
 @mcp.tool(annotations=EDIT)

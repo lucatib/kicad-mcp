@@ -63,7 +63,7 @@ Tools for each step: [Schematic](#schematics) ([import](#import),
 
 ## Tools
 
-**166 tools in 12 categories.** Each category links to its tools
+**168 tools in 12 categories.** Each category links to its tools
 below. `search_tools` searches them from the client.
 
 | Category | Tools | Groups |
@@ -558,9 +558,9 @@ More: [Checks, parts and manufacturing](https://github.com/lucatib/kicad-mcp/blo
 
 ### Import
 
-5 tools. Bring in Altium, OrCAD, PDF and picture schematics.
+7 tools. Bring in Altium, OrCAD, Eagle, Multisim, PDF and picture schematics.
 
-- **CAD files (2):** `import_altium`, `import_orcad`
+- **CAD files (4):** `import_altium`, `import_orcad`, `import_eagle`, `import_multisim`
 - **PDFs and pictures (3):** `import_pdf`, `import_image`, `import_pdf_image`
 
 More: [Importing designs](https://github.com/lucatib/kicad-mcp/blob/main/docs/importing.md), [Altium 3D import](https://github.com/lucatib/kicad-mcp/blob/main/docs/altium-3d.md)

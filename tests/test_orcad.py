@@ -127,6 +127,17 @@ def test_legacy_primitives_have_fixed_sizes():
     assert got[4].text == "+"
 
 
+def test_legacy_bitmap_keeps_its_frame_and_the_records_after_it():
+    from kicad_mcp.orcad import dsn_legacy as L
+    dib = struct.pack("<I", 40) + bytes(60)
+    line = bytes([41]) + struct.pack("<4i", 0, 10, 6, 4) + bytes(8)
+    r = L.LReader(bytes([47]) + struct.pack("<8i", 5, 6, 70, 80, 0, 0, 0, 0) + struct.pack("<I", len(dib)) + dib + line)
+    got = [L._prim(r), L._prim(r)]
+    assert [g.kind for g in got] == ["rect", "line"] and got[0].points == [(5, 6), (70, 80)]
+    with pytest.raises(dsn.DsnError, match="bitmap"):
+        L._prim(L.LReader(bytes([47]) + bytes(32) + struct.pack("<I", 500) + bytes(8)))
+
+
 def test_legacy_record_prefix_has_u16_pairs():
     from kicad_mcp.orcad import dsn_legacy as L
     r = L.LReader(bytes([13]) + struct.pack("<h", 2) + struct.pack("<4H", 1, 2, 3, 4) + bytes([39, 0xFF, 0xFF]))
@@ -327,6 +338,30 @@ def test_a_name_stays_put_on_a_wire_without_an_open_end():
                         _wire(3, 3, 40, 30, 40, 90)])
     spots = _label_spots(page)
     assert spots["JOINED"][:2] == (20, 0) and spots["TOUCHING"][:2] == (20, 50)
+
+
+def test_a_name_on_a_crossing_moves_off_the_other_net():
+    """In KiCad a label on two crossing wires names both."""
+    page = _page(instances=[_inst("R1", "R", (0, 0, 1)), _inst("R2", "R", (40, 0, 1))],
+                 wires=[_named(1, 1, (0, 0, 40, 0), "MINE", (20, 0)), _wire(2, 2, 20, -30, 20, 30)])
+    x, y, _angle = _label_spots(page)["MINE"]
+    assert y == 0 and 0 <= x <= 40 and x != 20
+
+
+def test_a_datasheet_property_fills_kicads_own_field():
+    from kicad_mcp import sexpr
+    inst = _inst("R1", "R", (0, 0, 1))
+    inst.props["Datasheet"] = "http://example.com/r.pdf"
+    symbol = next(sexpr.children(_drawn(_page(instances=[inst])), "symbol"))
+    assert [p[2] for p in sexpr.children(symbol, "property") if p[1] == "Datasheet"] == ["http://example.com/r.pdf"]
+
+
+def test_a_block_finds_the_schematic_whose_name_holds_a_slash():
+    child = _page("P")
+    block = dsn.Block("IO", "POWER I/O", 0, 0, 0, {}, _part("BOX", "A"), [])
+    pages, unread = [_page("M", blocks=[block])], []
+    dsn._attach_blocks(pages, {dsn._stream_name("POWER I\x02O"): ["s"]}, lambda view: [child], unread, [])
+    assert block.child is child and not unread
 
 
 def test_bus_with_two_ranges_keeps_the_widest_label():

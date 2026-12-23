@@ -1375,3 +1375,127 @@ def test_text_of_only_spaces_is_dropped():
     out = reader._join([blank, word])
     assert [t.text for t in out] == ["VCC"]
     assert out[0].x == pytest.approx(31.0)
+
+
+def with_a_diode() -> Drawing:
+    """A diode as Altium prints it: its line runs on through the triangle, and "D1", which looks like a pad
+    number, stands beside it."""
+    d = orcad_colours()
+    wire, body = (0.502, 0, 0.251), (1, 0, 0)
+    d.dot(8, 4, color=(1, 0, 1))
+    d.dot(8, 22, color=(1, 0, 1))
+    d.line((8, 4), (8, 10), color=wire)
+    d.line((8, 15), (8, 22), color=wire)
+    for a, b in ((10, 11), (11, 14), (14, 15)):
+        d.line((8, a), (8, b), color=body)
+    d.line((7.1, 11.6), (8.9, 11.6), (8, 13), close=True, color=body)
+    d.line((7.1, 13), (8.9, 13), color=body)
+    d.text(9.2, 12.6, "D1")
+    return d
+
+
+def test_a_diode_with_its_line_drawn_through_keeps_both_pins(tmp_path):
+    c = _circuit_from(with_a_diode(), tmp_path)
+    parts = {p.ref: p for p in c.parts}
+    assert set(parts) == {"D1", "R1", "R2"}
+    assert len(parts["D1"].pins) == 2
+    (xa, ya), (xb, yb) = (p.at for p in parts["D1"].pins)
+    assert abs(xa - xb) < 0.1 * c.grid and abs(ya - yb) == pytest.approx(5 * c.grid, abs=0.1 * c.grid)
+
+
+def test_a_thick_line_in_the_wires_colour_is_a_bus(tmp_path):
+    d = orcad_colours()
+    wire = (0.502, 0, 0.251)
+    d.line((52, 3), (52, 22), width=0.35, color=wire)
+    for y in (8, 12):
+        d.line((44, y), (51, y), color=wire)
+        d.line((51, y), (52, y - 1), color=wire)
+    c = _circuit_from(d, tmp_path)
+    ends = {round((p[0] - c.origin[0]) / c.grid - round((c.wires[0][0][0] - c.origin[0]) / c.grid)) for w in c.wires for p in w}
+    assert max(ends) - min(ends) == 49                         # x = 2 to 51: neither the bus nor its entries
+    assert len(c.graphics) == 3
+
+
+def test_wires_take_the_colour_the_dots_sit_on(tmp_path):
+    d = orcad_colours()
+    d.ops = [op.replace("1 0 1 rg", "1 0 0 rg") for op in d.ops]   # dots painted like the parts, as Altium's maroon ones
+    c = _circuit_from(d, tmp_path)
+    assert c.wire_color == pytest.approx((0.502, 0, 0.251), abs=0.01)
+    assert sorted(p.ref for p in c.parts) == ["R1", "R2"]
+
+
+def test_a_page_without_dots_takes_the_colour_of_the_other_pages(tmp_path):
+    whole, bare = orcad_colours(), orcad_colours()
+    bare.ops = [op for op in bare.ops if " c " not in op]
+    pages = []
+    for name, d in (("a.pdf", whole), ("b.pdf", bare)):
+        (tmp_path / name).write_bytes(d.pdf())
+        pages += reader.read(tmp_path / name)
+    assert recognise.recognise(pages[1]).wire_color is None
+    first, second = recognise.recognise_pages(pages)
+    assert second.wire_color == first.wire_color is not None
+
+
+def test_the_grid_holds_across_a_large_sheet():
+    pitch = 1.31537
+    pts = [(2.0 + pitch * i, 1.0 + pitch * j) for i in range(0, 900, 7) for j in range(0, 600, 41)]
+    found, x0, _ = recognise.find_grid(pts)
+    far = (2.0 + pitch * 896 - x0) / found
+    assert far == pytest.approx(round(far), abs=0.01)
+
+
+def _bare(texts=()):
+    a = recognise._Recogniser(reader.Page(1, 100, 100, texts=list(texts)))
+    a.g, a.x0, a.y0, a.wire_color = 1, 0, 0, None
+    a.out = recognise.Circuit(a.page, 1)
+    a.dots, a.ladders, a.leads, a.art, a.cond = set(), [], [], [], []
+    return a
+
+
+@pytest.mark.parametrize("dot", [False, True])
+def test_a_port_drawn_line_by_line_is_no_wiring(dot):
+    a = _bare()
+    a.art = [reader.Stroke([(0, 0), (1, -1)]), reader.Stroke([(0, 0), (1, 1)])]
+    outline = [((1, -1), (4, -1), False), ((4, -1), (4, 1), False), ((4, 1), (1, 1), False)]
+    wire = ((-6, 0), (0, 0), False)
+    a.cond = [*outline, wire]
+    if dot:                                                    # a junction on a corner: they are wires after all
+        a.dots = {(4, 1)}
+    a._pentagons()
+    if dot:
+        assert a.cond == [*outline, wire]
+    else:
+        assert a.cond == [wire] and len(a.art) == 1 and a.art[0].closed
+
+
+def test_resistors_stacked_beside_a_ground_bar_come_apart():
+    a = _bare()
+    box = lambda y: reader.Stroke([(2, y - .4), (5, y - .4), (5, y + .4), (2, y + .4), (2, y - .4)])  # noqa: E731
+    pins = [recognise.Pin((x, y), (xi, y)) for y in (0, 1) for x, xi in ((0, 2), (7, 5))]
+    ground = recognise.Pin((8, 3), (8, 2.4))
+    bar = reader.Stroke([(7.5, 2.4), (8.5, 2.4)])
+    parts, rest = a._apart_boxes(recognise.Part([box(0), box(1), bar], [*pins, ground]))
+    assert [p.kind for p in parts] == ["R", "R"] and all(len(p.pins) == 2 for p in parts)
+    assert rest.art == [bar] and rest.pins == [ground]
+
+
+def test_the_colour_of_values_tells_them_from_net_names():
+    blue, red = (0, 0, 0.5), (0.5, 0, 0)
+    def text(s, color):  # noqa: E306
+        t = reader.Text(s, 1, 1, 0, 1, 2)
+        t.color = color
+        return t
+    refs = [text(f"R{k}", blue) for k in range(1, 7)]
+    assert _bare([*refs, text("GND", red), text("VCC", red)])._field_paint() == blue
+    assert _bare([*refs, text("GND", blue), text("VCC", blue)])._field_paint() is None
+
+
+def test_rows_of_a_connector_get_their_units_letter():
+    from kicad_mcp.pdf.to_kicad import UNIT, pins_apart
+    c = recognise.Circuit(reader.Page(1, 200, 200), 1)
+    for unit in range(2):
+        c.parts.append(recognise.Part([], [recognise.Pin((unit * 50, 5 * n), (unit * 50 + 1, 5 * n), str(n)) for n in range(1, 5)]))
+    refs = {id(p): f"X2{UNIT}{k + 1}" for k, p in enumerate(c.parts)}
+    changed = pins_apart([c], refs, {"X2": c.parts}, None)
+    assert changed[0]["part"] == "X2" and changed[0]["numbers"] == ["1", "2", "3", "4"]
+    assert [[q.number for q in p.pins] for p in c.parts] == [["A1", "A2", "A3", "A4"], ["B1", "B2", "B3", "B4"]]

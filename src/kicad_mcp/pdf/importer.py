@@ -31,6 +31,7 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
 
     read = reader.read(src, pages)
     circuits, skipped = [], []
+    drawings = []
     for page in read:
         if not page.strokes and page.images:
             skipped.append({"page": page.number, "why": "a scanned image: there are no lines to read"})
@@ -38,10 +39,12 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
         if page.strokes and not page.texts:
             skipped.append({"page": page.number, "why": "its text is drawn as strokes: import_pdf_image reads it by OCR"})
             continue
-        try:
-            circuits.append(recognise.recognise(page))
-        except recognise.NotASchematic:
+        drawings.append(page)
+    for page, circuit in zip(drawings, recognise.recognise_pages(drawings)):
+        if circuit is None:
             skipped.append({"page": page.number, "why": "no wiring found"})
+        else:
+            circuits.append(circuit)
     if not circuits:
         scanned = any("scanned" in s["why"] or "OCR" in s["why"] for s in skipped)
         raise ToolInputError(

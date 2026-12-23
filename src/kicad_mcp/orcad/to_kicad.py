@@ -39,6 +39,8 @@ ETYPES = {"input": "input", "output": "output", "bidirectional": "bidirectional"
 ROT = {0: (1, 0, 0, 1), 1: (0, 1, -1, 0), 2: (-1, 0, 0, -1), 3: (0, -1, 1, 0)}
 
 
+FIELDS = {"Reference", "Value", "Footprint", "Datasheet"}      # every KiCad symbol has these; written once
+GRID = 10       # Capture units between two pins
 MARGIN = 50     # Capture units around the page, so the drawing clears KiCad's frame
 FIELD_FONT = 1.016
 
@@ -456,6 +458,20 @@ def _open_end(w: dsn.Wire, wires: list[dsn.Wire], taken: set[tuple[int, int]]) -
     return None
 
 
+def _off_crossing(at: tuple[int, int], w: dsn.Wire, wires: list[dsn.Wire]) -> tuple[int, int]:
+    """The point of `w` nearest to `at` that no wire of another net passes: a label on a crossing joins both in KiCad."""
+    others = [((o.x1, o.y1), (o.x2, o.y2)) for o in wires if not o.bus and o.net != w.net]
+
+    def crossed(p):
+        return any(p in ends or _on_segment(p, *ends) for ends in others)
+
+    if not crossed(at):
+        return at
+    n = max(abs(w.x2 - w.x1), abs(w.y2 - w.y1)) // GRID
+    spots = [(w.x1 + (w.x2 - w.x1) * k // n, w.y1 + (w.y2 - w.y1) * k // n) for k in range(n + 1)] if n else []
+    return min((p for p in spots if not crossed(p)), key=lambda p: abs(p[0] - at[0]) + abs(p[1] - at[1]), default=at)
+
+
 def graphic_offset(code: int, w: int, h: int, x: int, y: int) -> tuple[float, float]:
     """Page position of a graphic's library origin from its stored top-left corner."""
     corners = [orc(code, cx, cy) for cx, cy in ((0, 0), (w, 0), (0, h), (w, h))]
@@ -555,6 +571,8 @@ class SheetWriter:
             for name, ax, ay, _rot in w.aliases:
                 at = _nearest_on_wires((ax, ay), [w])
                 at = (round(at[0]), round(at[1]))
+                if not w.bus:
+                    at = _off_crossing(at, w, page.wires)
                 horizontal = w.y1 == w.y2
                 if w.bus and name != widest[w.net]:
                     body.append(make("text", name, make("exclude_from_sim", Sym("no")), make("at", pm(ax), pm(ay), 0),
@@ -676,10 +694,11 @@ class SheetWriter:
         node.append(field("Reference", ref, "Part Reference", False))
         node.append(field("Value", inst.value or safe_name(inst.symbol), "Value", False))
         node.append(field("Footprint", fp, "", True))
-        node.append(field("Datasheet", "", "", True))
+        # the part's own Datasheet property is KiCad's field: a second one would be renamed Datasheet_1
+        node.append(field("Datasheet", inst.props.get("Datasheet", ""), "Datasheet", True))
         node.append(field("OrCAD_Footprint", fp_orcad, "PCB Footprint", True))
         for k, v in inst.props.items():
-            if k in IGNORED_PROPS or not v or k.upper().startswith("COMP"):
+            if k in IGNORED_PROPS or k in FIELDS or not v or k.upper().startswith("COMP"):
                 continue
             node.append(field(k, v, k, True))
         for num in self.lib.unit_pins.get(name, {}).get(unit, []):

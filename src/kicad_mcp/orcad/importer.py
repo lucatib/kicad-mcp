@@ -441,13 +441,13 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
         check = compare(orc_nets, kicad_nets)
     except cli.CliError as exc:
         check = {"error": str(exc)}
-    erc = _erc(install, root_file)
     refs_all = {i.reference for p in design.pages for i in p.instances}
     board_report = None
     if pcb_layout is not None:
         fields = _symbol_fields([out / f for f in files])
         board_report = _write_board(install, pcb_layout, out, name, kicad_nets or {}, refs_all, pro, fields,
                                     list(names.values()))
+    erc = _erc(install, root_file)          # after the board, whose footprint library the symbols name
 
     parts = sum(len(p.instances) for p in design.pages)
     refs = {i.reference for p in design.pages for i in p.instances}
@@ -477,6 +477,7 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
         "netlist_check": {**check, "issues": check.get("issues", [])[:CAP]},
         "erc": erc,
         "unread_pages": design.unread_pages,
+        "pin_numbers_used_twice": _pins_numbered_twice(design)[:CAP],
         "duplicate_references": sorted(_duplicated(design))[:CAP],
         "reader_warnings": design.warnings[:CAP],
         "notes": [dict(kind=k, items=(v if v and isinstance(v[0], dict) else sorted(set(v)))[:CAP]) for k, v in writer.report.items()],
@@ -484,6 +485,20 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
     (out / "import_report.json").write_text(json.dumps(report, indent=2, default=str), encoding="utf-8")
     report["report_file"] = str(out / "import_report.json")
     return report
+
+
+def _pins_numbered_twice(design: dsn.Design) -> list[dict]:
+    """Parts whose library symbol gives one pin number to pins of different names: which of them is the pad is the
+    designer's to say, and KiCad's netlist can show the pad on either one's net."""
+    out = []
+    for page in design.pages:
+        for inst in page.instances:
+            part = design.part(inst.symbol, inst.library)
+            names: dict[str, set[str]] = defaultdict(set)
+            for p in part.pins if part else []:
+                names[_pin_number(design, inst, p.index)].add(p.name)
+            out += [{"ref": inst.reference, "pin": n, "names": sorted(v)} for n, v in names.items() if len(v) > 1]
+    return out
 
 
 def _symbol_fields(sheets: list[Path]) -> dict[str, dict[str, str]]:

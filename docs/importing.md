@@ -1,6 +1,6 @@
 # Importing designs
 
-Schematic PDFs and pictures, OrCAD, and adding to an existing project. For Altium 3D models see [Altium 3D import](altium-3d.md).
+Schematic PDFs and pictures, OrCAD, Eagle, Multisim, and adding to an existing project. For Altium 3D models see [Altium 3D import](altium-3d.md).
 
 ## Schematic PDFs
 
@@ -35,7 +35,7 @@ says which way each page was read. OCR'd values and names deserve a check.
 
 ## Importing into an existing project
 
-`import_pdf`, `import_image` and `import_pdf_image` take `mode`: `new` makes a
+`import_pdf`, `import_image`, `import_pdf_image`, `import_eagle` and `import_multisim` take `mode`: `new` makes a
 new project, `add` adds each page as a new sheet under the root of an existing
 project (`project`, or the one open in KiCad), and `auto` (default) adds a
 single page to the project open in KiCad and makes a new project otherwise.
@@ -71,6 +71,29 @@ rule. The footprints go into `<name>.pretty` and the schematic points at
 them. Pads take their nets from the schematic; where Layout's copper joins
 pads the schematic keeps apart, the report says so, with KiCad's parity and
 DRC beside it.
+
+## Eagle
+
+`import_eagle` reads the binary `.sch` of Eagle 3 to 5, which KiCad cannot
+open (from Eagle 6 the file is XML, and KiCad imports it itself: File > Import
+Non-KiCad Project). Sheets, parts with their gates as units, supply symbols,
+wires, junctions and labels are converted, and KiCad's netlist is compared with
+the pins and pads Eagle stores for each net. Eagle's package name is kept in an
+`Eagle_Package` field; boards and footprints are not converted.
+
+## Multisim
+
+`import_multisim` reads the `.ms11` to `.ms14` schematics of NI Multisim and
+compares KiCad's netlist with the nodes stored for the simulator. Models,
+analyses and instrument settings are left out. Multisim 10 and earlier use an
+undocumented form: save the design again in a later version, or print it to PDF.
+
+## Formats not read
+
+KiCad's own importers do not open these files, and these tools do not either:
+Allegro boards of the 13.x format, PADS binary schematics and boards (KiCad
+reads PADS ASCII exports), Multisim 10 and earlier. A PDF print of the
+schematic goes through `import_pdf`.
 
 ## Import workflow
 

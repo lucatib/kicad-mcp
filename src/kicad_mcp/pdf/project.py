@@ -19,7 +19,7 @@ from ..orcad.to_kicad import uid
 from ..sexpr import make
 from . import recognise
 from .recognise import Circuit
-from .to_kicad import Frame, Library, SheetWriter, designators, kicad_ref
+from .to_kicad import Frame, Library, SheetWriter, designators, kicad_ref, pins_apart
 
 CAP = 50
 
@@ -35,7 +35,7 @@ def out_dir(src: Path, output_dir, project_name: str | None, overwrite: bool) ->
 
 def place(install, circuits: list[Circuit], *, source: Path, mode: str, project: str | None, output_dir,
           project_name: str | None, overwrite: bool, net_scope: str, skipped: list[dict], extra: dict | None = None,
-          expected: dict[str, set[tuple[str, str]]] | None = None) -> dict:
+          expected: dict[str, set[tuple[str, str]]] | None = None, **words) -> dict:
     """Write the pages where `mode` says (pdf.target): a new project, or new sheets of an existing one."""
     from . import target
 
@@ -46,10 +46,12 @@ def place(install, circuits: list[Circuit], *, source: Path, mode: str, project:
         if explicit:
             extra["ignored"] = "output_dir and project_name are for mode 'new'."
         return add_pages(install, circuits, source=source, root=t.root, net_scope=net_scope, skipped=skipped,
-                         extra=extra, expected=expected, open_in_kicad=t.reason != "asked")
+                         extra=extra, expected=expected, open_in_kicad=t.reason != "asked",
+                         **words)
     name, out = out_dir(source, output_dir, project_name, overwrite)
     return write_project(install, circuits, source=source, out=out, name=name, net_scope=net_scope,
-                         overwrite=overwrite, skipped=skipped, extra={"mode_used": "new", **extra}, expected=expected)
+                         overwrite=overwrite, skipped=skipped, extra={"mode_used": "new", **extra}, expected=expected,
+                         **words)
 
 
 def write_project(install, circuits: list[Circuit], *, source: Path, out: Path, name: str, net_scope: str,
@@ -72,6 +74,7 @@ def write_project(install, circuits: list[Circuit], *, source: Path, out: Path, 
         for n in c.names:
             pages_of[n.name].add(k)
     shared = {n for n, ks in pages_of.items() if len(ks) > 1} if net_scope == "global" else set()
+    apart = pins_apart(circuits, refs, groups, shared) if expected is None else []
     lib = Library(name, origin=origin)
     frames = {}
     for c in circuits:
@@ -122,12 +125,12 @@ def write_project(install, circuits: list[Circuit], *, source: Path, out: Path, 
         pro.write_text(_project_json(name), encoding="utf-8")
 
     # check: what KiCad reads from the written project against what was read from the page
-    drawn = expected if expected is not None else \
+    drawn = _renamed(expected, circuits, refs) if expected is not None else \
         recognise.netlist(circuits, {k: _base(v) for k, v in refs.items()}, shared)
     check = _check(install, root_file, drawn)
     erc = _erc(install, root_file)
 
-    doubts = [dict(page=c.page.number, **w) for c in circuits for w in c.warnings]
+    doubts = [dict(page=c.page.number, **w) for c in circuits for w in c.warnings] + apart
     report = {
         "source": str(src),
         "project": str(pro),
@@ -185,7 +188,7 @@ def _check(install, root_file: Path, drawn: dict, only: set[str] | None = None) 
 
 def add_pages(install, circuits: list[Circuit], *, source: Path, root: Path, net_scope: str, skipped: list[dict],
               extra: dict | None = None, expected: dict[str, set[tuple[str, str]]] | None = None,
-              open_in_kicad: bool = False) -> dict:
+              open_in_kicad: bool = False, origin: str = "a PDF schematic", check_note: str | None = None) -> dict:
     """Add each recognised page to the project whose root schematic is `root`, as a new sheet under it.
 
     Designators the project already uses are moved; supply symbols join the project's supplies by name;
@@ -213,12 +216,13 @@ def add_pages(install, circuits: list[Circuit], *, source: Path, root: Path, net
             taken |= hierarchy.symbol_references(tree or [], name)
         refs, groups, renamed = designators(circuits, taken)
         shared = {n.name for c in circuits for n in c.names if n.kind != "power"} if net_scope == "global" else set()
+        apart = pins_apart(circuits, refs, groups, shared) if expected is None else []
 
         nick = f"{name}_imported"
         lib_path, table_path = folder / f"{nick}.kicad_sym", folder / "sym-lib-table"
         lib_before, table_before = library._read(lib_path), library._read(table_path)
         lib_tree = sexpr.parse(lib_before) if lib_before else None
-        lib = Library(nick, reserved={str(n[1]) for n in sexpr.children(lib_tree or [], "symbol") if len(n) > 1})
+        lib = Library(nick, origin=origin, reserved={str(n[1]) for n in sexpr.children(lib_tree or [], "symbol") if len(n) > 1})
         frames = {}
         for c in circuits:
             frame = Frame(c)
@@ -284,16 +288,11 @@ def add_pages(install, circuits: list[Circuit], *, source: Path, root: Path, net
             raise
 
     new_refs = {kicad_ref(r)[0] for r in refs.values()}
-    if expected is not None:
-        # A supplied pin list uses the references before clashes with the target were resolved.
-        moved = {r["was"]: r["now"] for r in renamed if r["why"] == "already in the project"}
-        expected = {net: {(moved.get(ref, ref), pin) for ref, pin in pins}
-                    for net, pins in expected.items()}
-    drawn = expected if expected is not None else \
+    drawn = _renamed(expected, circuits, refs) if expected is not None else \
         recognise.netlist(circuits, {k: _base(v) for k, v in refs.items()}, shared)
     check = _check(install, root, drawn, only=new_refs)
     erc = _erc(install, root)
-    doubts = [dict(page=c.page.number, **w) for c in circuits for w in c.warnings]
+    doubts = [dict(page=c.page.number, **w) for c in circuits for w in c.warnings] + apart
     message = (f"{len(plans)} sheet(s) were added to {root.name}. If the schematic is open in KiCad, "
                "use File > Revert there to see them (changes not saved in KiCad before the import are lost "
                "by reverting: save in KiCad first next time).")
@@ -315,7 +314,7 @@ def add_pages(install, circuits: list[Circuit], *, source: Path, root: Path, net
         "net_scope": net_scope,
         "aligned": check.get("mismatches") == 0 and "error" not in check,
         "netlist_check": {**check, "issues": check.get("issues", [])[:CAP],
-                          "note": "KiCad's netlist of the whole project, on the added parts' pins only, against "
+                          "note": check_note or "KiCad's netlist of the whole project, on the added parts' pins only, against "
                                   "the one read from the page: it shows the writing is faithful, not that the "
                                   "reading is."},
         "erc": erc,
@@ -341,8 +340,18 @@ def add_pages(install, circuits: list[Circuit], *, source: Path, root: Path, net
 
 
 def _base(ref: str) -> str:
-    m = re.fullmatch(r"([A-Z]+\d+)[A-Z]", ref)
-    return m.group(1) if m else ref
+    return kicad_ref(ref)[0]
+
+
+def _renamed(expected: dict[str, set[tuple[str, str]]], circuits: list[Circuit], refs: dict[int, str]) -> dict:
+    """A supplied pin list with the designators the parts ended up with: it was made before clashes were resolved."""
+    now: dict[str, str] = {}
+    parts = [p for c in circuits for p in c.parts if p.ref]
+    for p in parts:
+        now.setdefault(p.ref, _base(refs[id(p)]))
+    for p in parts:
+        now.setdefault(_base(p.ref), _base(refs[id(p)]))
+    return {net: {(now.get(ref, ref), pin) for ref, pin in pins} for net, pins in expected.items()}
 
 
 def _coloured(c) -> bool:

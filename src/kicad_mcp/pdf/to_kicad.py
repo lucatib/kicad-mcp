@@ -11,22 +11,28 @@ from __future__ import annotations
 
 import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 
 from .. import sexpr
 from ..orcad.to_kicad import _font, _pts, _stroke, uid
 from ..sexpr import Sym, make
 from .reader import Stroke, Text
 from .recognise import Circuit, NetName, Part
+from .recognise import netlist as recognise_netlist
 
 STEP = 1.27
+UNIT = "\x1f"                   # between a designator and its unit's number, from a source that states it
 MARGIN = 10                     # grid steps between the drawing and KiCad's frame
 FLAG_TEXT = 3.81                # PWR_FLAG value above the diamond, as in KiCad's power library
 PAPERS = (("A4", 297, 210), ("A3", 420, 297), ("A2", 594, 420), ("A1", 841, 594), ("A0", 1189, 841))
 
 
 def kicad_ref(ref: str) -> tuple[str, int]:
-    """'U1B' -> ('U1', 2): a trailing letter after the number is the unit."""
+    """'U1B' -> ('U1', 2): a trailing letter after the number is the unit. A reader that knows the unit writes
+    it after UNIT instead."""
+    if UNIT in ref:
+        base, unit = ref.split(UNIT)
+        return base, int(unit)
     m = re.fullmatch(r"([A-Z]+\d+)([A-Z])", ref)
     return (m.group(1), ord(m.group(2)) - 64) if m else (ref, 1)
 
@@ -407,22 +413,87 @@ def designators(circuits: list[Circuit], taken=()) -> tuple[dict[int, str], dict
                 taken.add(new)
                 return new
 
+    # R32 and R32B with the same pin numbers are two parts, not two units of one
+    plain = defaultdict(set)
+    for c in circuits:
+        for p in c.parts:
+            if p.ref and kicad_ref(p.ref) == (p.ref, 1):
+                plain[p.ref] |= {q.number for q in p.pins}
+    used: set[tuple[str, int]] = set()
+
     for c in circuits:
         for p in c.parts:
             ref = p.ref
+            if ref and UNIT not in ref and ref not in plain and \
+                    plain[kicad_ref(ref)[0]] & {q.number for q in p.pins}:
+                new, k = f"{ref}1", 1
+                while new in taken:
+                    k += 1
+                    new = f"{ref}{k}"
+                taken.add(new)
+                changes.append({"was": ref, "now": new, "why": f"a part of its own beside {kicad_ref(ref)[0]}"})
+                ref = new
             base = kicad_ref(ref)[0] if ref else ""
             if ref and base in existing:
                 if base not in moved:
                     moved[base] = fresh(re.match(r"[A-Z]*", ref).group() or "U")
                     changes.append({"was": base, "now": moved[base], "why": "already in the project"})
                 ref = moved[base] + ref[len(base):]
-            if not ref or (kicad_ref(ref)[0] in groups and kicad_ref(ref)[1] == 1):
+            if not ref or kicad_ref(ref) in used or (kicad_ref(ref)[0] in groups and kicad_ref(ref) == (ref, 1)):
                 prefix = re.match(r"[A-Z]*", ref).group() if ref else ("U" if p.kind in ("box", "") else p.kind)
                 new = fresh(prefix)
                 changes.append({"was": ref or "(none)", "now": new, "why": "repeated" if ref else "no designator on the page"})
                 ref = new
+            used.add(kicad_ref(ref))
             refs[id(p)] = ref
             groups[kicad_ref(ref)[0]].append(p)
     for base, parts in groups.items():
         parts.sort(key=lambda p: kicad_ref(refs[id(p)])[1])
     return refs, dict(groups), changes
+
+
+def pins_apart(circuits: list[Circuit], refs: dict[int, str], groups: dict[str, list[Part]],
+               shared: set[str] | None) -> list[dict]:
+    """Give each pad of a part drawn in several units one pin, and return what was changed.
+
+    KiCad takes two pins of one number for one pad and keeps only one of their nets. Numbers this reader
+    invented are made to differ; numbers the page prints in two units on different nets are the rows of
+    a connector (X2A and X2C both have a pin 13) and get their unit's letter: A13, C13.
+    """
+    changes = []
+    split = [g for g in groups.values() if len(g) > 1]
+    for group in split:
+        used = {q.number for p in group for q in p.pins if not q.invented}
+        k = 1
+        for q in (q for p in group for q in p.pins if q.invented):
+            while f"X{k}" in used:
+                k += 1
+            q.number = f"X{k}"
+            used.add(q.number)
+    alone = {id(p): f"{i}" for i, p in enumerate(p for c in circuits for p in c.parts)}
+    net_of = {pin: net for net, pins in recognise_netlist(circuits, alone, shared).items() for pin in pins}
+    for group in split:
+        nets = defaultdict(set)
+        copies: Counter = Counter()
+        for p in group:
+            for q in p.pins:
+                nets[q.number].add(net_of.get((alone[id(p)], q.number)))
+                copies[q.number] += 1
+        clash = {n for n, on in nets.items() if copies[n] > 1 and len(on) > 1}
+        if not clash:
+            continue
+        rows = len(clash) > 0.3 * min(len(p.pins) for p in group) and len(clash) > 2     # all of them, not only the ones that clash
+        taken = {q.number for p in group for q in p.pins}
+        for p in group:
+            unit = kicad_ref(refs[id(p)])[1]
+            letter = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[(unit - 1) % 26]
+            for q in p.pins:
+                if (rows and not q.invented and q.number.isdigit()) or q.number in clash:
+                    new = f"{letter}{q.number}"
+                    while new in taken:
+                        new = f"{letter}{new}"
+                    taken.add(new)
+                    q.number = new
+        changes.append({"kind": "pin_numbers_repeated_between_units", "part": kicad_ref(refs[id(group[0])])[0],
+                        "numbers": sorted(clash)[:20], "now": "with the unit's letter before them"})
+    return changes
