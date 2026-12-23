@@ -215,14 +215,17 @@ def read_bmp_frames(stream):
             yield img
 
 
-def _read_exactly(stream, n: int) -> bytes | None:
-    buf = bytearray()
-    while len(buf) < n:
-        chunk = stream.read(n - len(buf))
-        if not chunk:
+def _read_exactly(stream, n: int) -> bytearray | None:
+    # a pipe gives a few KB at a time: read(n) would set aside a whole 25 MB frame for each of them,
+    # and a 4K stream would fall ever further behind
+    buf = bytearray(n)
+    view, done = memoryview(buf), 0
+    while done < n:
+        got = stream.readinto(view[done:])
+        if not got:
             return None
-        buf += chunk
-    return bytes(buf)
+        done += got
+    return buf
 
 
 def _jpeg(img, width: int = PREVIEW_WIDTH) -> tuple[bytes, tuple[int, int]]:

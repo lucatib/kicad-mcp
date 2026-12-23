@@ -61,6 +61,29 @@ def test_bmp_stream_is_split_into_frames():
     assert np.array_equal(got[1], frames[1])
 
 
+def test_a_frame_in_small_pieces_is_read_into_one_buffer():
+    """A pipe's pieces must not cost a frame's memory each, or a 4K stream falls behind."""
+    class Pipe(io.RawIOBase):
+        def __init__(self, data):
+            self.data, self.at = data, 0
+
+        def readable(self):
+            return True
+
+        def read(self, n=-1):
+            raise AssertionError("read(n) sets aside n bytes for every piece")
+
+        def readinto(self, into):
+            piece = self.data[self.at:self.at + min(len(into), 4096)]
+            into[:len(piece)] = piece
+            self.at += len(piece)
+            return len(piece)
+    frame = _board()
+    data = cv2.imencode(".bmp", frame)[1].tobytes()
+    [got] = board_scan.read_bmp_frames(Pipe(data + data[:5000]))     # the second one is cut short
+    assert np.array_equal(got, frame)
+
+
 def test_scale_from_two_points_and_a_length():
     assert board_scan.scale([[0, 0], [300, 400]], 50.0, (640, 480)) == pytest.approx(0.1)
     for points, length in (([[0, 0], [3, 4]], 1.0), ([[0, 0], [900, 0]], 10.0), ([[0, 0], [300, 0]], -1.0),
