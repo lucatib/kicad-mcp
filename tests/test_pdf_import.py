@@ -1820,3 +1820,36 @@ def test_a_page_on_one_grid_is_left_as_it_is(tmp_path):
     (page,) = reader.read(tmp_path / "one.pdf")
     pitch = G * reader.PT
     assert realign(page, (pitch, 0, 0)) is None and realign(page, (1.3 * pitch, 0, 0)) is not None
+
+
+def test_capacitors_set_close_come_apart():
+    a = _bare()
+    row = [reader.Stroke([(x - 0.8, y), (x + 0.8, y), (x + 0.8, y + 0.2), (x - 0.8, y + 0.2), (x - 0.8, y)])
+           for x in (0, 2, 4) for y in (0, 0.4)]
+    a.cond = [((x, y), (x, y + d), False) for x in (0, 2, 4) for y, d in ((0, -2), (0.6, 2))]
+    a.leads, a.pins = [], []
+    assert [len(b) for b in a._copies(row)] == [2, 2, 2]
+    around = reader.Stroke([(-2, -1), (6, -1), (6, 2), (-2, 2), (-2, -1)])
+    assert len(a._copies([*row, around])) == 1                 # in one outline: a network
+
+
+def test_a_table_is_no_part():
+    a = _bare()
+    rules = [reader.Stroke([(0, y), (20, y)]) for y in range(6)]
+    assert a._table(recognise.Part(rules, []))
+    assert not a._table(recognise.Part([reader.Stroke([(0, 0), (20, 0), (20, 9), (0, 9), (0, 0)])], []))
+
+
+def test_a_gate_may_have_its_letter_after_a_dash():
+    from kicad_mcp.pdf.to_kicad import kicad_ref
+    assert recognise.REF.fullmatch("U8-C") and recognise.REF.fullmatch("U8C") and not recognise.REF.fullmatch("U8-12")
+    assert kicad_ref("U8-C") == kicad_ref("U8C") == ("U8", 3)
+
+
+def test_an_arrow_nothing_leads_to_is_a_drawing():
+    a = _bare()
+    arrow = reader.Stroke([(0, 0), (1, 1), (0, 2)])
+    a.bodies = [recognise.Part([arrow], [recognise.Pin((0, 0), (0, 0)), recognise.Pin((0, 2), (0, 2))])]
+    a.wires, a.dots, a.frames = [((0, 0), (0, 2))], set(), []
+    a.finish()
+    assert not a.out.parts and arrow in a.out.graphics and not a.out.wires

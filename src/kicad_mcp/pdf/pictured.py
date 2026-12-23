@@ -252,4 +252,5 @@ def read_pictured(page: Page, path: str | Path, read) -> int:
         page.texts.append(Text(text, x, y, first.angle, cap / CAP, length))
     page.strokes = [s for s in page.strokes if not (s.filled and s.closed and len(s.color) and min(s.color) > 0.99)]
     plotted.read_plotted(page, read, only=GATE)                # some symbols have their designator drawn within
+    page.lettered = len(page.texts) > before
     return len(page.texts) - before

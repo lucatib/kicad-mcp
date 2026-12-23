@@ -83,6 +83,7 @@ class Page:
     strokes: list[Stroke] = field(default_factory=list)
     texts: list[Text] = field(default_factory=list)
     images: int = 0
+    lettered: bool = False                 # its words were strokes or pictures and are read by OCR
 
 
 def _color(value) -> tuple:

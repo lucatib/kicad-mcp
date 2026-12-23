@@ -382,6 +382,7 @@ class _Recogniser:
         self.thick_boxes: list[Stroke] = []     # parts drawn as a box in thick lines
         self.pin_ends: list[P] = []             # where the pins of such capacitors end
         self.mates: dict[int, int] = {}         # and the other plate's stand-in
+        self.leads: list = []
         self.wired: set = set()    # ends of the lines that are wires by their colour: connections, on the grid or not
         self.texts = []
         seen = set()
@@ -510,7 +511,7 @@ class _Recogniser:
         self.g, self.x0, self.y0 = self.given or find_grid(grid_points)
         g = self.g
         sizes = sorted(t.size for t in self.texts)
-        if len(sizes) > 20 and sizes[len(sizes) // 2] > 1.6 * g:   # drawn to half steps: symbols are as large as ever
+        if self.page.lettered and len(sizes) > 20 and sizes[len(sizes) // 2] > 1.6 * g:   # drawn to half steps: symbols are as large as ever
             self.step, self.g = g, 2 * g
         if self.wire_color is not None:
             self.wired = {(round(p[0], 2), round(p[1], 2)) for s in lines if s.color == self.wire_color for p in s.points}
@@ -1082,7 +1083,7 @@ class _Recogniser:
         rest = []
         for s in self.art:                                     # a box with wiring inside is drawn round parts, not one
             b = s.box
-            if is_rect(s) and b[2] - b[0] > 0.7 * self.page.width and b[3] - b[1] > 0.7 * self.page.height:
+            if is_rect(s) and self._sheet(s):
                 self.out.graphics.append(s)                    # the sheet's frame
                 continue
             if is_rect(s) and min(b[2] - b[0], b[3] - b[1]) > 8 * g and \
@@ -1485,8 +1486,7 @@ class _Recogniser:
         """Bodies: marks that touch, then pieces of one symbol drawn apart."""
         eps = 0.1 * self.g
         self._crystals()
-        sheet = [s for s in self.art if s.closed and s.box[2] - s.box[0] > 0.7 * self.page.width
-                 and s.box[3] - s.box[1] > 0.7 * self.page.height]
+        sheet = [s for s in self.art if self._sheet(s)]
         if sheet:                                              # the frame round the page
             self.out.graphics += sheet
             self.art = [s for s in self.art if s not in sheet]
@@ -1506,6 +1506,11 @@ class _Recogniser:
                             or any(stroke_dist(p, art[i]) < eps for p in art[j].points):
                         sets.join(i, j)
         self.bodies = [b for body in self._gather([[art[i] for i in grp] for grp in sets.groups()]) for b in self._copies(body)]
+
+    def _sheet(self, s: Stroke) -> bool:
+        """The frame round the page."""
+        x0, y0, x1, y1 = s.box
+        return s.closed and x1 - x0 > 0.7 * self.page.width and y1 - y0 > 0.7 * self.page.height
 
     def _copies(self, marks: list[Stroke]) -> list[list[Stroke]]:
         """Capacitors side by side, or test points in a column, set so close that they were gathered as one: the
@@ -2328,6 +2333,9 @@ class _Recogniser:
         refs = self._free(lambda t: REF.fullmatch(t.text) is not None and
                           re.match(r"[A-Z]+", t.text).group() in PREFIXES)
         count = Counter(self.texts[i].text for i in refs)
+        for b in [b for b in self.bodies if sum(inside(self.texts[i].center, b.box) for i in refs) > 2 and self._table(b)]:
+            self.bodies.remove(b)
+            self.out.graphics += b.art
         bodies = [b for b in self.bodies if b.pins]
         outlines = [s.box for b in bodies for s in b.art if is_rect(s) and s.box[2] - s.box[0] > 4 * g]
         doubt = {}
@@ -2377,6 +2385,11 @@ class _Recogniser:
                 self.used.add(refs[c])
                 if bodies[r].kind in ("R", "C", "L") and bodies[r].ref[0] != bodies[r].kind:
                     bodies[r].kind = ""                        # its designator says what it is
+
+    def _table(self, body: Part) -> bool:
+        """Several long lines one above the other: a table, of what to fit for each option, say."""
+        return len({round(s.points[0][1], 1) for s in body.art if len(s.points) == 2 and s.box[3] - s.box[1] < 0.1 * self.g
+                    and s.box[2] - s.box[0] > 5 * self.g}) > 3
 
     def pin_texts(self) -> None:
         g = self.g
@@ -2555,7 +2568,7 @@ class _Recogniser:
         return False
 
     def labels(self) -> None:
-        bodies = [b.box for b in self.bodies if b.art] + [s.box for s in self.out.graphics if s.closed]
+        bodies = [b.box for b in self.bodies if b.art] + [s.box for s in self.out.graphics if s.closed and not self._sheet(s)]
         for i in self._free(lambda t: (" " not in t.text or self.phrases and re.fullmatch(r"[A-Z\d_+/ -]{3,24}", t.text))
                             and t.color not in self.not_labels
                             and not FOOTPRINT.fullmatch(t.text)

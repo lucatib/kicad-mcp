@@ -827,6 +827,7 @@ def read_plotted(page: Page, read, only=None) -> int:
         texts += _write(w, own, chars)
     page.strokes = [s for k, s in enumerate(strokes) if k not in taken]
     page.texts += texts
+    page.lettered = page.lettered or bool(texts)
     outlines(page)
     upright(page)
     return len(texts)
