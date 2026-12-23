@@ -366,7 +366,8 @@ def register(s):
                        refresh: bool = False) -> dict:
         """Write a Markdown resume of the KiCad projects in a folder: what each circuit
         is for and has (supplies, amplifiers, inputs, outputs, isolation, motor driver, processor, memory, clock...),
-        an isometric 3D picture of its board and a link that opens it in KiCad.
+        an isometric 3D picture of its board (without a board, a thumbnail of the schematic's fullest
+        page) and a link that opens it in KiCad.
 
         `directory` is searched with its subfolders for .kicad_pro files (or is one .kicad_pro);
         every project gets a section of the same file, in English. `output` is a .md path, by default

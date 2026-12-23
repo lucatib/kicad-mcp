@@ -12,7 +12,7 @@ in them can be used again. They are independent: make either one, or both.
 | Tool | `catalog_projects` | `catalog_circuits` |
 | Writes | `REPORT.md`, `report_images/` | `CATALOG.md`, `circuit_catalog.json` |
 | One entry per | project | circuit block, under its function |
-| Shows | purpose, supplies, inputs, outputs, buses, 3D view | parts and values, output voltage, external nets, MCU pins |
+| Shows | purpose, supplies, inputs, outputs, buses, 3D view (without a board, the fullest page of the schematic) | parts and values, output voltage, external nets, MCU pins |
 | Use it to | find a board | find a circuit and copy it |
 
 ## 1. Make the lists

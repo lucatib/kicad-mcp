@@ -4,17 +4,19 @@ One file holds every project found under a folder, a section each. A section sit
 between two HTML comments that name the project and carry a stamp of its files, so
 a later run replaces the sections whose project changed, keeps the others and never
 touches text written outside them. The words come from explain.explain, the picture
-from cli.render_pcb.
+from cli.render_pcb, or without a board from the schematic's fullest page.
 """
 
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import math
 import os
 import re
 import tempfile
+import threading
 from collections import defaultdict
 from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
@@ -30,6 +32,7 @@ ISOMETRIC = "-45,0,45"
 IMAGES = "report_images"
 _FORMAT = 5  # raise it when the text or the picture changes, so old sections are redone
 _WORKERS = 3
+_PDFIUM = threading.Lock()  # pdfium reads one file at a time
 _SECTION = re.compile(r"<!-- kicad-project (?P<key>\S+) (?P<stamp>\w+) -->\n.*?<!-- /kicad-project -->", re.S)
 _DRAWN = re.compile(r'\(footprint\s|\(layer\s+"?Edge\.Cuts"?\s*\)')
 
@@ -277,7 +280,52 @@ def _stamp(pro: Path) -> str:
     sch, pcb = pro.with_suffix(".kicad_sch"), pro.with_suffix(".kicad_pcb")
     st = pcb.stat() if pcb.is_file() else None
     state = (_FORMAT + int((pro.parent / "pdf_sources.json").is_file()), circuit._stamp(sch.resolve()), st and (st.st_mtime_ns, st.st_size), _status(pro))
+    if _board(pcb)[1]:
+        state += ("schematic picture",)
     return hashlib.sha1(repr(state).encode()).hexdigest()[:12]
+
+
+def _board(pcb: Path) -> tuple[str | None, str]:
+    """The board file's text, and what to say when there is no board to show."""
+    if not pcb.is_file():
+        return None, "No board file."
+    board = pcb.read_text(encoding="utf-8", errors="replace")
+    return board, "" if _DRAWN.search(board) else "The board is empty."
+
+
+def _schematic_picture(install, sch: Path, image: Path, long_side: int = 1600) -> bool:
+    """Draw the page of the schematic with the most on it, cut to its drawing. False when there is nothing to
+    show, or no pypdfium2 (the image extra) to draw it with."""
+    try:
+        import pypdfium2
+    except ImportError:
+        return False
+    with tempfile.TemporaryDirectory() as tmp:
+        pdf = Path(tmp) / "s.pdf"
+        result = kcli.run_cli(install, ["sch", "export", "pdf", "--exclude-drawing-sheet", "--no-background-color",
+                                        "-o", str(pdf), str(sch)])
+        if not pdf.is_file():
+            raise KicadMcpError((result.get("stderr") or result.get("stdout") or "no picture").strip()[-300:])
+        with _PDFIUM:
+            doc = pypdfium2.PdfDocument(pdf)
+            try:
+                boxes = [[o.get_bounds() for o in page.get_objects(max_depth=5)] for page in doc]
+                fullest = max(range(len(boxes)), key=lambda k: len(boxes[k]), default=None)
+                if fullest is None or not boxes[fullest]:
+                    return False
+                page, own = doc[fullest], boxes[fullest]
+                w, h = page.get_size()
+                x0, y0 = max(min(b[0] for b in own) - 8, 0), max(min(b[1] for b in own) - 8, 0)
+                x1, y1 = min(max(b[2] for b in own) + 8, w), min(max(b[3] for b in own) + 8, h)
+                if x1 - x0 < 1 or y1 - y0 < 1:
+                    return False
+                picture = page.render(scale=long_side / max(x1 - x0, y1 - y0),
+                                      crop=(x0, y0, w - x1, h - y1)).to_pil()
+            finally:
+                doc.close()
+    image.parent.mkdir(parents=True, exist_ok=True)
+    picture.convert("RGB").quantize(64).save(image)
+    return True
 
 
 def _preview_board(board: str) -> tuple[str, list[str]]:
@@ -323,11 +371,17 @@ def _section(install, pro: Path, key: str, stamp: str, image: Path, base: Path) 
     sch, pcb = pro.with_suffix(".kicad_sch"), pro.with_suffix(".kicad_pcb")
     problems = {}
     purpose = ""
-    board = pcb.read_text(encoding="utf-8", errors="replace") if pcb.is_file() else None
-    if board is None:
-        picture = "*No board file.*"
-    elif not _DRAWN.search(board):
-        picture = "*The board is empty.*"
+    board, missing = _board(pcb)
+    if missing:
+        picture = f"*{missing}*"
+        if sch.is_file():
+            try:
+                if _schematic_picture(install, sch, image):
+                    link = _link(image, base)
+                    picture = (f'[<img src="{link}" alt="{html.escape(pro.stem)} schematic" width="480">]({link})'
+                               f"\n\n{picture}")
+            except (KicadMcpError, OSError) as exc:
+                problems["image"] = str(exc)
     else:
         preview, outside = _preview_board(board)
         try:
@@ -357,7 +411,7 @@ def _section(install, pro: Path, key: str, stamp: str, image: Path, base: Path) 
             problems["description"] = str(exc)
             text = "The schematic could not be read."
     if (pro.parent / "pdf_sources.json").is_file() and (pro.parent / "source.pdf").is_file():
-        picture = f"[Original PDF]({_link(pro.parent / 'source.pdf', base)})"
+        picture += f"\n\n[Original PDF]({_link(pro.parent / 'source.pdf', base)})"
         if purpose != "PDF reference":
             text = "Reconstructed from PDF. Verify connections against the original. " + text
     text += f" · **Layers:** {len(_COPPER.findall(board)) or '?' if board is not None else 'no board'} · {_status(pro)}"

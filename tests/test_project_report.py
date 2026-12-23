@@ -45,6 +45,7 @@ def rendered(monkeypatch, node):
         return {"output_file": str(output)}
 
     monkeypatch.setattr(cli, "render_pcb", render)
+    monkeypatch.setattr(project_report, "_schematic_picture", lambda *args: False)
     monkeypatch.setattr(circuit, "load", lambda install, path, variant=None: node)
     return calls
 
@@ -240,6 +241,50 @@ def test_missing_parts_of_a_project_are_said(tmp_path, rendered):
     text = (tmp_path / "REPORT.md").read_text(encoding="utf-8")
     assert "*No board file.*" in text and "*The board is empty.*" in text and "No schematic file. · **Layers:** 2" in text
     assert "**Layers:** no board" in text
+
+
+def test_without_a_board_the_schematic_is_shown(tmp_path, rendered, monkeypatch):
+    def draw(install, sch, image):
+        image.parent.mkdir(parents=True, exist_ok=True)
+        image.write_bytes(b"png")
+        return True
+
+    monkeypatch.setattr(project_report, "_schematic_picture", draw)
+    _project(tmp_path / "noboard", "noboard", pcb=None)
+    _project(tmp_path / "board", "board")
+    pdf = _project(tmp_path / "pdf", "pdf", pcb=None).parent
+    (pdf / "pdf_sources.json").write_text("{}", encoding="utf-8")
+    (pdf / "source.pdf").write_bytes(b"")
+    project_report.report(None, str(tmp_path))
+    text = (tmp_path / "REPORT.md").read_text(encoding="utf-8")
+    assert text.count('schematic" width="480">](report_images/') == 2 and "*No board file.*" in text
+    assert "[Original PDF](pdf/source.pdf)" in text
+    assert project_report.report(None, str(tmp_path))["up_to_date"] == 3
+    next((tmp_path / "report_images").glob("noboard-*.png")).unlink()
+    assert project_report.report(None, str(tmp_path))["updated"] == 1
+
+
+def test_the_schematic_page_with_the_most_on_it_is_drawn(tmp_path, monkeypatch):
+    pdfium = pytest.importorskip("pypdfium2")
+    Image = pytest.importorskip("PIL.Image")
+
+    def export(install, args):
+        doc = pdfium.PdfDocument.new()
+        for spots in (1, 3, 0):                                # squares on each page, the second page's wide apart
+            page = doc.new_page(600, 400)
+            for k in range(spots):
+                square = pdfium.raw.FPDFPageObj_CreateNewRect(100 + 150 * k, 100, 20, 20)
+                pdfium.raw.FPDFPath_SetDrawMode(square, pdfium.raw.FPDF_FILLMODE_ALTERNATE, False)
+                pdfium.raw.FPDFPage_InsertObject(page, square)
+            page.gen_content()
+        doc.save(args[args.index("-o") + 1])
+        return {}
+
+    monkeypatch.setattr(cli, "run_cli", export)
+    image = tmp_path / "images" / "s.png"
+    assert project_report._schematic_picture(None, tmp_path / "s.kicad_sch", image)
+    with Image.open(image) as picture:
+        assert picture.width == pytest.approx(1600, abs=3) and picture.width > 8 * picture.height
 
 
 def test_a_failure_is_reported_and_tried_again(tmp_path, rendered):
