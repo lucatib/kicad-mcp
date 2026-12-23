@@ -63,12 +63,12 @@ Tools for each step: [Schematic](#schematics) ([import](#import),
 
 ## Tools
 
-**168 tools in 12 categories.** Each category links to its tools
+**173 tools in 12 categories.** Each category links to its tools
 below. `search_tools` searches them from the client.
 
 | Category | Tools | Groups |
 |---|---:|---|
-| [Projects and environment](#projects-and-environment) | 14 | Environment (4), Projects (4), Checkpoints and revisions (6) |
+| [Projects and environment](#projects-and-environment) | 15 | Environment (5), Projects (4), Checkpoints and revisions (6) |
 | [Schematics](#schematics) | 31 | Read and ask (9), Edit (12), Tidy the drawing (6), Circuit catalog (4) |
 | [Circuit checks and simulation](#circuit-checks-and-simulation) | 8 | Rules and connections (5), Calculate and simulate (3) |
 | [Symbol and footprint libraries](#symbol-and-footprint-libraries) | 8 | Symbols (4), Footprints (3), Datasheets (1) |
@@ -79,7 +79,7 @@ below. `search_tools` searches them from the client.
 | [Manufacturing and export](#manufacturing-and-export) | 14 | Production package (3), Single exports (7), Assembled boards (4) |
 | [Import](#import) | 7 | CAD files (4), PDFs and pictures (3) |
 | [Firmware](#firmware) | 5 | Pinouts (4), Test programs (1) |
-| [Undocumented boards](#undocumented-boards) | 13 | Phone photographs (6), Board model (7) |
+| [Undocumented boards](#undocumented-boards) | 17 | Phone photographs (6), Board model (11) |
 
 Also four prompts (`new_board`, `design_review`, `prepare_fabrication`,
 `cost_bom`) and four resources (`kicad://status`, `kicad://templates`,
@@ -468,9 +468,9 @@ On Linux and macOS use `.venv/bin/python`.
 
 ### Projects and environment
 
-14 tools. Start a project, check the setup, and keep or compare versions.
+15 tools. Start a project, check the setup, and keep or compare versions.
 
-- **Environment (4):** `kicad_status`, `install_freerouting`, `search_tools`, `run_kicad_script`
+- **Environment (5):** `kicad_status`, `enable_dialogs`, `install_freerouting`, `search_tools`, `run_kicad_script`
 - **Projects (4):** `list_project_templates`, `create_project`, `design_from_requirements`, `find_project_files`
 - **Checkpoints and revisions (6):** `create_checkpoint`, `list_checkpoints`, `compare_checkpoints`, `restore_checkpoint`, `project_checkpoint`, `diff_revisions`
 
@@ -576,10 +576,10 @@ More: [Firmware](https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-pe
 
 ### Undocumented boards
 
-13 tools. Photograph a real board and record its parts and connections.
+17 tools. Go from photographs of a real board to its schematic and board, led step by step.
 
 - **Phone photographs (6):** `board_scan_guide`, `start_board_scan`, `board_scan_status`, `capture_board_face`, `review_board_face`, `stop_board_scan`
-- **Board model (7):** `prepare_board_photos`, `view_board_photo`, `propose_connections_from_photo`, `update_board_model`, `import_continuity_table`, `check_board_model`, `generate_schematic_from_model`
+- **Board model (11):** `next_board_step`, `combine_board_photos`, `prepare_board_photos`, `trace_board_tracks`, `view_board_photo`, `propose_connections_from_photo`, `update_board_model`, `import_continuity_table`, `check_board_model`, `generate_schematic_from_model`, `generate_board_from_model`
 
 More: [Undocumented boards](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md)
 

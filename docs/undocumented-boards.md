@@ -22,6 +22,15 @@ the Laplacian on the central half). Local (stdio) sessions only.
   sides, no flash; focus and exposure locked; a ruler in the board plane for
   the scale. `board_scan_guide` gives the full checklist.
 
+A 4K stream may decode only one frame a second: the burst then waits up to 12 s
+and settles for 3 frames.
+
+To make the tracks stand out, `capture_board_face` with `light_sweep_s` (5 to
+40) takes a frame a second while the operator moves a low lamp once round the
+board, phone and board still, and makes one picture of them, each part from the
+frames that light it best. `combine_board_photos` does the same with pictures
+already on disk.
+
 Then `capture_board_face` for `front`, check the preview, and
 `review_board_face` to accept it with `scale_points` and `length_mm`, and
 `landmarks` (holes or pins visible on both faces, same names on each); flip
@@ -53,6 +62,54 @@ A blurred, burnt-out, tilted or too small photo is refused with the reason;
 `force` uses it anyway. Reflections spread over a face can go unreported. Lens
 distortion is not removed. The tool recognises nothing: the AI reads the tiles
 and records what it sees as hypotheses.
+
+## Letting the server lead
+
+`next_board_step` goes from the prepared photos to the point where the schematic
+can be drawn, one question at a time. The server decides the order, checks each
+answer against the photos and does the rest by itself:
+
+1. It shows the board piece by piece and asks for the parts: printed name,
+   package, marking, place. KiCad's footprint of the package is laid on the metal
+   seen in the photo; parts that do not match, and pads no part explains, are
+   told back.
+2. It follows the tracks of both faces, from the pads and vias. A track that
+   vanishes under a part and comes out opposite, in line, is supposed to go
+   straight on, with a low confidence.
+3. When too few pads show a track it asks the operator for closer photos, a lamp
+   moved round, or the phone tilted beside tall parts. `combine_board_photos`
+   with `onto` and `detail` lays these on the picture of the whole face.
+4. It asks which pad the vias it could not settle go to, on one picture for each
+   piece, then the pin names and the pairs to measure.
+
+Then `generate_schematic_from_model` draws the schematic, and
+`generate_board_from_model` a board with the outline, the parts in place and the
+tracks followed. Pins without a connection are unknown, not unconnected. Between
+the parts of a crowded face tracks often cannot be read at all.
+
+During a camera session the server says (through the assistant, or in a dialog
+after `enable_dialogs`) when the picture arrives, when
+the stream stops, when it is back, and when the session is closed.
+
+`view_board_photo` has filters (`look`): relief, gaps and colour.
+
+## Finding tracks on the photos
+
+`trace_board_tracks` looks at a prepared face by itself for tracks, lanes with a
+gap on both sides, and says which vias and named pins each one joins, with a
+picture of the nets numbered. It is made for the face without parts, usually the
+back. On the back of a CAN decoder photographed by lamp light it found 22 of 28
+joins read by eye, in seconds, and added 2 wrong ones between tracks side by
+side; on the front of the same board, crowded with parts, most of what it found
+was no track. A pin under a blob of solder is given where its track leaves the
+solder: the shadow round the blob hides the gaps. Joins between pins named in `pins` are saved as hypotheses.
+
+With both faces prepared, `vias_on_both_mm` lists the vias the other face shows
+in the same place. On that board, photographed under a moving lamp, about a
+quarter of the vias in nets were seen there too, against 1 in 100 points taken
+at random: one listed is a via, one missing is most often under a part or print.
+
+What it leaves out is followed one track at a time, as below.
 
 ## Following tracks on the photos
 

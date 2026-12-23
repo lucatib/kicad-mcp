@@ -36,7 +36,8 @@ FLIPS = {"left-right": ((-1, 0), (0, 1)), "top-bottom": ((1, 0), (0, -1)),
          "left-right and a quarter turn": ((0, 1), (1, 0)), "top-bottom and a quarter turn": ((0, -1), (-1, 0))}
 HOW = ("Read the tiles: every part's designator, package, marking exactly as printed, side and position_mm "
        "(front_box_mm says where a tile is; positions are mm from the board's top-left corner seen from the front), "
-       "saved with update_board_model. Then follow the tracks on view_board_photo and pass their routes to "
+       "saved with update_board_model. Then trace_board_tracks for the face without parts; follow the other tracks on "
+       "view_board_photo and pass their routes to "
        "propose_connections_from_photo, which saves those that hold. Never guess under a part.")
 
 

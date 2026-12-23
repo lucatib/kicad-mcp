@@ -1,23 +1,77 @@
-"""An alert on the screen of the PC the server runs on.
+"""What the person at the PC has to know or do: said by the model, or in a dialog on the screen.
 
-A tool result reaches only the model; what the person at KiCad has to do (reload
-a board, look at a failed edit) is said to them directly. Nothing leaves the PC.
+By default the server says it to the model, in a tool's result, for it to pass on.
+With dialogs enabled (enable_dialogs, or KICAD_MCP_NOTIFY=1) it is also said on the
+screen of the PC the server runs on. Nothing leaves the PC.
 """
 
 from __future__ import annotations
 
 import atexit
+import json
 import os
 import shutil
 import subprocess
 import sys
 import threading
+from collections import deque
 from collections.abc import Iterator
 from pathlib import Path
 
 SCHEMATIC_TITLE = "KiCad MCP: reload the schematic"
 #: Seconds without a schematic write that end a series of edits; its one alert goes up then.
 SERIES_QUIET = 20.0
+
+
+#: Said while no tool was running, waiting for the next result to carry it to the model.
+_WAITING: deque[str] = deque(maxlen=10)
+
+
+def _settings() -> Path:
+    if env := os.environ.get("KICAD_MCP_SETTINGS"):
+        return Path(env)
+    return Path.home() / ".kicad-mcp" / "settings.json"
+
+
+def _saved() -> dict:
+    try:
+        found = json.loads(_settings().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def dialogs() -> bool:
+    """Are dialogs enabled? KICAD_MCP_NOTIFY (0 or 1) wins over the saved choice; without either they are not."""
+    env = os.environ.get("KICAD_MCP_NOTIFY")
+    return env != "0" if env else _saved().get("dialogs") is True
+
+
+def enable(enabled: bool) -> dict:
+    """Save the choice for this and later sessions."""
+    path = _settings()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({**_saved(), "dialogs": bool(enabled)}, indent=2), encoding="utf-8")
+    out = {"dialogs": dialogs(), "saved_in": str(path)}
+    if dialogs() != bool(enabled):
+        out["note"] = "KICAD_MCP_NOTIFY is set for this server and wins over the saved choice; unset it."
+    elif enabled and not available():
+        out["note"] = "This PC has nothing to show dialogs with: install zenity or kdialog."
+    return out
+
+
+def tell(title: str, message: str) -> None:
+    """Say something that no running tool can: in a dialog, else through the model at the next result."""
+    if not show(title, message):
+        _WAITING.append(message)
+
+
+def waiting() -> list[str]:
+    """The messages for the model to pass on, once."""
+    out = []
+    while _WAITING:
+        out.append(_WAITING.popleft())
+    return out
 
 
 def _open_schematics(paths) -> list[Path]:
@@ -130,19 +184,19 @@ def _commands(title: str, message: str) -> Iterator[list[str]]:
 
 
 def available() -> bool:
-    """Can an alert be shown: there is a way to, and KICAD_MCP_NOTIFY=0 has not switched alerts off."""
-    return os.environ.get("KICAD_MCP_NOTIFY") != "0" and next(_commands("", ""), None) is not None
+    """Can an alert be shown: dialogs are enabled, and there is a way to."""
+    return dialogs() and next(_commands("", ""), None) is not None
 
 
 def show(title: str, message: str) -> bool:
     """Put the alert up without waiting for it to be closed. False when it could
-    not be launched, or KICAD_MCP_NOTIFY=0 switched alerts off."""
+    not be launched, or dialogs are not enabled."""
     return _launch(title, message) is not None
 
 
 def _launch(title: str, message: str) -> subprocess.Popen | None:
     """Try installed helpers in order without waiting for dismissal."""
-    if os.environ.get("KICAD_MCP_NOTIFY") == "0":
+    if not dialogs():
         return None
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
     for command in _commands(title, message):

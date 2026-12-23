@@ -28,7 +28,7 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import access
+from . import access, notify
 from .errors import ToolInputError
 
 SCHEMA = 1
@@ -37,6 +37,9 @@ APP, STREAM = "live", "iphone"
 SAMPLE_HZ = 5
 BURST = 5
 BURST_TIMEOUT_S = 3.0
+SLOW_TIMEOUT_S = 12.0     # a 4K stream can decode one frame a second: wait longer, and make do with fewer
+SLOW_BURST = 3
+SWEEP_S = (5, 40)         # a lamp moved round the board, one frame a second
 FIRST_FRAME_S = 60
 STALE_S = 5.0
 MAX_LONG, MAX_SHORT = 3840, 2160
@@ -308,6 +311,7 @@ class Session:
         self.deadline = self.started + duration_s
         self.lock = threading.Condition()
         self.state = "listening"
+        self.events: deque = deque(maxlen=10)
         self.error: str | None = None
         self.diagnostics: deque[str] = deque(maxlen=40)
         self.newest = None
@@ -364,6 +368,8 @@ class Session:
                         self.connection += 1
                         self.connected_at, self.received = now, 0
                         self.rate.clear()
+                        self._tell("The phone's picture is arriving." if self.connection == 1 else
+                                   "The stream is back.")
                         self.state, self.error = "streaming", None
                     self.newest, self.newest_at = img, now
                     self.frames += 1
@@ -386,6 +392,7 @@ class Session:
                 now = time.monotonic()
                 if now >= self.deadline:
                     self.error = "The session reached its duration and was stopped."
+                    self._tell("The camera session reached its time limit and is closed: stop streaming.")
                     break
                 exited = self.proc is not None and self.proc.poll() is not None
                 if self.state == "streaming" and (now - self.newest_at > STALE_S or exited):
@@ -417,11 +424,17 @@ class Session:
 
     def _go_stale(self, why: str) -> None:
         self.state, self.error = "stale", why + f" Publish to {self.destination} again."
+        self._tell(f"{why} Start it again on the phone, to {self.destination}.")
         self.newest = None
         self.candidate = None   # its frames came from a connection that is gone
         if self.burst is not None:
             self.burst[1].clear()
         self.lock.notify_all()
+
+    def _tell(self, message: str) -> None:
+        """Say it to the person holding the phone, and keep it for the next status."""
+        self.events.append({"at": datetime.now().isoformat(timespec="seconds"), "message": message})
+        threading.Thread(target=notify.tell, args=("KiCad MCP: board camera", message), daemon=True).start()
 
     def _reap(self) -> None:
         proc, self.proc = self.proc, None
@@ -446,7 +459,7 @@ class Session:
         with self.lock:
             out = {"session_id": self.id, "state": self.state, "destination": self.destination,
                    "folder": str(self.folder), "expires_in_s": max(0, round(self.deadline - now)),
-                   "frames_decoded": self.frames, "last_error": self.error,
+                   "frames_decoded": self.frames, "last_error": self.error, "events": list(self.events),
                    "accepted": {f: r["file"] for f, r in self.store.active().items()}}
             if self.newest is not None:
                 h, w = self.newest.shape[:2]
@@ -466,7 +479,36 @@ class Session:
             img = self.newest
         return _jpeg(img) if img is not None else None
 
-    def capture(self, face: str) -> tuple[dict, bytes]:
+    def _sweep(self, seconds: float):
+        """One picture from a frame a second while the operator moves the lamp round the board."""
+        from .board_light import fuse  # noqa: PLC0415
+        cv2, _ = _cv()
+        kept, last, end = [], 0.0, time.monotonic() + seconds
+        with self.lock:
+            connection = self.connection
+            while (left := end - time.monotonic()) > 0:
+                self.lock.wait(min(left, 1.0))
+                if self.state != "streaming" or connection != self.connection:
+                    raise ToolInputError("The stream was interrupted during the sweep; nothing was captured.",
+                                         remedy=f"Publish to {self.destination} again and capture again.")
+                if self.newest_at - last >= 1.0:
+                    last = self.newest_at
+                    kept.append(self.newest)
+        # 4K frames take 25 MB each: packed, a whole sweep fits
+        scores = [sharpness(f) for f in kept]
+        packed = [cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, 97])[1] for f in kept]
+        del kept
+        if len(packed) < SLOW_BURST:
+            raise ToolInputError(f"Only {len(packed)} frames arrived in {seconds:.0f} s.",
+                                 remedy="Check the network, or lower the phone's resolution or bitrate.")
+        fuser, _, _ = fuse(scores, lambda i: cv2.imdecode(packed[i], cv2.IMREAD_COLOR))
+        if fuser is None or fuser.used < SLOW_BURST:
+            raise ToolInputError("The frames of the sweep do not show the board from the same place.",
+                                 remedy="Keep the phone and the board still and move only the lamp, or capture "
+                                        "without light_sweep_s.")
+        return fuser.picture(), connection, {"frames": len(packed), "combined": fuser.used}
+
+    def capture(self, face: str, light_sweep_s: float | None = None) -> tuple[dict, bytes]:
         if face not in FACES:
             raise ToolInputError(f"face must be front or back, not {face!r}.")
         with self.lock:
@@ -476,13 +518,23 @@ class Session:
             if self.burst is not None:
                 raise ToolInputError("A capture is already running in this session.",
                                      remedy="Wait for it to finish, then capture again.")
-            self.burst = (self.connection, [])
-            end = time.monotonic() + BURST_TIMEOUT_S
+            if light_sweep_s is None:
+                self.burst = (self.connection, [])
+        if light_sweep_s is not None:
+            if isinstance(light_sweep_s, bool) or not SWEEP_S[0] <= light_sweep_s <= SWEEP_S[1]:
+                raise ToolInputError(f"light_sweep_s must be from {SWEEP_S[0]} to {SWEEP_S[1]} seconds.")
+            img, connection, swept = self._sweep(float(light_sweep_s))
+            return self._offer(face, [img], 0, [sharpness(img)], connection, {"light_sweep": swept})
+        with self.lock:
+            began = time.monotonic()
             try:
                 while len(self.burst[1]) < BURST and self.state == "streaming":
-                    left = end - time.monotonic()
-                    if left <= 0:
+                    now = time.monotonic()
+                    left = began + SLOW_TIMEOUT_S - now
+                    if left <= 0 or now - began >= BURST_TIMEOUT_S and len(self.burst[1]) >= SLOW_BURST:
                         break
+                    if now - began < BURST_TIMEOUT_S:
+                        left = began + BURST_TIMEOUT_S - now
                     self.lock.wait(left)
                 frames, connection = list(self.burst[1]), self.burst[0]
                 if self.state != "streaming" or connection != self.connection:
@@ -490,10 +542,15 @@ class Session:
                                          remedy=f"Publish to {self.destination} again and capture again.")
             finally:
                 self.burst = None
-        if len(frames) < BURST:
-            raise ToolInputError(f"Only {len(frames)} of {BURST} frames arrived in {BURST_TIMEOUT_S:.0f} s.",
+        if len(frames) < SLOW_BURST:
+            raise ToolInputError(f"Only {len(frames)} of {BURST} frames arrived in {SLOW_TIMEOUT_S:.0f} s.",
                                  remedy="Check the network and the phone's bitrate, or lower the resolution.")
         best, scores = rank(frames)
+        return self._offer(face, frames, best, scores, connection, {})
+
+    def _offer(self, face: str, frames: list, best: int, scores: list[float], connection: int,
+               extra: dict) -> tuple[dict, bytes]:
+        """Keep the best frame as the candidate to review."""
         img = frames[best]
         notes = warnings(frames, scores)
         jpeg, size = _jpeg(img)
@@ -507,7 +564,7 @@ class Session:
         h, w = img.shape[:2]
         return ({"candidate_id": candidate["candidate_id"], "face": face, "score": round(scores[best], 2),
                  "scores": [round(s, 2) for s in scores], "dimensions": [int(w), int(h)], "warnings": notes,
-                 "preview_size": list(size),
+                 "preview_size": list(size), **extra,
                  "next": "Look at the preview, then review_board_face with accept true or false. A score only "
                          "ranks this burst: check that the markings are readable."}, jpeg)
 
@@ -549,6 +606,8 @@ class Session:
 
     def stop(self) -> dict:
         with self.lock:
+            if not self.stopping and self.state != "stopped":
+                self._tell("The camera session is closed: you can stop streaming.")
             self.stopping = True
             self.candidate = None
             self.lock.notify_all()
@@ -693,8 +752,8 @@ def capture(session_id: str, face: str):
     return out
 
 
-def capture_with_preview(session_id: str, face: str):
-    return _session(session_id).capture(face)
+def capture_with_preview(session_id: str, face: str, light_sweep_s: float | None = None):
+    return _session(session_id).capture(face, light_sweep_s)
 
 
 def review(session_id: str, candidate_id: str, accept: bool, scale_points=None, length_mm=None,

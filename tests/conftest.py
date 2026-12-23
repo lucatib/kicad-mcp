@@ -132,6 +132,7 @@ def _no_alerts_on_screen(monkeypatch):
     from kicad_mcp import notify
 
     monkeypatch.setenv("KICAD_MCP_NOTIFY", "0")
+    notify.waiting()
     monkeypatch.setattr(notify, "SERIES_QUIET", 0)  # alerts at once, not after a pause
 
 

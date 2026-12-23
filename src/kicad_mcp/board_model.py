@@ -25,11 +25,13 @@ SHAPE = {
     "board": {"name": "text", "outline_mm": "[width, height] or null", "layers": "copper layers, or null if unknown",
               "scale_mm_per_px": {"front-001.png": "mm per pixel of that photo"}},
     "parts": [{"ref": "designator, no dots, e.g. U1", "package": "e.g. SOIC-8", "position_mm": "[x, y] mm from the board's top-left corner seen from the front, or null",
-               "side": "front or back", "rotation": "degrees", "marking_raw": "the marking exactly as read",
+               "side": "front or back", "rotation": "degrees", "pin1_mm": "[x, y] of pin 1, optional",
+               "fitted": "false for pads left empty", "marking_raw": "the marking exactly as read",
                "candidates": [{"mpn": "part number", "description": "text", "confidence": "0 to 1"}],
                "function": "the circuit it belongs to, e.g. CAN or Power, optional",
                "confirmed_mpn": "the part number once certain, else null"}],
-    "pins": [{"ref": "U1", "pin": "7", "name": "pin name or empty", "net": "net name, or null if unknown",
+    "pins": [{"ref": "U1", "pin": "7", "name": "pin name or empty", "position_mm": "[x, y] of its pad, seen from the front, optional",
+              "size_mm": "[width, height] of its pad, optional", "net": "net name, or null if unknown",
               "rest_voltage_v": "volts measured at rest, optional",
               "no_connect": "true once measured as connected to nothing"}],
     "connections": [{"a": "U1.7", "b": "J1.1.3 (connector.row.column)", "source": "photo or continuity",
@@ -122,6 +124,8 @@ def _part(row, where, want, fields) -> None:
     want(row.get("function") is None or isinstance(row["function"], str), where, "'function' must be text")
     want(row.get("position_mm") is None or _numbers(row["position_mm"], 2), where, "'position_mm' must be [x, y]")
     want(row.get("rotation") is None or _number(row["rotation"]), where, "'rotation' must be degrees")
+    want(row.get("pin1_mm") is None or _numbers(row["pin1_mm"], 2), where, "'pin1_mm' must be [x, y]")
+    want(isinstance(row.get("fitted", True), bool), where, "'fitted' must be true or false")
     want(row.get("side") in (None, "front", "back"), where, "'side' must be front or back")
     want(row.get("confirmed_mpn") is None or _text(row["confirmed_mpn"]), where,
          "'confirmed_mpn' must be a part number or null")
@@ -140,6 +144,8 @@ def _pin(row, where, want, fields) -> None:
     want(_text(row.get("pin")), where, "'pin' must be the pin's number, as text")
     want(isinstance(row.get("name", ""), str), where, "'name' must be text")
     want(row.get("net") is None or _text(row["net"]), where, "'net' must be a net name or null")
+    for k in ("position_mm", "size_mm"):
+        want(row.get(k) is None or _numbers(row[k], 2), where, f"'{k}' must be two numbers, in mm")
     want(row.get("rest_voltage_v") is None or _number(row["rest_voltage_v"]), where, "'rest_voltage_v' must be volts")
     want(isinstance(row.get("no_connect", False), bool), where, "'no_connect' must be true or false")
 

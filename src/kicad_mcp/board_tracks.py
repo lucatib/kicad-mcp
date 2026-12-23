@@ -1,8 +1,8 @@
 """Check a track read by eye on the prepared photos of a real board, and keep it as a guess.
 
-Finding every track of a photographed board by itself does not work: on a real
-board it joined neighbouring pins and none of those the tester had joined. So the
-caller, who sees the pictures, reads the route in millimetres (view gives an
+Among parts, tracks cannot be found by themselves (board_nets does it on a face
+without them): on a real board that joined neighbouring pins and none of those the
+tester had joined. So the caller, who sees the pictures, reads the route in millimetres (view gives an
 enlarged piece with a grid), and this module checks it: the copper must go on along
 the whole route without crossing a gap, and a change of face needs a via seen in the
 same place on both. What holds is saved as a hypothesis, never as a fact.
@@ -81,12 +81,39 @@ def _inside(face: _Face, x: float, y: float) -> bool:
 # --- looking ---------------------------------------------------------------------------
 
 
-def view(source: str, face: str, box_mm: list[float]) -> tuple[dict, bytes]:
+FILTERS = ("contrast", "relief", "gaps", "colour")
+
+
+def _filtered(f: _Face, look: str):
+    """The face as a filter shows it: fine relief, the gaps beside tracks, or differences of colour."""
+    cv2, np = _cv()
+    if look == "relief":
+        grey = f.img.max(axis=2).astype(np.float32)
+        mean = cv2.GaussianBlur(grey, (0, 0), .35 * f.k)
+        fine = cv2.GaussianBlur(grey, (0, 0), max(.5, .03 * f.k)) - mean
+        spread = np.sqrt(cv2.GaussianBlur(fine * fine, (0, 0), .8 * f.k)) + 3
+        out = 128 + 45 * fine / spread
+    elif look == "gaps":
+        from .board_nets import _bare, _gaps  # noqa: PLC0415
+        bare = _bare(f, _print(f.img, f.k))
+        found = list(_gaps(f.img, f.k, bare, bare.astype(np.float32)))
+        out = 255 * np.clip(1 - np.maximum.reduce([g for _, g in found]), 0, 1)
+    else:
+        lab = cv2.cvtColor(f.img, cv2.COLOR_BGR2LAB).astype(np.float32)
+        lab -= cv2.GaussianBlur(lab, (0, 0), 1.5 * f.k)
+        out = np.stack([128 + 6 * lab[..., i] for i in (2, 1, 0)], axis=2)
+    out = np.clip(out, 0, 255).astype(np.uint8)
+    return out if out.ndim == 3 else cv2.cvtColor(out, cv2.COLOR_GRAY2BGR)
+
+
+def view(source: str, face: str, box_mm: list[float], look: str = "contrast") -> tuple[dict, bytes]:
     """A piece of a face, enlarged, with more contrast and a grid in millimetres."""
     cv2, np = _cv()
     f = _Face(*_report(source), face)
     if not board_model._numbers(box_mm, 4) or box_mm[2] - box_mm[0] < 1 or box_mm[3] - box_mm[1] < 1:
         raise ToolInputError("box_mm must be [x0, y0, x1, y1], at least 1 mm each way.")
+    if look not in FILTERS:
+        raise ToolInputError(f"There is no filter {look!r}.", remedy=f"Use one of {', '.join(FILTERS)}.")
     x0, y0, x1, y1 = box_mm
     if x1 <= 0 or y1 <= 0 or x0 >= f.size[0] or y0 >= f.size[1]:
         raise ToolInputError(f"The box is outside the board, which is {f.size[0]} x {f.size[1]} mm.")
@@ -94,11 +121,14 @@ def view(source: str, face: str, box_mm: list[float]) -> tuple[dict, bytes]:
     size = (round((x1 - x0) * zoom), round((y1 - y0) * zoom))
     a, (bx, by) = f.k / zoom, f.px([(x0, y0)])[0]
     m = np.float64([[a, 0, bx], [0, a, by]])
-    img = cv2.warpAffine(f.img, m, size, flags=cv2.WARP_INVERSE_MAP | cv2.INTER_CUBIC,
+    img = cv2.warpAffine(f.img if look == "contrast" else _filtered(f, look), m, size, flags=cv2.WARP_INVERSE_MAP | cv2.INTER_CUBIC,
                          borderMode=cv2.BORDER_REPLICATE).astype(np.float32)
-    small = cv2.resize(img, None, fx=.25, fy=.25, interpolation=cv2.INTER_AREA)
-    mean = cv2.resize(cv2.GaussianBlur(small, (0, 0), max(1.0, .4 * zoom)), size)
-    img = np.clip((img - mean) * 1.8 + 110, 0, 255).astype(np.uint8)
+    if look != "contrast":
+        img = np.clip(img, 0, 255).astype(np.uint8)
+    small = None if look != "contrast" else cv2.resize(img, None, fx=.25, fy=.25, interpolation=cv2.INTER_AREA)
+    if small is not None:
+        mean = cv2.resize(cv2.GaussianBlur(small, (0, 0), max(1.0, .4 * zoom)), size)
+        img = np.clip((img - mean) * 1.8 + 110, 0, 255).astype(np.uint8)
     step = next(s for s in (1, 2, 5, 10, 20, 50, 100, 1000) if s * zoom >= 45)
     ink = (0, 220, 255)
     for axis, (low, high) in enumerate(((x0, x1), (y0, y1))):

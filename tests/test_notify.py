@@ -20,7 +20,7 @@ class Alert:
 @pytest.fixture
 def spawned(monkeypatch):
     calls = []
-    monkeypatch.delenv("KICAD_MCP_NOTIFY", raising=False)
+    monkeypatch.setenv("KICAD_MCP_NOTIFY", "1")
     monkeypatch.setattr(notify.subprocess, "Popen", lambda args, **kwargs: calls.append((args, kwargs)) or Alert())
     return calls
 
@@ -107,7 +107,7 @@ def test_a_failed_spawn_is_not_an_error(monkeypatch, spawned):
 @pytest.fixture
 def series(monkeypatch, tmp_path):
     """(edit, flush, alerts): alerts holds [message, process] of each one put up."""
-    monkeypatch.delenv("KICAD_MCP_NOTIFY", raising=False)
+    monkeypatch.setenv("KICAD_MCP_NOTIFY", "1")
     monkeypatch.setattr(notify.sys, "platform", "win32")
     monkeypatch.setattr(notify, "SERIES_QUIET", 60)
     monkeypatch.setattr(notify, "_SERIES", notify._Series())
@@ -180,3 +180,46 @@ def test_switched_off_alerts_are_not_claimed(series, monkeypatch):
     assert edit()["alert_shown"] is False
     flush()
     assert alerts == []
+
+
+# --- dialogs, or the model -----------------------------------------------------
+
+
+@pytest.fixture
+def choice(monkeypatch, tmp_path, spawned):
+    monkeypatch.delenv("KICAD_MCP_NOTIFY")
+    monkeypatch.setenv("KICAD_MCP_SETTINGS", str(tmp_path / "new" / "settings.json"))
+    monkeypatch.setattr(notify.sys, "platform", "win32")
+    notify.waiting()
+    return spawned
+
+
+def test_dialogs_are_shown_only_once_enabled_and_the_choice_is_kept(choice):
+    assert notify.show("Title", "Body") is False and choice == []
+    assert notify.enable(True)["dialogs"] is True
+    assert notify.show("Title", "Body") is True and len(choice) == 1
+    assert notify.enable(False)["dialogs"] is False
+    assert notify.show("Title", "Body") is False
+
+
+def test_without_dialogs_the_next_result_carries_the_message_once(choice):
+    from kicad_mcp import server
+    tool = server.tool_result(lambda: {"ok": True})
+    notify.tell("Title", "The stream stopped.")
+    assert tool() == {"ok": True, "pass_on_to_the_user": ["The stream stopped."]}
+    assert tool() == {"ok": True}
+    notify.enable(True)
+    notify.tell("Title", "The stream stopped.")
+    assert tool() == {"ok": True} and len(choice) == 1
+
+
+def test_the_variable_wins_over_the_saved_choice(choice, monkeypatch):
+    monkeypatch.setenv("KICAD_MCP_NOTIFY", "0")
+    out = notify.enable(True)
+    assert out["dialogs"] is False and "KICAD_MCP_NOTIFY" in out["note"]
+
+
+def test_a_broken_settings_file_leaves_dialogs_off(choice, tmp_path):
+    (tmp_path / "new").mkdir()
+    (tmp_path / "new" / "settings.json").write_text("[1", encoding="utf-8")
+    assert notify.dialogs() is False

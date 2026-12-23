@@ -58,6 +58,7 @@ mcp = MCPServer(
         "Tools for KiCad 10. Live PCB access needs KiCad running with the PCB "
         "editor open; schematic tools work on files and need neither. "
         "Call kicad_status first if anything is unexpected. "
+        "Pass on to the user at once what a result carries in pass_on_to_the_user; enable_dialogs shows it on their screen instead. "
         "All PCB dimensions are millimetres. "
         "A board edit written to the file while KiCad has the board open returns "
         "kicad_reload: pass its message on to the user. "
@@ -85,9 +86,11 @@ mcp = MCPServer(
         "New projects start with create_project. "
         "To photograph a real board from a phone, show board_scan_guide, then start_board_scan, "
         "capture_board_face and review_board_face for each face, and stop_board_scan. "
-        "To reverse engineer a board without documentation, square and tile its photos with "
-        "prepare_board_photos, record parts and connections with "
-        "update_board_model (photo readings are guesses, multimeter readings facts), check the tracks you follow on view_board_photo with "
+        "To reverse engineer a board without documentation, square its photos with prepare_board_photos, then call "
+        "next_board_step until it says draw: it leads, asking for one thing at a time; then generate_schematic_from_model and "
+        "generate_board_from_model. By hand: record parts and connections with "
+        "update_board_model (photo readings are guesses, multimeter readings facts), let trace_board_tracks read the face without parts, check the "
+        "other tracks you follow on view_board_photo with "
         "propose_connections_from_photo, read a "
         "multimeter's table with import_continuity_table, and see what "
         "is left to measure with check_board_model; generate_schematic_from_model draws it in KiCad. "
@@ -187,6 +190,10 @@ def tool_result(fn):
         result = invoke(*args, **kwargs)
         if fn.__name__ in {"import_altium", "import_orcad", "import_eagle", "import_multisim", "import_pdf", "import_image", "import_pdf_image"}:
             return import_policy(result)
+        if tool_writes.get() is None:       # the outer call: what was said meanwhile goes out with it
+            body = next((r for r in result if isinstance(r, dict)), None) if isinstance(result, (list, tuple)) else result
+            if isinstance(body, dict) and (said := notify.waiting()):
+                body["pass_on_to_the_user"] = said
         return result
 
     def invoke(*args, **kwargs):
@@ -268,7 +275,7 @@ def _match(text: str, pattern: str | None) -> bool:
 @tool_result
 def kicad_status() -> dict:
     """Report the KiCad environment: install, versions, live connection, which capabilities are available, and whether this server still runs the code on disk (`server.code`). Call this first when anything behaves unexpectedly."""
-    out: dict[str, Any] = {"access": access.describe()}
+    out: dict[str, Any] = {"access": access.describe(), "dialogs": notify.dialogs()}
     try:
         inst = install()
         out["install"] = inst.to_dict()
@@ -1449,7 +1456,7 @@ def board_scan_guide() -> dict:
     operator before start_board_scan."""
     from . import board_scan  # noqa: PLC0415
     return {**board_scan.guide(), "ffmpeg": board_scan.find_ffmpeg(),
-            "steps": ["start_board_scan", "board_scan_status (until streaming)", "capture_board_face",
+            "steps": ["start_board_scan", "board_scan_status (until streaming)", "capture_board_face (light_sweep_s to show the tracks)",
                       "review_board_face (accept, with scale)", "the other face", "stop_board_scan"]}
 
 
@@ -1484,13 +1491,15 @@ def board_scan_status(session_id: str, preview: bool = False):
 
 @mcp.tool(annotations=ADD)
 @tool_result
-def capture_board_face(session_id: str, face: str):
-    """Capture one face ("front" or "back"): a fresh burst of 5 frames, the sharpest kept at full
-    resolution as a candidate, with its score, the burst's scores, warnings (clipped_highlights, dark,
-    motion) and a reduced preview. Nothing is saved until review_board_face accepts it; a new capture
-    replaces the previous candidate."""
+def capture_board_face(session_id: str, face: str, light_sweep_s: float | None = None):
+    """Capture one face ("front" or "back"): a fresh burst of 5 frames (3 when a 4K stream is slow), the
+    sharpest kept at full resolution as a candidate, with its score, the burst's scores, warnings
+    (clipped_highlights, dark, motion) and a reduced preview. To make the tracks stand out, pass
+    `light_sweep_s` (5 to 40): for that long the operator moves a low lamp once round the board, phone and
+    board still, and the frames become one picture lit best everywhere; tell them before calling. Nothing
+    is saved until review_board_face accepts it; a new capture replaces the previous candidate."""
     from . import board_scan  # noqa: PLC0415
-    out, jpeg = board_scan.capture_with_preview(session_id, face)
+    out, jpeg = board_scan.capture_with_preview(session_id, face, light_sweep_s)
     return [out, Image(data=jpeg, format="jpeg")]
 
 
@@ -1523,6 +1532,25 @@ def stop_board_scan(session_id: str) -> dict:
 # --- board model: reverse engineering a board without documentation ------------------
 
 
+@mcp.tool(annotations=OUTPUT)
+@tool_result
+def combine_board_photos(sources: list[str], output: str, overwrite: bool = False, onto: str | None = None,
+                         detail: int = 1) -> list[dict | Image]:
+    """Make one picture of a board face from several taken with the light in different places.
+
+    `sources` lists the pictures, or one folder of them (60 at most are used, spread over the folder): phone
+    and board still, a low lamp moved round. Each is laid on the sharpest, and every part of the board comes
+    from the pictures where its detail stands out best and nothing is burnt out. `output` is the .png to
+    write. `left_out` lists pictures that do not match. With `onto`, a picture of the whole face, `sources` may
+    be close-ups of its pieces and pictures tilted up to 30 degrees (they show the board beside tall parts);
+    `detail` 2 to 4 enlarges the result to hold what the close-ups show. Then prepare_board_photos. While a phone streams,
+    capture_board_face with light_sweep_s does it at once.
+    """
+    from . import board_light  # noqa: PLC0415
+    out, picture = board_light.combine(sources, output, overwrite, onto, detail)
+    return [out, Image(data=picture, format="jpeg")]
+
+
 @mcp.tool(annotations=EDIT)
 @tool_result
 def prepare_board_photos(sources: list[str], output_dir: str | None = None, board_size_mm: list[float] | None = None,
@@ -1553,15 +1581,70 @@ def prepare_board_photos(sources: list[str], output_dir: str | None = None, boar
 
 @mcp.tool(annotations=READ)
 @tool_result
-def view_board_photo(source: str, face: str, box_mm: list[float]) -> list[dict | Image]:
+def view_board_photo(source: str, face: str, box_mm: list[float], look: str = "contrast") -> list[dict | Image]:
     """Look closely at a prepared photo of a real board: a piece enlarged, with more contrast and a grid in mm.
 
     `source` is the output folder of prepare_board_photos, `face` front or back, `box_mm` [x0, y0, x1, y1]
     on that face's own picture; 10 to 18 mm across shows single tracks. Read tracks and pins off the grid
-    to write the routes of propose_connections_from_photo.
+    to write the routes of propose_connections_from_photo. `look` is a filter: contrast, relief (fine detail
+    only, for lamp light), gaps (the lines beside tracks) or colour (small differences of colour, enlarged).
     """
     from . import board_tracks  # noqa: PLC0415
-    out, picture = board_tracks.view(source, face, box_mm)
+    out, picture = board_tracks.view(source, face, box_mm, look)
+    return [out, Image(data=picture, format="jpeg")]
+
+
+@mcp.tool(annotations=EDIT)
+@tool_result
+def next_board_step(source: str, path: str, answer: dict | None = None) -> list[dict | Image]:
+    """Go from photos of a real board to its schematic and board, led by this server. Use it first, and until it says `draw`.
+
+    `source` is the output folder of prepare_board_photos, `path` the board model (.json, made when missing).
+    Call it, do what `do` says (read one picture, or pass `tell_the_operator` to the person at the board), and
+    call it again with `answer` shaped as shown. It lays each part's pads on the photo and lists in
+    `check_again` what does not match, follows the tracks by itself, supposes those that vanish under a part to
+    go straight on, asks for closer, tilted or lamp-lit photos when these are not enough, then only about vias
+    it cannot settle, pin names and pairs to measure. Look at nothing it does not ask for.
+    """
+    from . import board_cycle  # noqa: PLC0415
+    out, picture = board_cycle.advance(footprint_index(None), source, path, answer)
+    return [out, Image(data=picture, format="jpeg")] if picture else [out]
+
+
+@mcp.tool(annotations=ADD)
+@tool_result
+def generate_board_from_model(path: str, schematic: str) -> dict:
+    """Draw the board of the model at `path` beside the `schematic` generate_schematic_from_model made of it.
+
+    The outline, every part where the photos show it (KiCad's footprint of its package, or the pads seen) and
+    the tracks and vias followed on the photos. What nobody could follow stays unrouted (run_drc lists it).
+    Fills the schematic's Footprint fields. A record of a real board, not one to manufacture.
+    """
+    from . import model_board  # noqa: PLC0415
+    out = model_board.generate(install(), path, schematic)
+    _FP_INDEX_CACHE.clear()
+    return out
+
+
+@mcp.tool(annotations=EDIT)
+@tool_result
+def trace_board_tracks(source: str, face: str = "back", path: str | None = None,
+                      pins: list[dict] | None = None) -> list[dict | Image]:
+    """Find a board face's tracks by itself: which vias and pins each joins, in one call. Try it first.
+
+    For the face without parts, usually the back; on one crowded with parts it finds little that is true:
+    there follow single tracks with propose_connections_from_photo. `source` is the output folder of
+    prepare_board_photos. `pins` names pins as rows of evenly spaced ones: [{"ref": "J1", "pins": ["1", "3",
+    "5"], "from": [x, y], "to": [x, y]}], where the first and last are, in mm on that face's picture; for a pin
+    under a blob of solder give a row of its own, where the track leaves the solder.
+
+    Returns `nets`, longest first, each with its pins, vias (`vias_front_mm`: where they come out on the
+    front; `vias_on_both_mm`: those the other face shows too, a missing one may only be hidden), length and
+    confidence, and a picture with the nets numbered: check it for tracks joined to the one beside. With `path`, a board model, nets joining named pins are saved as hypotheses; measured
+    connections are never changed (`kept_measured`).
+    """
+    from . import board_nets  # noqa: PLC0415
+    out, picture = board_nets.find(source, face, path, pins)
     return [out, Image(data=picture, format="jpeg")]
 
 
@@ -3203,6 +3286,18 @@ def route_board(board: str, router: str = "grid", nets: list[str] | None = None,
         return board_edit.route_live(live, Path(board).resolve(), dry_run=dry_run,
                                      allow_partial=allow_partial, **options)
     return board_edit.route(board, dry_run=dry_run, allow_partial=allow_partial, **options)
+
+
+@mcp.tool(annotations=_hints(False, idempotent=True))
+@tool_result
+def enable_dialogs(enabled: bool = True) -> dict:
+    """Have this server speak to the user in dialogs on the PC's screen, or (false) only through you.
+
+    Dialogs say when a design open in KiCad must be reloaded, a board edit failed, photos are needed or a phone's
+    stream stopped. Without them pass on to the user what results carry in `pass_on_to_the_user`, `tell_the_operator`
+    and `kicad_reload`. The choice is saved; kicad_status shows it.
+    """
+    return notify.enable(enabled)
 
 
 @mcp.tool(annotations=INSTALL)

@@ -142,14 +142,16 @@ it is `up_to_date`. To use another copy, set `KICAD_MCP_FREEROUTING` to a
   does the server recheck all target footprints before writing. If a target
   changed, check its actual layer in KiCad and refresh the placement before retrying.
   Check copper layers and connectivity after dragging tracks.
-- **Alerts on screen.** A failed board edit, or a board file written while
-  KiCad has it open, is announced on the PC (message box on Windows, alert on
-  macOS). On Linux, install Zenity or KDialog for a persistent dialog.
+- **Alerts on screen.** What you have to know or do (a failed board edit, a file
+  written while KiCad has it open, photos needed, a stopped phone stream) goes to
+  the assistant, which tells you; what happens between two calls comes with the
+  next result. Ask it to enable dialogs (`enable_dialogs`) to have it also on the
+  PC's screen (message box on Windows, alert on macOS); the choice is kept. On Linux, install Zenity or KDialog for a persistent dialog.
   While it stays open, further edits to the same schematic sheets do not
   open another dialog. The fallback `notify-send` requests no expiry, but
   the desktop controls dismissal and only the 20-second grouping applies
-  to schematic edits. Dry runs are silent. Set
-  `KICAD_MCP_NOTIFY=0` to switch alerts off.
+  to schematic edits. Dry runs are silent. `KICAD_MCP_NOTIFY`
+  (`1` or `0`) wins over the saved choice.
 - **Open the PCB editor from the project manager.** KiCad's API serves only open
   editors, and a standalone `pcbnew` is a different process.
 - **Schematics are file-based.** KiCad 10 has no schematic API. If a schematic
@@ -158,8 +160,7 @@ it is `up_to_date`. To use another copy, set `KICAD_MCP_FREEROUTING` to a
   After a successful edit the server checks for `~name.kicad_sch.lck`. A
   series of edits gives one reload alert naming every changed sheet, 20
   seconds after the last edit, and none while an alert for the same sheets is
-  still on screen; each call's result carries `kicad_reload` at once. Set
-  `KICAD_MCP_NOTIFY=0` to suppress popups while keeping the `kicad_reload` result. Restart the MCP server
+  still on screen; each call's result carries `kicad_reload` at once. The alerts need dialogs enabled; `kicad_reload` does not. Restart the MCP server
   after updating its code.
 - **Hierarchy.** Symbols are annotated per sheet use, and references are unique
   across the project. A local label stays on its sheet; rails become power
