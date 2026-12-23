@@ -22,7 +22,7 @@ from .. import cli
 from ..errors import KicadMcpError, ToolInputError
 from . import board as bd
 from . import design as dz
-from . import geometry, model, outline, pcbdoc, records, sheets, symbols, variants, verify
+from . import geometry, milling, model, outline, pcbdoc, records, sheets, symbols, variants, verify
 
 SUMMARY_CAP = 50
 
@@ -365,6 +365,10 @@ def _build(install, inputs: Inputs, out: Path, stage: list[str]) -> dict:
             if moved:
                 design.inferred.append({"what": "drawing beyond the board outline moved from Edge.Cuts to Dwgs.User",
                                         "count": moved})
+            board_text, redrawn = milling.cut(board_text, edge, [(fp.x, fp.y) for fp, _ in joins])
+            if redrawn:
+                design.inferred.append({"what": "milling and crossing cutouts drawn again as contours on Edge.Cuts",
+                                        "count": redrawn})
             numbers = bd.pad_numbers(board_text)        # a title drawing has no pads
             off_board = outline.off_board([(fp.ref, fp.x, fp.y) for fp, _ in joins if numbers.get(fp.ref)], edge)
 
