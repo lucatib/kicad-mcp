@@ -8,8 +8,6 @@ manufacturing files and panels, assembly checks, and import from Altium, OrCAD,
 PDFs and pictures.
 Windows, Linux and macOS; tested with KiCad 10.0.6 to 10.0.9.
 
-Website: [qbtapp.com/kicad-mcp](https://qbtapp.com/kicad-mcp/), with [release news](https://qbtapp.com/news/).
-
 Ask your assistant for a result: it picks the tools. See the [examples](#examples).
 
 ```mermaid
