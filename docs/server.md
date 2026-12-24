@@ -87,14 +87,15 @@ A token or OAuth decides who gets in; these decide what they can do once in.
   `--no-script` (or `KICAD_MCP_ENABLE_SCRIPT=0`) withdraws it over stdio.
 - Project files can carry code: a KiKit preset Python (plugin sections,
   `post.script`), ngspice commands in a `.spiceinit`, in a `.control` block
-  of an included model file or in the schematic's text. Over stdio they run as in KiCad. Over HTTP/SSE
+  of an included model file or in the schematic's or netlist's text (`*#` lines
+  count as commands too). Over stdio they run as in KiCad. Over HTTP/SSE
   `export_manufacturing` makes no KiKit panel, and `simulate_spice` starts
-  ngspice without `.spiceinit`, drops the schematic's `.control` block and
-  refuses included ones. `--trust-project-code` (or `KICAD_MCP_TRUST_PROJECT_CODE=1`) runs them over
+  ngspice without `.spiceinit`, drops the schematic's or netlist's `.control` block and
+  refuses included ones and models that start a program (`d_process`, `d_cosim`). `--trust-project-code` (or `KICAD_MCP_TRUST_PROJECT_CODE=1`) runs them over
   HTTP/SSE as over stdio. Use it only when every project a client can open
   comes from people you trust: their files can then run commands on the server.
-- `check_datasheet_pins` fetches a datasheet link only over http(s). Over
-  HTTP/SSE it fetches only from public addresses, checking every redirect,
+- `check_datasheet_pins` and `read_datasheet` fetch a datasheet link only over http(s). Over
+  HTTP/SSE they fetch only from public addresses, checking every redirect,
   so a client cannot make the server reach its own network. A local
   datasheet file must be under `--root`.
 

@@ -8,6 +8,7 @@ baseline are joined again.
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -163,6 +164,7 @@ def read(path: str | Path, pages: list[int] | None = None) -> list[Page]:
     from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
     from pdfminer.pdfpage import PDFPage
     from pdfminer.pdfparser import PDFSyntaxError
+    from pdfminer.utils import translate_matrix
 
     class Device(PDFLayoutAnalyzer):
         def __init__(self, manager):
@@ -176,6 +178,22 @@ def read(path: str | Path, pages: list[int] | None = None) -> list[Page]:
             chars = [c for c in self.cur_item._objs[before:] if hasattr(c, "matrix")]
             if chars:
                 self.runs.append((chars, textstate.fontsize, textstate.render, graphicstate.ncolor))
+
+        def render_string_horizontal(self, seq, matrix, pos, font, fontsize, scaling, charspace, wordspace, rise,
+                                     dxscale, ncs, graphicstate):
+            """Character spacing follows every glyph. pdfminer drops it after a string's last one, where Word
+            leaves the room for a subscript: "V_EB=5V" would read "V=5EB V"."""
+            x, y = pos
+            for part in seq:
+                if isinstance(part, (int, float)):
+                    x -= part * dxscale
+                elif isinstance(part, bytes):
+                    for cid in font.decode(part):
+                        x += self.render_char(translate_matrix(matrix, (x, y)), font, fontsize, scaling, rise, cid,
+                                              ncs, graphicstate) + charspace
+                        if cid == 32:
+                            x += wordspace
+            return x, y
 
         def paint_path(self, gstate, stroke, fill, evenodd, path):
             """A line is as wide as the scale in force when it is painted says."""
@@ -237,13 +255,27 @@ def read(path: str | Path, pages: list[int] | None = None) -> list[Page]:
                     le, lf = last.matrix[4], last.matrix[5]
                     x, y = at((e, f))
                     length = math.hypot(le - e, lf - f) * PT + abs(last.adv) * unit
-                    glyphs = [c.get_text() for c in chars]
+                    glyphs = [symbols(c.get_text(), c.fontname) for c in chars]
                     stops = [math.hypot(c.matrix[4] - e, c.matrix[5] - f) * PT for c in chars] + [length]
                     texts.append(Text(_decoded("".join(glyphs)), x, y, angle, size, length, _color(color), render != 3,
                                       stops if all(len(c) == 1 for c in glyphs) else None))
             page.texts = _join(texts)
             out.append(page)
     return out
+
+
+_GREEK = dict(zip("ABGDEZHQIKLMNXOPRSTUFCYWabgdezhqiklmnxoprstufcyw", "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩαβγδεζηθικλμνξοπρστυφχψω"))
+_SIGNS = {0xA3: "≤", 0xA5: "∞", 0xB0: "°", 0xB1: "±", 0xB3: "≥", 0xB4: "×", 0xB7: "•", 0xB9: "≠", 0xBB: "≈", 0x2D: "−"}
+
+
+def symbols(text: str, font: str) -> str:
+    """What a character of Adobe's Symbol font shows: files often give Ω as its code there, "W", so mΩ reads mW."""
+    if len(text) != 1 or not re.fullmatch(r"(?:[A-Z]{6}\+)?Symbol(?:MT|PS)?(?:[,-].*)?", font):
+        return text
+    code = ord(text) - 0xF000 if 0xF020 <= ord(text) <= 0xF0FF else ord(text)
+    if text != chr(code):
+        return _GREEK.get(chr(code)) or _SIGNS.get(code) or (chr(code) if code < 0x7F else text)
+    return _GREEK.get(text, text)
 
 
 def _decoded(text: str) -> str:

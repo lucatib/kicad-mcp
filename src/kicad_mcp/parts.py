@@ -25,6 +25,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 from .errors import KicadMcpError, ToolInputError
 
@@ -152,29 +153,62 @@ def _lcsc_code(n) -> str:
 
 
 _PKG = re.compile(r"(?<![\dx.])(01005|0201|0402|0603|0805|1206|1210|1812|2010|2512)(?![\dx])")
-_CAP = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)?)\s*([pnuµ])\s*f?(?![a-z])", re.I)
-_RES = re.compile(r"(?<![\w.])(\d+(?:[.,]\d+)?)\s*([rkm]|ohm|Ω)(\d*)(?![a-z])", re.I)
-_SCALE = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6}
+_SCALE = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "k": 1e3, "K": 1e3, "M": 1e6, "": 1.0}
+# A value is a whole word of the query, never a piece of one: "-1R0" in an MPN is no 1 ohm.
+_CAP = re.compile(r"(\d+(?:[.,]\d+)?)([pnuµμ])(?:(\d{1,2})|f)?", re.I)
+_RES = re.compile(r"(\d+(?:[.,]\d+)?)(?:([mkM]|K|meg)?(?:[Ω\u2126]|[Oo]hms?|OHMS?|[Rr])|([kKmM]|meg))(\d{0,3})")
+_SPACED = re.compile(r"(?<![\w.,-])(\d+(?:[.,]\d+)?)\s+(?=(?:[pnuµμ]F|[kKmM]?(?:[Ω\u2126]|ohms?|Ohms?|OHMS?)|k|K)(?![\w-]))")
+_TOLERANCE = re.compile(r"±?(\d+(?:\.\d+)?)%")
+_VOLTAGE = re.compile(r"(\d+(?:\.\d+)?)(k?)v", re.I)
+#: What else a query for a plain resistor or capacitor says; any other word means some other part is wanted.
+_RATING = re.compile(
+    r"±?\d+(?:\.\d+)?%|±|\d+(?:\.\d+)?k?v(?:dc|ac)?|\d+v\d|(?:\d+/)?\d+(?:\.\d+)?m?w|±?\d+ppm(?:/(?:℃|°?c|k))?|"
+    r"[xy][5-8][rstuv]|c0g|cog|np0|npo|[rc]?(?:01005|0201|0402|0603|0805|1206|1210|1812|2010|2512)|\d{4,5}metric|"
+    r"[rc]|smd|smt|tht|chip|ceramic|mlcc|thick|thin|metal|film|foil|current|sense|sensing|shunt|low|high|esr|power|"
+    r"precision|general|purpose|decoupling|bypass|for|tantalum|electrolytic|aluminum|polymer|handsolder", re.I)
+_NOUN = {"resistors": re.compile(r"res|resistors?|shunt", re.I), "capacitors": re.compile(r"caps?|capacitors?|mlcc", re.I)}
+_NOT_PLAIN = re.compile(r"arrays?|networks?|potentiometers?|trimmers?|thermistors?|varistors?|ntc|ptc|kits?", re.I)
+
+
+def _words(query: str) -> list[str]:
+    text = _SPACED.sub(r"\1", query)
+    words = [w for w in re.split(r"[\s;|()_]+|(?<!\d)[,/]|[,/](?!\d)", text) if w]
+    out = []
+    for w in words:                 # 100n-50V, 10k-1%: a value and its ratings, unlike an MPN
+        pieces = w.split("-")
+        rated = len(pieces) > 1 and _value(pieces[0]) and all(_RATING.fullmatch(x) for x in pieces[1:])
+        out.extend(pieces if rated else [w])
+    return out
+
+
+def _value(word: str) -> tuple[str, float] | None:
+    """("capacitors", farads) or ("resistors", ohms) for a word that is a value: 100nF, 4n7, 4k7, 3mΩ, 0R005."""
+    def number(whole, tail):
+        return float(f"{whole}.{tail}" if tail and not re.search("[.,]", whole) else whole.replace(",", "."))
+    if m := _CAP.fullmatch(word):
+        return "capacitors", number(m[1], m[3]) * _SCALE[m[2].lower()]
+    if m := _RES.fullmatch(word):
+        unit = m[2] or m[3] or ""
+        return "resistors", number(m[1], m[4]) * (1e6 if unit == "meg" else _SCALE[unit])   # m is milli, M is mega
+    return None
 
 
 def parse_passive(query: str) -> tuple[str, float, str | None] | None:
-    """("capacitors", farads, package) or ("resistors", ohms, package) when `query` names one."""
+    """("capacitors", farads, package) or ("resistors", ohms, package) when `query` asks for a plain one."""
+    words = _words(query)
+    values = [v for v in map(_value, words) if v]
+    if not values or any(_NOT_PLAIN.fullmatch(w) for w in words):
+        return None
+    named = [kind for kind, noun in _NOUN.items() if any(noun.fullmatch(w) for w in words)]
+    if len(named) == 1:
+        values = [v for v in values if v[0] == named[0]]
+    elif any(not (_value(w) or _RATING.fullmatch(w)) for w in words):
+        return None
+    if not values:
+        return None
     pkg = _PKG.search(query)
-    package = pkg.group(1) if pkg else None
-    rest = _PKG.sub(" ", query)
-    m = _CAP.search(rest)
-    if m:
-        return "capacitors", float(m.group(1).replace(",", ".")) * _SCALE[m.group(2).lower()], package
-    m = _RES.search(rest)
-    if m and not re.search(r"\d\s*(v|a|w|hz|h)\b", rest, re.I):
-        n = float(m.group(1).replace(",", "."))
-        unit = m.group(2).lower()
-        tail = m.group(3)
-        if tail:  # 4k7 -> 4.7k
-            n = float(f"{m.group(1)}.{tail}")
-        mult = {"k": 1e3, "m": 1e6}.get(unit, 1.0)
-        return "resistors", n * mult, package
-    return None
+    kind, value = min(values, key=lambda v: v[0])      # a capacitor's ESR may stand beside its value
+    return kind, value, pkg.group(1) if pkg else None
 
 
 def _jlc_row(c: dict) -> dict:
@@ -184,35 +218,123 @@ def _jlc_row(c: dict) -> dict:
                  description=c.get("description") or "", stock=c.get("stock"),
                  price_breaks=[{"qty": 1, "price": price}] if price is not None else [],
                  url=f"https://www.lcsc.com/product-detail/{code}.html",
-                 jlcpcb_basic=bool(c.get("is_basic")), jlcpcb_preferred=bool(c.get("is_preferred")))
+                 jlcpcb_basic=bool(c.get("is_basic")), jlcpcb_preferred=bool(c.get("is_preferred")),
+                 source=JLC_SOURCE, checked_at=c.get("stock_checked_at"))
+
+
+# LCSC's shop and JLCPCB's assembly service sell the same C numbers from separate stocks at separate prices.
+JLC_SOURCE = "JLCPCB assembly catalogue (jlcsearch copy)"
+LCSC_SOURCE = "LCSC shop (live)"
+JLC_NOTE = ("Stock and price are JLCPCB's assembly catalogue, a copy that can be weeks old (`checked_at` when known), "
+            "with one price for its smallest quantity. LCSC's shop has its own stock and prices: use get_part_offers before buying there.")
+
+_ROW_VALUE = {"resistors": re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)([mkM]?)Ω"),
+              "capacitors": re.compile(r"(?<![\w.])(\d+(?:\.\d+)?)([pnuµμm])F\b")}
+_ROW_NOUN = {"resistors": re.compile(r"\bresistors?\b|\bshunt", re.I), "capacitors": re.compile(r"\bcapacitors?\b|MLCC", re.I)}
+_ROW_OTHER = re.compile(r"(?<![\w.])\d+(?:\.\d+)?[pnuµμm]?H\b|\b[NP]-?channel", re.I)
+_POLARITY = {side: re.compile(rf"\b{side}[- ]?(?:ch(?:annel)?|mos(?:fets?)?)\b|\b{bjt}\b", re.I)
+             for side, bjt in (("N", "NPN"), ("P", "PNP"))}
+
+
+def _same_value(row: dict, kind: str, value: float) -> bool | None:
+    """Is a catalogue row a `kind` of this value? None when it does not say."""
+    text = row.get("description") or ""
+    listed = row.get("resistance" if kind == "resistors" else "capacitance_farads")
+    if listed is None:
+        m = _ROW_VALUE[kind].search(text)
+        if _ROW_OTHER.search(text) or (not m and text and not _ROW_NOUN[kind].search(text)):
+            return False
+        if not m:
+            return None
+        listed = float(m[1]) * _SCALE[m[2]]
+    return abs(listed - value) <= 0.005 * value
+
+
+def _shortfalls(row: dict, query: str, kind: str, package: str | None) -> tuple[list[str], bool]:
+    """Where a row of the right value misses what else the query asks for, and whether it states all of that."""
+    out, stated, text = [], True, row.get("description") or ""
+    words = _words(query)
+    if asked := next((m for m in map(_TOLERANCE.fullmatch, words) if m), None):
+        listed, m = row.get("tolerance_fraction"), _TOLERANCE.search(text)
+        has = listed * 100 if listed is not None else float(m[1]) if m else None
+        stated = has is not None
+        if stated and has > float(asked[1]) * 1.0001:
+            out.append(f"tolerance ±{has:g}% (asked {asked[1]}%)")
+    if kind == "capacitors" and (asked := next((m for m in map(_VOLTAGE.fullmatch, words) if m), None)):
+        listed, m = row.get("voltage_rating"), re.search(
+            r"(?<![\w.~+-])(\d+(?:\.\d+)?)(k?)V\b", f"{text} {row.get('attributes') or ''}")
+        has = listed if listed is not None else float(m[1]) * _SCALE[m[2]] if m else None
+        stated = stated and has is not None
+        if has is not None and has < float(asked[1]) * _SCALE[asked[2].lower()]:
+            out.append(f"rated {has:g}V (asked {asked[0]})")
+    if package and package.lower() not in (row.get("package") or "").lower():
+        out.append(f"package {row.get('package')} (asked {package})")
+    return out, stated
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"[^A-Z0-9]", "", text.upper())
+
+
+def _is_mpn(query: str) -> bool:
+    """One word of letters and digits: a part number (or a term such as RS485, which descriptions hold)."""
+    q = query.strip()
+    return len(_plain(q)) >= 5 and not re.search(r"\s", q) and bool(re.search(r"\d", q) and re.search(r"[A-Za-z]", q))
 
 
 def lcsc_search(query: str, package: str | None = None, basic_only: bool = False,
                 in_stock: bool = False, limit: int = 20) -> list[dict]:
-    rows: list[dict] = []
+    return _lcsc_find(query, package, basic_only, in_stock, limit)[0]
+
+
+def _lcsc_find(query: str, package: str | None, basic_only: bool, in_stock: bool, limit: int) -> tuple[list[dict], list[str]]:
+    """The parts that answer `query`, and notes on what was left out.
+
+    The catalogue's text search matches any of the words, in any field, so a
+    row that states another value, the other channel or another MPN is dropped.
+    """
+    rows: dict = {}
     passive = parse_passive(query)
+    want = package or (passive[2] if passive else None)
     if passive:
-        kind, value, pkg = passive
+        kind, value, _ = passive
         params = {"capacitance" if kind == "capacitors" else "resistance": f"{value:.6g}"}
-        if package or pkg:
-            params["package"] = package or pkg
+        if want:
+            params["package"] = want
         try:
             listed = _http(f"{JLCSEARCH}/{kind}/list.json?{urllib.parse.urlencode(params)}")
-            rows.extend({**row, "_parametric": True} for row in listed.get(kind, []))
+            rows.update({row.get("lcsc"): row for row in listed.get(kind, [])})
         except ProviderError:
             pass
     params = {"q": query, "limit": "100", "full": "true"}
     if package:
         params["package"] = package
     data = _http(f"{JLCSEARCH}/api/search?{urllib.parse.urlencode(params)}")
-    rows.extend(data.get("components", []))
-    out, seen = [], set()
-    for c in rows:
-        if c.get("lcsc") in seen:
-            continue
-        seen.add(c.get("lcsc"))
+    for c in data.get("components", []):        # these figures are dated, the parametric list's are not
+        rows[c.get("lcsc")] = {**rows.get(c.get("lcsc"), {}), **{k: v for k, v in c.items() if v is not None}}
+    sides = [side for side, named in _POLARITY.items() if named.search(query)]
+    asked_mpn = _plain(query) if not passive and _is_mpn(query) else None
+    out, other_value, other_side, other_mpn = [], 0, 0, 0
+    for c in rows.values():
         p = _jlc_row(c)
-        p["_parametric"] = bool(c.get("_parametric"))
+        if passive:
+            same = _same_value(c, passive[0], passive[1])
+            if same is False:
+                other_value += 1
+                continue
+            short, stated = _shortfalls(c, query, passive[0], want)
+            if short:
+                p["differs"] = short
+            p["match"] = "differs" if short else "exact" if same and stated else "unverified"
+        elif len(sides) == 1:
+            has = [side for side, named in _POLARITY.items() if named.search(p["description"])]
+            if has and sides[0] not in has:
+                other_side += 1
+                continue
+            p["match"] = "exact" if has else "unverified"
+        elif asked_mpn and not any(asked_mpn in _plain(p[k]) for k in ("mpn", "part_number", "description", "package")):
+            other_mpn += 1
+            continue
         if basic_only and not (p["jlcpcb_basic"] or c.get("is_preferred")):
             continue
         # The parametric lists carry no stock for basic parts (JLCPCB keeps them stocked).
@@ -220,13 +342,23 @@ def lcsc_search(query: str, package: str | None = None, basic_only: bool = False
         if in_stock and (known_empty or (p["stock"] is None and not (p["jlcpcb_basic"] or c.get("in_stock")))):
             continue
         out.append(p)
-    # Basic and preferred parts first (no JLCPCB feeder fee), then the best stocked.
-    want = package or (passive[2] if passive else None)
-    out.sort(key=lambda p: (not p["_parametric"], bool(want) and p["package"] != want, not p["jlcpcb_basic"],
-                            not p.get("jlcpcb_preferred"), -(p["stock"] or 0)))
-    for p in out:
-        p.pop("_parametric", None)
-    return out[:limit]
+    # What was asked first, then basic and preferred parts (no JLCPCB feeder fee), then the best stocked.
+    order = ["exact", "unverified", "differs"]
+    out.sort(key=lambda p: (order.index(p.get("match", "exact")), bool(want) and p["package"] != want,
+                            not p["jlcpcb_basic"], not p.get("jlcpcb_preferred"), -(p["stock"] or 0)))
+    notes = []
+    if asked_mpn and not out:
+        notes.append(f"LCSC's catalogue has no part {query.strip()!r}"
+                     + (" that passes the filters." if len(rows) > other_mpn else "."))
+    if other_value:
+        notes.append(f"{other_value} parts of another value or kind were left out.")
+    if other_side:
+        notes.append(f"{other_side} parts of the other channel or polarity were left out.")
+    if any(p.get("match") == "unverified" for p in out[:limit]):
+        notes.append('`match` "unverified": the catalogue does not state all that was asked for; check the datasheet.')
+    if out:
+        notes.append(JLC_NOTE)
+    return out[:limit], notes
 
 
 def lcsc_part(code: str) -> dict:
@@ -237,12 +369,12 @@ def lcsc_part(code: str) -> dict:
         raise ToolInputError(f"LCSC has no part {code}.", remedy="Check the number (C followed by digits).")
     breaks = [{"qty": int(b.get("ladder") or 0), "price": _num(b.get("usdPrice") or b.get("productPrice"))}
               for b in r.get("productPriceList") or []]
-    basic = None
+    basic = jlc_stock = None
     try:
         hits = _http(f"{JLCSEARCH}/api/search?{urllib.parse.urlencode({'q': code, 'limit': '1'})}")
         for c in hits.get("components", []):
             if _lcsc_code(c.get("lcsc")) == code:
-                basic = bool(c.get("is_basic"))
+                basic, jlc_stock = bool(c.get("is_basic")), c.get("stock")
     except ProviderError:
         pass
     return _part(provider="lcsc", part_number=code, mpn=r.get("productModel") or "",
@@ -250,7 +382,9 @@ def lcsc_part(code: str) -> dict:
                  r.get("productNameEn") or "", package=r.get("encapStandard") or "",
                  stock=r.get("stockNumber"), moq=r.get("minBuyNumber"), price_breaks=breaks,
                  datasheet=r.get("pdfUrl") or "", url=f"https://www.lcsc.com/product-detail/{code}.html",
-                 category=r.get("catalogName") or "", jlcpcb_basic=basic)
+                 category=r.get("catalogName") or "", jlcpcb_basic=basic, jlcpcb_stock=jlc_stock,
+                 source=LCSC_SOURCE, specs={p["paramNameEn"]: p["paramValueEn"] for p in r.get("paramVOList") or []
+                                            if p.get("paramNameEn") and p.get("paramValueEn") not in (None, "", "-")})
 
 
 # --- Octopart (Nexar) ----------------------------------------------------------
@@ -321,7 +455,7 @@ def octopart_search(query: str, limit: int = 10) -> list[dict]:
                          datasheet=(part.get("bestDatasheet") or {}).get("url", ""),
                          url=part.get("octopartUrl") or "", lifecycle=specs.get("lifecyclestatus", ""),
                          price_breaks=best["price_breaks"] if best else [],
-                         currency=best["currency"] if best else None, offers=offers[:25]))
+                         currency=best["currency"] if best else None, offers=offers[:25], specs=specs))
     return out
 
 
@@ -401,7 +535,8 @@ def _digikey_part(p: dict) -> dict:
                  description=(p.get("Description") or {}).get("ProductDescription", ""),
                  stock=p.get("QuantityAvailable"), moq=best.get("MinimumOrderQuantity"), price_breaks=breaks,
                  datasheet=p.get("DatasheetUrl", ""), url=p.get("ProductUrl", ""),
-                 lifecycle=(p.get("ProductStatus") or {}).get("Status", ""))
+                 lifecycle=(p.get("ProductStatus") or {}).get("Status", ""),
+                 specs={s["ParameterText"]: s.get("ValueText") for s in p.get("Parameters") or [] if s.get("ParameterText")})
 
 
 def digikey_search(query: str, limit: int = 10) -> list[dict]:
@@ -421,11 +556,11 @@ def search(query: str, provider: str = "lcsc", package: str | None = None, basic
     for p in chosen:
         if p not in PROVIDERS:
             raise ToolInputError(f"Unknown provider {p!r}.", remedy="Use lcsc, octopart, mouser, digikey or all.")
-    results, errors = [], {}
+    results, errors, notes = [], {}, []
     for p in chosen:
         try:
             if p == "lcsc":
-                found = lcsc_search(query, package, basic_only, in_stock, limit)
+                found, notes = _lcsc_find(query, package, basic_only, in_stock, limit)
             elif p == "octopart":
                 found = octopart_search(query, limit)
             elif p == "mouser":
@@ -440,6 +575,8 @@ def search(query: str, provider: str = "lcsc", package: str | None = None, basic
                 raise
             errors[p] = exc.message
     out = {"query": query, "providers": chosen, "count": len(results), "parts": results}
+    if notes:
+        out["notes"] = notes
     if errors:
         out["errors"] = errors
     not_set = [p for p, ok in configured().items() if not ok]
@@ -479,6 +616,30 @@ def get_part(number: str, provider: str | None = None) -> dict:
     if errors:
         out["errors"] = errors
     return out
+
+
+def get_parts(numbers: list[str], provider: str | None = None) -> dict:
+    """get_part for each number, in order; one that fails carries its own error."""
+    numbers = list(dict.fromkeys(str(n) for n in numbers))
+    if not numbers:
+        raise ToolInputError("Give at least one part number.")
+
+    def one(number: str) -> dict:
+        if not number.strip():
+            return {"part_number": number, "error": "ToolInputError", "message": "Empty part number."}
+        try:
+            out = get_part(number, provider)
+        except KicadMcpError as exc:
+            return {"part_number": number, **exc.as_dict()}
+        except Exception as exc:  # noqa: BLE001 - one part must not lose the others
+            return {"part_number": number, "error": type(exc).__name__, "message": str(exc)}
+        if not out["parts"]:
+            out = {**out, "error": "NotFound", "message": f"No offers found for {number}."}
+        return out
+
+    with ThreadPoolExecutor(6) as pool:
+        results = list(pool.map(one, numbers))
+    return {"count": len(results), "failed": [r["part_number"] for r in results if "error" in r], "results": results}
 
 
 def price_bom(lines: list[dict], boards: int = 1, provider: str = "auto") -> dict:

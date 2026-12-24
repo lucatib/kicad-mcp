@@ -14,11 +14,14 @@ a datasheet's "DO (IO1)", and "~{CS}" with "/CS" or "CS#".
 from __future__ import annotations
 
 import hashlib
+import http.client
+import io
 import ipaddress
 import json
 import re
 import socket
 import statistics
+import threading
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -379,20 +382,266 @@ def download(url: str) -> Path:
     try:
         with opener.open(req, timeout=TIMEOUT) as resp:
             data = resp.read(MAX_BYTES + 1)
+            length = str(resp.headers.get("Content-Length") or "")
     except urllib.error.HTTPError as exc:
         raise ToolInputError(f"{host} answered {exc.code} for the datasheet.",
                              remedy="Download the PDF in a browser and pass the file as `datasheet`.") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
         raise ToolInputError(f"Could not fetch the datasheet from {host}: {exc}",
                              remedy="Check the link and the connection, or pass a downloaded PDF.") from exc
     if len(data) > MAX_BYTES:
         raise ToolInputError(f"The datasheet at {host} is over {MAX_BYTES // 2 ** 20} MB.",
                              remedy="Pass the PDF as a file, with `pages` for the pin table's pages.")
+    if length.isdigit() and len(data) < int(length):
+        raise ToolInputError(f"The download from {host} stopped after {len(data)} of {length} bytes.",
+                             remedy="Try again, or download the PDF in a browser and pass the file as `datasheet`.")
     if b"%PDF" not in data[:1024]:
         raise ToolInputError(f"The link at {host} gives a web page, not a PDF.",
                              remedy="Pass the link to the PDF itself, or download it and pass the file.")
     target.write_bytes(data)
     return target
+
+
+# --- text and pictures ----------------------------------------------------
+
+TEXT_VERSION = 3    # bump when what `_page_text` or the reader returns changes
+BATCH = 10          # pages read between looks at how much text there is
+MPN_PAGES = 20      # an MPN is looked for this far, besides the pages asked for
+MAX_RENDERED = 6
+UNNAMED = "\ufffd"  # a character whose font does not say what it is
+PDFIUM = threading.Lock()     # pdfium reads one file at a time
+
+
+def _page_count(path: Path) -> int:
+    from pdfminer.pdfpage import PDFPage
+    try:
+        with open(path, "rb") as handle:
+            if b"%PDF" not in handle.read(1024):
+                raise ToolInputError(f"{path.name} is not a PDF.",
+                                     remedy="Pass the datasheet's PDF (a file, or the link to the PDF itself).")
+            count = sum(1 for _ in PDFPage.get_pages(handle))
+    except ToolInputError:
+        raise
+    except Exception as exc:  # noqa: BLE001 - pdfminer raises many kinds on a damaged file
+        raise ToolInputError(f"{path.name} cannot be read as a PDF: {exc or type(exc).__name__}",
+                             remedy="Pass an undamaged, unencrypted PDF file.") from exc
+    if not count:
+        raise ToolInputError(f"{path.name} has no pages that can be read: it may be damaged.",
+                             remedy="Download the PDF in a browser and pass the file as `datasheet`.")
+    return count
+
+
+def _check_pages(path: Path, count: int, pages: list[int]) -> None:
+    if wrong := [n for n in pages if not 1 <= n <= count]:
+        raise ToolInputError(f"{path.name} has {count} page(s); there is no page {wrong[0]}.")
+
+
+def _end(t) -> float:
+    """Where a text's last letter ends: `end` counts the spaces after it too."""
+    return t.x + t.stops[-1] if t.stops else t.end[0]
+
+
+def _rows(texts: list) -> list[list]:
+    """The lines of a page, a subscript or superscript on the line of the letter it follows."""
+    once: list = []
+    for t in sorted(texts, key=lambda t: (t.text, t.y, t.x)):       # bold made by drawing a text twice
+        if not (once and once[-1].text == t.text and abs(once[-1].y - t.y) < 0.15 * t.size
+                and abs(once[-1].x - t.x) < 0.15 * t.size):
+            once.append(t)
+    lines = _lines(once)
+    for i, line in enumerate(lines):
+        for t in list(line):
+            def carries(u, t=t):
+                return u.size > 1.2 * t.size and abs(u.y - t.y) < 0.6 * u.size and u.x < t.x < _end(u) + 0.3 * u.size
+            if any(carries(u) for u in line):
+                continue
+            for other in (*lines[max(i - 1, 0):i], *lines[i + 1:i + 2]):
+                if any(carries(u) for u in other):
+                    line.remove(t)
+                    other.append(t)
+                    break
+    return [line for line in lines if line]
+
+
+def _page_text(page) -> str:
+    """A page's lines, top to bottom: a table row stays on one line, its cells two spaces apart."""
+    out = []
+    for line in _rows([t for t in page.texts if t.angle == 0]):
+        text, end = "", None
+        for t in sorted(line, key=lambda t: t.x):
+            gap = 0 if end is None else (t.x - end) / max(t.size, 0.1)
+            text += ("" if gap < 0.3 else " " if gap < 1 else "  ") + t.text
+            end = _end(t)
+        out.append(text.strip())
+    if turned := [t.text.strip() for t in page.texts if t.angle and t.text.strip()]:
+        out.append("[text on its side] " + " | ".join(turned))
+    text = re.sub(r"\(cid:\d+\)", UNNAMED, "\n".join(ln for ln in out if ln))
+    return re.sub(r" {3,}", "  ", re.sub(r"[\x00-\x08\x0b-\x1f\xa0]", " ", text))    # Infineon's spaces are \x02
+
+
+class _Texts:
+    """The text of a PDF's pages, each read when first asked for and cached by the file's contents."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.file = _cache() / f"{hashlib.sha256(path.read_bytes()).hexdigest()[:32]}-text.json"
+        self.pages: dict[int, str | None] = {}
+        try:
+            raw = json.loads(self.file.read_text(encoding="utf-8"))
+            if raw["version"] == TEXT_VERSION:
+                self.count, self.pages = raw["page_count"], {int(n): t for n, t in raw["pages"].items()}
+                return
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        self.count = _page_count(path)
+
+    def get(self, numbers: list[int]) -> dict[int, str | None]:
+        """{page: text}; None for a page that cannot be read."""
+        if missing := [n for n in numbers if n not in self.pages]:
+            for k in range(0, len(missing), BATCH):
+                batch = missing[k:k + BATCH]
+                try:
+                    self.pages.update({p.number: _page_text(p) for p in reader.read(self.path, batch)})
+                except Exception:  # noqa: BLE001 - one damaged page must not lose the others
+                    for n in batch:
+                        try:
+                            self.pages[n] = _page_text(reader.read(self.path, [n])[0])
+                        except Exception:  # noqa: BLE001
+                            self.pages[n] = None
+            try:
+                self.file.write_text(json.dumps({"version": TEXT_VERSION, "page_count": self.count,
+                                                 "pages": self.pages}), encoding="utf-8")
+            except OSError:
+                pass
+        return {n: self.pages[n] for n in numbers}
+
+
+def _bare(text: str) -> str:
+    return re.sub(r"[\W_]", "", text).upper()
+
+
+def _find_mpn(mpn: str, texts: dict[int, str | None]) -> dict:
+    mpn = re.sub(r"\s*\(.*?\)", "", mpn) or mpn           # LCSC adds a bin: "SS8050(RANGE:200-350)"
+    bare = {n: _bare(t) for n, t in texts.items() if t}
+    if not bare:
+        return {"expected": mpn, "found": None}
+    pages = [n for n, t in bare.items() if _bare(mpn) in t]
+    out: dict = {"expected": mpn, "found": bool(pages)}
+    if pages:
+        out["pages"] = pages[:10]
+    else:
+        out["pages_searched"] = len(bare)
+        for k in range(len(mpn) - 1, 3, -1):
+            if not re.search(r"[A-Za-z]", mpn[:k]):
+                break                                       # "0402": a size, not a series
+            if mpn[k - 1].isalnum() and any(_bare(mpn[:k]) in t for t in bare.values()):
+                out["closest"] = mpn[:k]
+                break
+    return out
+
+
+def _hits(text: str, term: str) -> tuple[int, str]:
+    """How many lines hold `term` (spaces and case aside), and those lines with two either side."""
+    lines, want = text.splitlines(), re.sub(r"\s", "", term).casefold()
+    at = [i for i, ln in enumerate(lines) if want in re.sub(r"\s", "", ln).casefold()]
+    keep = sorted({j for i in at for j in range(max(i - 2, 0), min(i + 3, len(lines)))})
+    out = []
+    for prev, j in zip([None, *keep], keep):
+        if prev is not None and j > prev + 1:
+            out.append("...")
+        out.append(lines[j])
+    return len(at), "\n".join(out)
+
+
+def read_text(path: str | Path, pages: list[int] | None = None, search: str | None = None,
+              mpn: str | None = None, max_chars: int = 20000, text: bool = True) -> dict:
+    """The PDF's text by page, or the lines around `search`; whether `mpn` is in it; what could not be read."""
+    path = Path(path).expanduser()
+    doc = _Texts(path)
+    pages = sorted(set(pages or []))
+    _check_pages(path, doc.count, pages)
+    wanted = pages or list(range(1, doc.count + 1))
+    out: dict = {"page_count": doc.count}
+    used, rows = 0, []
+    if search:
+        for n, body in doc.get(wanted).items():
+            count, found = _hits(body or "", search)
+            if not count:
+                continue
+            if rows and used + len(found) > max_chars:
+                out["next_page"] = n
+                break
+            rows.append({"page": n, "matches": count, "text": found[:max_chars]})
+            used += len(found)
+        out["search"], out["found"] = search, rows
+    elif text:
+        for k in range(0, len(wanted), BATCH):
+            for n, body in doc.get(wanted[k:k + BATCH]).items():
+                if rows and used + len(body or "") > max_chars:
+                    out["next_page"] = n
+                    break
+                row = {"page": n, "text": (body or "")[:max_chars]}
+                if len(body or "") > max_chars:
+                    row["truncated"] = True
+                rows.append(row)
+                used += len(row["text"])
+            if "next_page" in out:
+                break
+        out["text"] = rows
+    if mpn:
+        doc.get(list(range(1, min(doc.count, MPN_PAGES) + 1)))
+        out["mpn"] = _find_mpn(mpn, dict(sorted(doc.pages.items())))
+    looked = pages or sorted(doc.pages)
+    seen = doc.get(looked)
+    empty = [n for n, t in seen.items() if t is not None and not t.strip()]
+    broken = [n for n, t in seen.items() if t is None]
+    warnings = []
+    if empty:
+        out["pages_without_text"] = empty
+        warnings.append(("No text on any page read: this looks like a scan." if len(empty) == len(seen) else
+                         f"{len(empty)} page(s) hold no text (scans or drawings).") + " Look at them with `render`.")
+    if broken:
+        out["unreadable_pages"] = broken
+        warnings.append(f"The text of {len(broken)} page(s) cannot be read. Look at them with `render`.")
+    if out.get("mpn", {}).get("found") is False:
+        near = out["mpn"].get("closest")
+        warnings.insert(0, f"{out['mpn']['expected']} is not in the text of the {out['mpn']['pages_searched']} page(s) searched"
+                        + (f"; {near} is, so this may be the datasheet of its series" if near else
+                           ": it may cover the series without naming this part, or be another part's datasheet") + ". Check before using its values.")
+    if UNNAMED in json.dumps(rows, ensure_ascii=False):
+        warnings.append(f"{UNNAMED} stands for a character the PDF does not name (often −, µ, Ω, ±): "
+                        "read it on the page with `render`.")
+    if warnings:
+        out["warnings"] = warnings
+    return out
+
+
+def render_pages(path: str | Path, pages: list[int], dpi: int = 150) -> list[bytes]:
+    """Pages drawn as PNG pictures, at `dpi` (72 to 300)."""
+    path = Path(path).expanduser()
+    if len(pages) > MAX_RENDERED:
+        raise ToolInputError(f"Render at most {MAX_RENDERED} pages per call.")
+    if not 72 <= dpi <= 300:
+        raise ToolInputError("`dpi` goes from 72 to 300.")
+    _check_pages(path, _page_count(path), pages)
+    from .image._deps import need
+    pdfium = need("pypdfium2", "pypdfium2", "draw PDF pages")
+    out = []
+    with PDFIUM:
+        try:
+            pdf = pdfium.PdfDocument(str(path))
+            try:
+                for n in pages:
+                    page = pdf[n - 1]
+                    scale = min(dpi / 72, 4000 / max(page.get_size()))      # a drawing sheet may be metres wide
+                    buffer = io.BytesIO()
+                    page.render(scale=scale).to_pil().convert("RGB").save(buffer, "PNG", optimize=True)
+                    out.append(buffer.getvalue())
+            finally:
+                pdf.close()
+        except pdfium.PdfiumError as exc:
+            raise ToolInputError(f"{path.name} cannot be drawn: {exc}", remedy="Pass an undamaged, unencrypted PDF.") from exc
+    return out
 
 
 # --- comparing -----------------------------------------------------------

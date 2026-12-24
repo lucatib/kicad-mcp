@@ -107,7 +107,8 @@ power symbols and free text are not independently rearranged.
 - `calculate_component_values` accepts positive SI inputs for dividers, pull-ups, RC
   timing and first-order filters. `power_budget` uses independent rails and
   `check_voltage_compatibility` compares supplied worst-case logic and absolute limits.
-- `find_equivalent_parts` filters in-stock offers by package and supplied fields.
+- `find_equivalent_parts` filters in-stock offers by package and by exact values or ranges
+  of their fields and specs; parts that do not state a value are listed apart.
   Verify pinout, tolerances and operating conditions against both datasheets.
 
 ## Physical layout and verification

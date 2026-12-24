@@ -5,12 +5,14 @@ lengths with diff-pair skew and voltage drop, and SPICE simulation via ngspice.
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 import re
 import shutil
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from . import access
@@ -404,7 +406,11 @@ _ANALYSIS = re.compile(r"^\s*\.(tran|ac|dc|op|noise|tf|disto|pz|sens)\b", re.I |
 # tool's block, which writes the results; elsewhere it is dropped.
 _ONE_ANALYSIS = re.compile(r"\s*\.(tran|ac|dc|op|noise|tf|disto|pz|sens)\b[^\r\n;]*", re.I)
 _SAFE_PROBE = re.compile(r"[\w/().#+\-:\[\],~$]+")
-_CONTROL_BLOCK = re.compile(r"^\s*\.control\b.*?(^\s*\.endc\b[^\n]*$|\Z)", re.I | re.M | re.S)
+_CONTROL_BLOCK = re.compile(r"^\s*\.control.*?(^\s*\.endc[^\n]*$|\Z)", re.I | re.M | re.S)
+# "*# command" on a line of the circuit is a command too; "*####" and "*#----" are only comments.
+_COMMAND_LINE = re.compile(r"^\s*\*#\s*[^\s#*=+_-][^\n]*$", re.M)
+# XSPICE models that start a program (d_process) or load a shared library (d_cosim)
+_PROCESS_MODEL = re.compile(r"\bd_(?:process|cosim)\b", re.I)
 
 
 def _check_spice_inputs(analysis: str | None, probes: list[str] | None) -> None:
@@ -424,11 +430,11 @@ def _check_spice_inputs(analysis: str | None, probes: list[str] | None) -> None:
 # Only the file name counts: ngspice reads the file whatever follows it (a .lib
 # section, a comment, stray words), so nothing after it may hide the line.
 _INCLUDE = re.compile(r'^\s*\.(?:include|inc|lib)\s+("[^"]+"|\'[^\']+\'|\S+)', re.I | re.M)
-_CONTROL_LINE = re.compile(r"^\s*\.(?:control|endc)\b", re.I | re.M)
+_CONTROL_LINE = re.compile(r"^\s*\.(?:control|endc)", re.I | re.M)
 
 
 def _included_control(deck: str, base: Path) -> list[str]:
-    """Files the deck includes, at any depth, that hold a .control block."""
+    """Files the deck includes, at any depth, that hold a .control block or another way to run a command."""
     found, seen = [], set()
     todo = [(deck, base)]
     while todo:
@@ -442,7 +448,7 @@ def _included_control(deck: str, base: Path) -> list[str]:
                     if key not in seen:
                         seen.add(key)
                         sub = key.read_text(encoding="utf-8", errors="replace")
-                        if _CONTROL_LINE.search(sub):
+                        if _CONTROL_LINE.search(sub) or _COMMAND_LINE.search(sub) or _PROCESS_MODEL.search(sub):
                             found.append(str(key))
                         todo.append((sub, key.parent))
                     break
@@ -455,89 +461,329 @@ def find_ngspice() -> str | None:
 
 
 def simulate(install, schematic: str | Path, analysis: str | None = None, probes: list[str] | None = None,
-             points: int = 50, timeout: int = 300) -> dict:
-    """Export the schematic's SPICE netlist with kicad-cli and run it in ngspice (batch)."""
+             points: int = 50, timeout: int = 300, corners: dict | list | None = None, limits: dict | None = None,
+             run_control: bool = True) -> dict:
+    """Run a schematic (its netlist exported with kicad-cli) or a SPICE netlist file in ngspice (batch).
+
+    `corners` runs it once per set of parameter values; `limits` judges measurements in every run.
+    """
     _check_spice_inputs(analysis, probes)
+    runs, wanted = corner_list(corners), read_limits(limits)
     ngspice = find_ngspice()
     if not ngspice:
         raise ToolInputError("ngspice is not installed.",
                              remedy="Install it (Gentoo: emerge sci-electronics/ngspice; Debian: apt install ngspice).")
-    schematic = Path(schematic)
+    source = Path(schematic).expanduser()
     with tempfile.TemporaryDirectory(prefix="kicad_mcp_spice_") as folder:
-        return _simulate(install, schematic, analysis, probes, points, timeout, ngspice, Path(folder))
+        sim = _Simulation(source, _deck(install, source, Path(folder)), analysis, probes, wanted, run_control)
+        if corners is None:
+            return sim.report(sim.run(ngspice, {}, Path(folder), timeout), points)
+        return sim.over(runs, ngspice, Path(folder), timeout, detail=bool(probes) or not wanted)
 
 
-def _simulate(install, schematic, analysis, probes, points, timeout, ngspice, tmp):
+def _deck(install, source: Path, tmp: Path) -> str:
+    if source.suffix.lower() in NETLISTS:
+        if not source.is_file():
+            raise ToolInputError(f"No netlist file {source}.")
+        deck = source.read_text(encoding="utf-8", errors="replace")
+        if re.search(r"^\s*\*\s*ng_script", deck, re.I | re.M):
+            raise ToolInputError(f"{source.name} is an ngspice script (*ng_script), not a netlist.",
+                                 remedy="Pass a file that describes a circuit.")
+        return deck
     cir = tmp / "circuit.cir"
-    res = kcli.run_cli(install, ["sch", "export", "netlist", "--format", "spice", "-o", str(cir), str(schematic)])
+    res = kcli.run_cli(install, ["sch", "export", "netlist", "--format", "spice", "-o", str(cir), str(source)])
     if not cir.is_file():
         raise ToolInputError("kicad-cli could not export the SPICE netlist.", remedy=res.get("stderr", "")[-400:])
-    deck = cir.read_text(encoding="utf-8", errors="replace")
-    lines = [ln for ln in deck.splitlines() if ln.strip().lower() != ".end"]
-    body = "\n".join(lines)
-    schematic_blocks = [m.group(0) if m.group(1) else m.group(0).rstrip() + "\n.endc"
-                        for m in _CONTROL_BLOCK.finditer(body)]
-    body = _CONTROL_BLOCK.sub("", body)  # kept apart: its lines are commands, not circuit elements
-    if not access.POLICY.project_code:
-        dropped_control, schematic_blocks = len(schematic_blocks), []
+    return cir.read_text(encoding="utf-8", errors="replace")
+
+
+# --- numbers, corners and limits
+
+
+NETLISTS = {".cir", ".ckt", ".sp", ".spice"}
+MAX_CORNERS = 200
+_SPICE_NUMBER = re.compile(r"([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(meg|mil|[tgkmunpf])?[a-z]*", re.I)
+_SPICE_SCALE = {"t": 1e12, "g": 1e9, "meg": 1e6, "k": 1e3, "mil": 25.4e-6, "m": 1e-3, "u": 1e-6, "n": 1e-9, "p": 1e-12, "f": 1e-15}
+_SAFE_MEASURE = re.compile(r"[\w/().#+\-:\[\],~= \t]+")
+_VALUE = r"('[^']*'|\{[^}]*\}|\"[^\"]*\"|[^\s'{\"]+)"
+
+
+def spice_number(value) -> float:
+    """A number as SPICE reads it: 10u, 4.7k, 1meg; m and M are both milli."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
+        return float(value)
+    m = _SPICE_NUMBER.fullmatch(value.strip()) if isinstance(value, str) else None
+    if not m:
+        raise ToolInputError(f"Not a SPICE number: {value!r}.", remedy='Use a number, or one such as "10u", "4.7k" or "1meg".')
+    return float(m[1]) * _SPICE_SCALE.get((m[2] or "").lower(), 1.0)
+
+
+def corner_list(corners: dict | list | None) -> list[dict]:
+    """The parameter sets to run: every combination of {"name": [values]}, or a list of sets as given."""
+    if corners is None:
+        return [{}]
+    if isinstance(corners, dict):
+        lists = {k: v if isinstance(v, list) else [v] for k, v in corners.items()}
+        count = math.prod(len(v) for v in lists.values())
+        out = [dict(zip(lists, c)) for c in itertools.product(*lists.values())] if 0 < count <= MAX_CORNERS else []
     else:
-        dropped_control = 0
-    if analysis:
-        body = _ANALYSIS.sub(lambda m: "* " + m.group(0).strip(), body)
-        body += "\n" + analysis.strip()
-    controlled = [] if access.POLICY.project_code else _included_control(body, schematic.parent)
-    if controlled:
-        raise ToolInputError("A model file this schematic includes has a .control block, which ngspice would run: "
-                             + ", ".join(controlled[:5]),
-                             remedy="Remove the .control ... .endc block from that file; this tool writes the "
-                                    "only control block a simulation runs.")
-    found = _ANALYSIS.findall(body)
-    if not found:
-        raise ToolInputError("No analysis to run.", remedy='Pass analysis, e.g. ".op", ".tran 1u 10m", '
-                             '".ac dec 20 10 1Meg", or put one in a text on the schematic.')
-    kind = found[-1].lower()
-    nodes = _nodes(body)
-    probes = probes or [n for n in nodes if n.lower() not in ("0", "gnd")][:30]
-    vecs = [_probe(p) for p in probes]
-    data = tmp / "out.txt"
-    control = [".control", "set wr_singlescale", "set wr_vecnames", "set filetype=ascii", "run"]
-    if kind == "op":
-        control.append("print all")
-    else:
-        control.append(f"wrdata {data} " + " ".join(vecs))
-    control += [".endc", ".end"]
-    deck_file = tmp / "run.cir"
-    deck_file.write_text("\n".join([body, *schematic_blocks, *control]) + "\n", encoding="utf-8")
-    try:
-        run = subprocess.run([ngspice, *([] if access.POLICY.project_code else ["-n"]), "-b", str(deck_file)], capture_output=True, text=True, timeout=timeout,
-                             stdin=subprocess.DEVNULL, cwd=schematic.parent,
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except subprocess.TimeoutExpired as exc:
-        raise ToolInputError(f"ngspice ran past {timeout} s.", remedy="Shorten the analysis or raise timeout.") from exc
-    log = run.stdout + run.stderr
-    errors = [ln.strip() for ln in log.splitlines() if re.search(r"\berror\b", ln, re.I)][:20]
-    out = {"schematic": str(schematic), "analysis": kind, "deck": body[-4000:], "nodes": nodes,
-           "ngspice_returncode": run.returncode, "errors": errors}
-    if dropped_control:
-        out["schematic_control_ignored"] = ("The schematic's .control block was not run: over HTTP/SSE "
-                                            "this tool runs only its own, unless the server was started "
-                                            "with --trust-project-code.")
-    if schematic_blocks:
-        out["schematic_control"] = "\n".join(schematic_blocks)[-2000:]
-    if kind == "op":
-        values = {}
-        for m in re.finditer(r"^\s*([\w/().#+\-:]+)\s*=\s*([-+0-9.eE]+)\s*$", run.stdout, re.M):
-            values[m.group(1)] = float(m.group(2))
-        out["operating_point"] = values
-    elif data.is_file():
-        out["results"] = _read_wrdata(data, kind, points)
-    else:
-        out["log"] = log[-3000:]
-    if schematic_blocks and not (out.get("operating_point") or out.get("results")):
-        out["hint"] = ("No results: the schematic's .control block (schematic_control) ran first and may "
-                       "have quit ngspice or changed its output. Remove quit/exit from it, or take the "
-                       "block out of the schematic for this simulation.")
+        out, count = list(corners), len(corners)
+        if any(not isinstance(c, dict) for c in out):
+            raise ToolInputError('A list of corners holds one {"name": value} set per corner.')
+    if not count or (isinstance(corners, dict) and not corners):
+        raise ToolInputError("No corners given.", remedy='Pass {"name": [values]}, or a list of {"name": value} sets.')
+    if count > MAX_CORNERS:
+        raise ToolInputError(f"{count} corners: at most {MAX_CORNERS} per call.", remedy="Pass a list of the ones that matter.")
     return out
+
+
+def read_limits(limits: dict | None) -> dict[str, dict]:
+    """{"name": {"measure", "min", "max"}} checked, its bounds as numbers. Nothing in it can add a command."""
+    out = {}
+    for name, given in (limits or {}).items():
+        if not re.fullmatch(r"[A-Za-z_]\w*", str(name)):
+            raise ToolInputError(f"{name!r} cannot name a measurement: use letters, digits and _.")
+        if not isinstance(given, dict) or set(given) - {"measure", "min", "max"}:
+            raise ToolInputError(f"{name}: a limit is an object with measure, min and max.")
+        measure = given.get("measure")
+        if measure is not None and not (isinstance(measure, str) and _SAFE_MEASURE.fullmatch(measure)):
+            raise ToolInputError(f"{name}: not a single measurement: {measure!r}.",
+                                 remedy='Use ngspice\'s form without the name: "max v(out) from=1u", "when v(out)=2.5", '
+                                        '"pp v(out)"; for .op a vector, "v(out)" or "i(V1)".')
+        row = {"measure": measure.strip() if measure else None,
+               **{k: spice_number(given[k]) for k in ("min", "max") if given.get(k) is not None}}
+        if "min" in row and "max" in row and row["min"] > row["max"]:
+            raise ToolInputError(f"{name}: min is above max.")
+        out[name] = row
+    return out
+
+
+def set_parameters(deck: str, values: dict) -> str:
+    """The deck with .param values, or those of plain R, C and L parts, replaced where the main circuit defines them."""
+    lines, found, known, depth, in_param = deck.split("\n"), set(), set(), 0, False
+    texts = {}
+    for name, v in values.items():
+        spice_number(v)
+        texts[str(name).lower()] = f"{v:.12g}" if isinstance(v, (int, float)) else v.strip()
+    for i, line in enumerate(lines):
+        s = line.strip().lower()
+        if i == 0 or not s or s[0] == "*":
+            continue
+        depth += s.startswith(".subckt") - s.startswith(".ends")
+        in_param = s.startswith(".param") or (in_param and s[0] == "+")
+        if depth:
+            continue
+        if in_param:
+            known.update(re.findall(r"(?<![\w.])([a-z_]\w*)\s*=(?!=)", re.sub(r"'[^']*'|\{[^}]*\}", "''", s)))
+            for name, text in texts.items():
+                pattern = rf"(?<![\w.])({re.escape(name)}\s*=\s*)(?!=){_VALUE}(?=\s*$|\s+[a-z_][\w(),]*\s*=|\s*[;$])"
+                line, n = re.subn(pattern, lambda m, text=text: m[1] + text, line, flags=re.I)
+                if n:
+                    found.add(name)
+        elif s[0] in "rcl" and (m := re.match(rf"(\s*(\S+)\s+\S+\s+\S+\s+){_VALUE}(?=\s|$)", line)):
+            name = m[2].lower()
+            if _SPICE_NUMBER.fullmatch(m[3]) or m[3][0] in "'{":
+                known.add(name)
+                if name in texts:
+                    line = m[1] + texts[name] + line[m.end():]
+                    found.add(name)
+        lines[i] = line
+    if missing := [n for n in values if str(n).lower() not in found]:
+        raise ToolInputError(f"The netlist sets no value for {', '.join(map(repr, missing))}.",
+                             remedy="Use a .param name or an R, C or L of the main circuit: " + ", ".join(sorted(known)[:40]))
+    return "\n".join(lines)
+
+
+# --- one circuit, run once or over corners
+
+
+_NOISE = re.compile(r"\s*$|Note: |Circuit: |Doing analysis|No\. of Data|Using SPARSE|Initial Transient|Reducing|Total |"
+                    r"DRAM|Maximum ngspice|Current ngspice|ngspice-\d+ done|Warning: .*compat")
+
+
+class _Simulation:
+    def __init__(self, source: Path, deck: str, analysis: str | None, probes: list[str] | None, limits: dict, run_control: bool):
+        self.source, self.limits = source, limits
+        self.is_netlist = source.suffix.lower() in NETLISTS
+        body = "\n".join(ln for ln in deck.splitlines() if ln.strip().lower() != ".end")
+        self.blocks = [m.group(0) if m.group(1) else m.group(0).rstrip() + "\n.endc" for m in _CONTROL_BLOCK.finditer(body)]
+        body = _CONTROL_BLOCK.sub("", body)  # kept apart: its lines are commands, not circuit elements
+        self.ignored = None
+        trusted = access.POLICY.project_code
+        if not (trusted and run_control):
+            body, magic = _COMMAND_LINE.subn("", body)
+            if self.blocks or magic:
+                what = "netlist" if self.is_netlist else "schematic"
+                self.ignored = (f"The {what}'s .control block was left out, as run_control=False asks." if trusted else
+                                f"The {what}'s .control block was not run: over HTTP/SSE "
+                                "this tool runs only its own, unless the server was started "
+                                "with --trust-project-code.")
+            self.blocks = []
+        if analysis:
+            body = _ANALYSIS.sub(lambda m: "* " + m.group(0).strip(), body)
+            body += "\n" + analysis.strip()
+        if not trusted:
+            if _PROCESS_MODEL.search(body):
+                raise ToolInputError("The circuit has a d_process or d_cosim model, which starts a program or loads its code.",
+                                     remedy="Remove it, or start the server with --trust-project-code.")
+            if controlled := _included_control(body, source.parent):
+                raise ToolInputError("A model file this schematic includes has a .control block or another way to run "
+                                     "commands, which ngspice would follow: " + ", ".join(controlled[:5]),
+                                     remedy="Remove the .control ... .endc block from that file; this tool writes the "
+                                            "only control block a simulation runs.")
+        found = _ANALYSIS.findall(body)
+        if not found and not (self.is_netlist and self.blocks):
+            raise ToolInputError("No analysis to run.", remedy='Pass analysis, e.g. ".op", ".tran 1u 10m", '
+                                 '".ac dec 20 10 1Meg", or put one in a text on the schematic.')
+        self.kind = found[-1].lower() if found else None     # None: the netlist's own block does it all
+        for name, limit in limits.items():
+            measure = limit["measure"]
+            if measure and self.kind not in ("tran", "ac", "dc", "op"):
+                raise ToolInputError(f"{name}: `measure` works with .tran, .ac, .dc and .op.",
+                                     remedy="Pass analysis_command, or leave `measure` out to judge a value the netlist prints.")
+            if measure and self.kind == "op" and not re.fullmatch(r"[vi]\([^()\s]+\)", measure, re.I):
+                raise ToolInputError(f"{name}: after .op a measure is one vector, v(node) or i(source), not {measure!r}.")
+        self.body, self.nodes = body, _nodes(body)
+        self.vectors = [_probe(p) for p in probes or [n for n in self.nodes if n.lower() not in ("0", "gnd")][:30]]
+
+    def run(self, ngspice: str, values: dict, tmp: Path, timeout: int) -> dict:
+        """ngspice's answer for one set of parameter values: its log, and the files and numbers read from it."""
+        data, deck_file = tmp / "out.txt", tmp / "run.cir"
+        control = []
+        if self.kind:
+            control = [".control", "set wr_singlescale", "set wr_vecnames", "set filetype=ascii", "run"]
+            if self.kind == "op":
+                control.append("print all")
+            else:
+                control.append(f"wrdata {data} " + " ".join(self.vectors))
+                control += [f"meas {self.kind} {n} {v['measure']}" for n, v in self.limits.items() if v["measure"]]
+            control.append(".endc")
+        body = set_parameters(self.body, values) if values else self.body
+        deck_file.write_text("\n".join([body, *self.blocks, *control, ".end"]) + "\n", encoding="utf-8")
+        try:
+            run = subprocess.run([ngspice, *([] if access.POLICY.project_code else ["-n"]), "-b", str(deck_file)], capture_output=True, text=True, timeout=timeout,
+                                 stdin=subprocess.DEVNULL, cwd=self.source.parent,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except subprocess.TimeoutExpired as exc:
+            raise ToolInputError(f"ngspice ran past {timeout} s.", remedy="Shorten the analysis or raise timeout.") from exc
+        log = run.stdout + run.stderr
+        out = {"returncode": run.returncode, "log": log, "stdout": run.stdout, "data": data,
+               "errors": [ln.strip() for ln in log.splitlines() if re.search(r"\berror\b", ln, re.I)][:20]}
+        if self.kind == "op":
+            out["op"] = {m.group(1): float(m.group(2)) for m in
+                         re.finditer(r"^\s*([\w/().#+\-:]+)\s*=\s*([-+0-9.eE]+)\s*$", run.stdout, re.M)}
+        return out
+
+    def judge(self, run: dict) -> dict:
+        """Each measurement's worst value and whether it is within its limits; one not measured never passes."""
+        out: dict = {"measurements": {}, "checks": {}}
+        margins = {}
+        for name, limit in self.limits.items():
+            measure = limit["measure"]
+            if measure and self.kind == "op":
+                inside = measure[2:-1].lower()
+                key = inside if measure[0] in "vV" else f"{inside}#branch"
+                found = [v for k, v in run["op"].items() if k.lower() == key]
+            else:       # a sweep in the netlist's own block prints a name many times: every value counts
+                found = [float(v) for v in re.findall(
+                    rf"^\s*@?{re.escape(name)}\s*=\s*([-+]?\d+\.?\d*(?:e[-+]?\d+)?)(?![\w.])", run["log"], re.I | re.M)]
+            if not found:
+                out["checks"][name] = "not measured"
+                continue
+
+            def margin(v, limit=limit):
+                return min((d for d in (v - limit["min"] if "min" in limit else None,
+                                        limit["max"] - v if "max" in limit else None) if d is not None), default=math.inf)
+            worst = min(found, key=margin)
+            out["measurements"][name] = worst
+            if "min" in limit or "max" in limit:
+                margins[name] = margin(worst)
+                out["checks"][name] = "pass" if margins[name] >= 0 else "fail"
+        out["verdict"] = _verdict(out["checks"].values())
+        return {**out, "margins": margins}
+
+    def report(self, run: dict, points: int) -> dict:
+        out = {"netlist" if self.is_netlist else "schematic": str(self.source), "analysis": self.kind, "deck": self.body[-4000:],
+               "nodes": self.nodes, "ngspice_returncode": run["returncode"], "errors": run["errors"]}
+        if self.ignored:
+            out["schematic_control_ignored"] = self.ignored
+        if self.blocks:
+            out["schematic_control"] = "\n".join(self.blocks)[-2000:]
+        if self.is_netlist and self.blocks:
+            said = "\n".join(ln for ln in run["stdout"].splitlines() if not _NOISE.match(ln))
+            out["control_output"] = said[-6000:]
+        if self.kind == "op":
+            out["operating_point"] = run["op"]
+        elif self.kind and run["data"].is_file():
+            out["results"] = _read_wrdata(run["data"], self.kind, points)
+        elif self.kind:
+            out["log"] = run["log"][-3000:]
+        if self.kind and self.blocks and not (out.get("operating_point") or out.get("results")):
+            out["hint"] = ("No results: the schematic's .control block (schematic_control) ran first and may "
+                           "have quit ngspice or changed its output. Remove quit/exit from it, or pass "
+                           "run_control=False to leave the block out of this simulation.")
+        if self.limits:
+            judged = self.judge(run)
+            out.update({k: judged[k] for k in ("measurements", "checks", "verdict")})
+        return out
+
+    def over(self, corners: list[dict], ngspice: str, tmp: Path, timeout: int, detail: bool) -> dict:
+        for values in corners:
+            set_parameters(self.body, values)      # a wrong name is an error at once, not one per corner
+
+        def one(numbered) -> tuple[dict, dict]:
+            k, values = numbered
+            folder = tmp / f"corner{k}"
+            folder.mkdir()
+            row: dict = {"values": values}
+            try:
+                run = self.run(ngspice, values, folder, timeout)
+            except ToolInputError as exc:
+                return {**row, "error": exc.message, "verdict": "not measured"}, {}
+            judged = self.judge(run) if self.limits else {}
+            row.update({k: v for k, v in judged.items() if k != "margins"})
+            if detail and self.kind == "op":
+                row["operating_point"] = run["op"]
+            elif detail and self.kind and run["data"].is_file():
+                read = _read_wrdata(run["data"], self.kind, 2).get("signals", {})
+                row["signals"] = {n: {k: v for k, v in sig.items() if k != "series"} for n, sig in read.items()}
+            if run["errors"]:
+                row["errors"] = run["errors"][:5]
+            return row, judged.get("margins", {})
+
+        # The netlist's own block may write files beside it: then one run at a time.
+        with ThreadPoolExecutor(1 if self.blocks else 4) as pool:
+            done = list(pool.map(one, enumerate(corners)))
+        rows = [row for row, _ in done]
+        out = {"netlist" if self.is_netlist else "schematic": str(self.source), "analysis": self.kind,
+               "corner_count": len(rows)}
+        if self.ignored:
+            out["schematic_control_ignored"] = self.ignored
+        if self.blocks:
+            out["schematic_control"] = "\n".join(self.blocks)[-2000:]
+        if self.limits:
+            verdicts = [r["verdict"] for r in rows]
+            out.update(verdict=_verdict(verdicts), failed_corners=verdicts.count("fail"),
+                       unmeasured_corners=sum("not measured" in (r["verdict"], *r.get("checks", {}).values()) for r in rows))
+            out["worst"], out["range"] = {}, {}
+            for name, limit in self.limits.items():
+                seen = [(margins.get(name, math.inf), k) for k, (row, margins) in enumerate(done)
+                        if name in row.get("measurements", {})]
+                if not seen:
+                    continue
+                measured = [rows[k]["measurements"][name] for _, k in seen]
+                out["range"][name] = [min(measured), max(measured)]
+                margin, k = min(seen)
+                if margin != math.inf:
+                    out["worst"][name] = {"value": rows[k]["measurements"][name], "margin": margin, "corner": rows[k]["values"],
+                                          **{b: limit[b] for b in ("min", "max") if b in limit}}
+        out["corners"] = rows
+        return out
+
+
+def _verdict(checks) -> str:
+    checks = list(checks)
+    return "fail" if "fail" in checks else "not measured" if "not measured" in checks else "pass"
 
 
 _FUNCS = {"vdb": "db", "vm": "mag", "vp": "ph", "vr": "real", "vi": "imag"}
@@ -553,17 +799,18 @@ def _probe(p: str) -> str:
 
 
 def _nodes(deck: str) -> list[str]:
-    nodes = set()
-    for ln in deck.splitlines():
+    nodes, depth = set(), 0
+    for ln in deck.splitlines()[1:]:                  # the first line is the title
         s = ln.strip()
-        if not s or s[0] in "*." or s.startswith("+"):
+        depth += s.lower().startswith(".subckt") - s.lower().startswith(".ends")
+        if depth or not s or s[0] in "*." or s.startswith("+"):
             continue
-        tok = s.split()
+        tok = [t for t in s.split() if t.lower() != "params:"]
         kind = tok[0][0].upper()
         count = {"R": 2, "C": 2, "L": 2, "V": 2, "I": 2, "D": 2, "Q": 3, "J": 3, "M": 4, "E": 4, "G": 4,
                  "F": 2, "H": 2, "B": 2, "S": 4, "W": 2, "K": 0}.get(kind, 0)
         if kind == "X":
-            nodes.update(t for t in tok[1:-1] if "=" not in t)
+            nodes.update([t for t in tok[1:] if "=" not in t][:-1])
         else:
             nodes.update(tok[1:1 + count])
     return sorted(nodes)

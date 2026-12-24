@@ -16,7 +16,6 @@ import math
 import os
 import re
 import tempfile
-import threading
 from collections import defaultdict
 from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
@@ -26,13 +25,13 @@ from urllib.parse import quote, unquote
 from . import access, circuit, explain
 from . import cli as kcli
 from .circuit import natural_key
+from .datasheet import PDFIUM as _PDFIUM
 from .errors import KicadMcpError, ToolInputError
 
 ISOMETRIC = "-45,0,45"
 IMAGES = "report_images"
 _FORMAT = 5  # raise it when the text or the picture changes, so old sections are redone
 _WORKERS = 3
-_PDFIUM = threading.Lock()  # pdfium reads one file at a time
 _SECTION = re.compile(r"<!-- kicad-project (?P<key>\S+) (?P<stamp>\w+) -->\n.*?<!-- /kicad-project -->", re.S)
 _DRAWN = re.compile(r'\(footprint\s|\(layer\s+"?Edge\.Cuts"?\s*\)')
 

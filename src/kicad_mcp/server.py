@@ -79,7 +79,8 @@ mcp = MCPServer(
         "export_pcb calls. Check with run_drc (schematic_parity) and check_dfm first. "
         "For real parts, stock and prices use search_parts, assign_lcsc_parts and "
         "price_bom; a part missing from KiCad's libraries comes in whole (symbol, "
-        "footprint, 3D) with import_lcsc_part. Altium and OrCAD Capture designs convert with import_altium and import_orcad, binary Eagle schematics (Eagle 3 to 5) with import_eagle, NI Multisim ones with import_multisim; a schematic that exists only as a PDF (from any CAD program) with import_pdf, and one that exists only as a picture or scanned PDF with import_image or import_pdf_image. "
+        "footprint, 3D) with import_lcsc_part, and read_datasheet reads a part's "
+        "datasheet (text, search, pages as pictures). Altium and OrCAD Capture designs convert with import_altium and import_orcad, binary Eagle schematics (Eagle 3 to 5) with import_eagle, NI Multisim ones with import_multisim; a schematic that exists only as a PDF (from any CAD program) with import_pdf, and one that exists only as a picture or scanned PDF with import_image or import_pdf_image. "
         "To tidy a drawn schematic sheet: schematic_audit, then redraw_nets or move_symbols. "
         "To finish a routed board: add_teardrops, tune_length. To see what changed between "
         "two revisions (files or git revisions) use diff_revisions. "
@@ -1145,8 +1146,13 @@ def search_parts(query: str, provider: str = "lcsc", package: str | None = None,
     """Find real parts to buy: stock, price breaks, datasheet, and for LCSC whether JLCPCB stocks it as a basic part.
 
     `query` is a value and package ("100nF 0402", "4k7 0603"), an MPN
-    ("AMS1117-3.3"), or words ("LDO 3.3V SOT-23"). Resistors and capacitors
-    are matched by value and package. `provider`: "lcsc" (LCSC/JLCPCB, no key
+    ("AMS1117-3.3"), or words ("LDO 3.3V SOT-23"). At LCSC, resistors and
+    capacitors are matched by value and package (m is milli, M is mega: "3mΩ
+    2512 1%"); parts of another value or MOSFET channel are left out, and
+    `match` says "exact", "unverified" (the catalogue does not state it) or
+    "differs" (`differs`: tolerance, voltage, package). An unknown MPN finds
+    nothing. LCSC stock and price here are JLCPCB's assembly catalogue, a copy;
+    get_part_offers gives the LCSC shop's own. `provider`: "lcsc" (LCSC/JLCPCB, no key
     needed; basic and preferred parts first -- no JLCPCB feeder fee), "octopart"
     (every authorised distributor, via Nexar), "mouser", "digikey", or "all"
     (every configured one; kicad_status says which are). `basic_only` keeps
@@ -1160,13 +1166,17 @@ def search_parts(query: str, provider: str = "lcsc", package: str | None = None,
 
 @mcp.tool(annotations=READ_WEB)
 @tool_result
-def get_part_offers(part_number: str, provider: str | None = None) -> dict:
-    """Stock, price breaks, minimum order, datasheet and lifecycle for one part number.
+def get_part_offers(part_number: str | list[str], provider: str | None = None) -> dict:
+    """Stock, price breaks, minimum order, specs, datasheet and lifecycle for one part number, or for a list.
 
     An LCSC number (C25804) is looked up at LCSC; an MPN at Octopart (every
     authorised seller's offer), Mouser and Digi-Key, whichever are configured,
-    or `provider` names one.
+    or `provider` names one. LCSC figures are its shop's; `jlcpcb_stock` is the
+    separate stock of JLCPCB's assembly service. A list returns `results` in
+    order, each as for a single number or with its own `error`, and `failed`.
     """
+    if not isinstance(part_number, str):
+        return parts.get_parts(part_number, provider)
     return parts.get_part(part_number, provider)
 
 
@@ -1314,6 +1324,7 @@ def assign_lcsc_parts(schematic: str, references: list[str] | None = None, basic
                           "query": query, "lcsc": best["part_number"], "mpn": best["mpn"],
                           "package": best["package"], "jlcpcb_basic": best["jlcpcb_basic"],
                           "stock": best["stock"], "description": best["description"][:120],
+                          **({"differs": best["differs"]} if best.get("differs") else {}),
                           "alternatives": [f["part_number"] for f in found[1:]]})
     written = []
     if apply and proposals:
@@ -1427,10 +1438,12 @@ def net_lengths(board: str, nets: list[str] | None = None, current: float | None
 @mcp.tool(annotations=READ)
 @tool_result
 def simulate_spice(schematic: str, analysis_command: str | None = None, probes: list[str] | None = None,
-                   points: int = 50, timeout: int = 300) -> dict:
-    """Simulate a schematic in ngspice: operating point, transient, AC, DC sweep.
+                   points: int = 50, timeout: int = 300,
+                   corners: dict[str, list | float | str] | list[dict] | None = None,
+                   limits: dict[str, dict] | None = None, run_control: bool = True) -> dict:
+    """Simulate a schematic or a SPICE netlist file in ngspice: operating point, transient, AC, DC sweep, corners.
 
-    The netlist comes from kicad-cli, with each symbol's Sim.* fields (Device:R
+    `schematic` is a .kicad_sch or a netlist (.cir, .ckt, .sp, .spice). A schematic's netlist comes from kicad-cli, with each symbol's Sim.* fields (Device:R
     and friends simulate as they are; sources from the Simulation_SPICE
     library, e.g. VDC with Sim.Params "dc=5 ac=1", VSIN, VPULSE).
     `analysis_command` is a SPICE line: ".op", ".tran 1u 10m",
@@ -1439,10 +1452,26 @@ def simulate_spice(schematic: str, analysis_command: str | None = None, probes: 
     "v(/OUT)"), currents ("i(V1)"), or vdb/vp(node) for AC; default every
     node. Returns node voltages for .op, else per probe min/max/initial/final
     and `points` samples of the curve. A .control block in the schematic's
-    text runs first, over stdio or with --trust-project-code (returned as
-    `schematic_control`); elsewhere it is dropped (`schematic_control_ignored`).
+    text or in the netlist runs first, over stdio or with --trust-project-code
+    (returned as `schematic_control`, with a netlist's `control_output`);
+    elsewhere it is dropped (`schematic_control_ignored`). `run_control` False
+    leaves it out: do so for a netlist whose block loops or quits.
+
+    `corners` runs the circuit once per set of values: {"l": ["0.75u",
+    "1.1u"], "cout": ["80u", "160u"]} is every combination, a list of
+    {"l": ..., "cout": ...} those sets (up to 200). Names are .param names, or
+    R, C and L of the main circuit; numbers as SPICE reads them (m is milli,
+    meg mega). `limits` judges measurements in every run: {"vmax": {"measure":
+    "max v(out) from=1u", "max": 5.25}, "vmin": {..., "min": 4.75}}. `measure`
+    is ngspice's meas without analysis and name (after .op a vector, "v(out)");
+    without it, the value the netlist's own .meas or echo prints as `name =`.
+    Returns pass, fail or "not measured" per corner and overall, and per
+    measurement its `worst` corner with the margin and its `range`. With
+    limits and no `probes`, corners return measurements only.
     """
-    return analysis.simulate(install(), schematic, analysis_command, probes, points, timeout)
+    is_netlist = Path(schematic).suffix.lower() in analysis.NETLISTS
+    return analysis.simulate(None if is_netlist else install(), schematic, analysis_command, probes, points, timeout,
+                             corners, limits, run_control)
 
 
 # --- board photography ---------------------------------------------------------------
@@ -2347,6 +2376,43 @@ def check_datasheet_pins(
         result["notes"].append(f"No pin table in the datasheet is for the footprint's package; compared with "
                                f"{chosen.label!r}. Pass `package` to compare with another.")
     return result
+
+
+@mcp.tool(annotations=READ_WEB)
+@tool_result
+def read_datasheet(datasheet: str, pages: list[int] | None = None, search: str | None = None,
+                   render: list[int] | None = None, mpn: str | None = None, dpi: int = 150,
+                   max_chars: int = 20000):
+    """Read a part's datasheet: its text by page or around a search term, and pages as pictures.
+
+    `datasheet` is an LCSC number (C534356: its datasheet is fetched), a
+    link to a PDF, or a PDF file; downloads and readings are cached. Without
+    more it returns the text from page 1 up to `max_chars`, a table row per
+    line, and `next_page` when there is more. `search` ("RDS(on)",
+    "saturation") returns only the matching lines and those around them;
+    `pages` limits both. `render` returns pages (up to 6) as pictures, for
+    curves, drawings, scans and tables whose columns the text leaves
+    unclear; with it the text comes only if `pages` or `search` is given.
+    `mpn` (for an LCSC number, its own) is looked for in the text: `warnings`
+    says when it is not there, so the values may be another part's. Values
+    are not interpreted: read their conditions, and check units on the picture
+    when they look odd (some PDFs give Ω as W, so mΩ reads mW). To compare a
+    symbol's pins use check_datasheet_pins.
+    """
+    given = datasheet.strip()
+    if re.fullmatch(r"[Cc]\d+", given):
+        part = parts.lcsc_part(given)
+        mpn = mpn or part.get("mpn") or None
+        pdf, source, where = _datasheet_file(None, {"LCSC": given.upper()}, str(Path.cwd()))
+    else:
+        pdf, source, where = _datasheet_file(given, {}, str(Path.cwd()))
+    out = {"datasheet": {"source": source, "location": where},
+           **datasheet_mod.read_text(pdf, pages, search, mpn, max_chars, text=bool(pages) or not render)}
+    if not render:
+        return out
+    pictures = datasheet_mod.render_pages(pdf, render, dpi)
+    out["rendered_pages"] = render
+    return [out, *(Image(data=p, format="png") for p in pictures)]
 
 
 # --- generation ----------------------------------------------------------

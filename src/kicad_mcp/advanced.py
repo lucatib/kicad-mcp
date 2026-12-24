@@ -3,8 +3,8 @@ import math
 import tempfile
 from pathlib import Path
 
-from . import optimizer, access, pcb_file, parts
-from .errors import ToolInputError
+from . import optimizer, access, part_match, pcb_file, parts
+from .errors import KicadMcpError, ToolInputError
 from .editor import SchematicEditor
 
 
@@ -399,14 +399,43 @@ def register(s):
         return eng.voltage(links)
 
     @tool(s.READ_WEB)
-    def find_equivalent_parts(query: str, package: str, requirements: dict, provider: str = "lcsc") -> dict:
-        """Search in-stock alternatives and match package and exact required fields. Verify pinouts before use."""
-        rows = parts.search(query, package=package, provider=provider, in_stock=True)["parts"]
-        def matches(row):
-            specs = {**row, **(row.get("specs") or {})}
-            return all(str(specs.get(k, "")).casefold() == str(v).casefold()
-                       for k, v in {**requirements, "package": package}.items())
-        return {"candidates": [p for p in rows if matches(p)], "requires_datasheet_review": True}
+    def find_equivalent_parts(query: str, package: str, requirements: dict, provider: str = "lcsc",
+                              limit: int = 20) -> dict:
+        """Search in-stock alternatives in `package` that meet every requirement, exact or a range.
+
+        `requirements` maps a field to an exact value ({"type": "N-Channel"}) or to a range:
+        {"voltage": {"min": "40V"}, "rds_on": {"max": "5mΩ", "at": "10V"}, "qg": {"max": "30nC"},
+        "stock": {"min": 1000}, "price": {"max": 0.5, "qty": 100}}. Values take units and prefixes
+        (m is milli, M mega); a plain number is in base units (V, A, Ω, F, C, H). Fields: stock,
+        price, voltage, current, rds_on, qg, vgs, vgs_th, ciss, coss, crss, power, resistance,
+        capacitance, inductance, dcr, isat, esr, tolerance, or a spec's own name as get_part_offers
+        lists it in `specs`. `at` picks the condition of a value listed for several.
+        `candidates` meet everything; `unknown` parts fail nothing but miss a value or list it
+        unclearly (`unknown` names it): never take them for matches. LCSC parts are judged on
+        LCSC's own stock, prices and specs, one request each; `limit` parts are checked.
+        `package` is the distributor's exact name. Verify pinouts and ratings in the datasheet."""
+        from concurrent.futures import ThreadPoolExecutor
+
+        wanted = part_match.read_requirements({**requirements, "package": package})
+        found = parts.search(query, package=package, provider=provider, in_stock=True, limit=limit)
+        rows = found["parts"]
+
+        def judged(row):
+            on_row = all(not want.is_range and row.get(name) not in (None, "") for name, want in wanted.items())
+            if row.get("provider") == "lcsc" and not on_row:
+                try:
+                    row = {**row, **parts.lcsc_part(row["part_number"])}
+                except KicadMcpError as exc:
+                    return row, "unknown", {"unknown": {name: f"details not read: {exc.message}" for name in requirements}}
+            return (row, *part_match.judge(row, wanted))
+
+        with ThreadPoolExecutor(6) as pool:
+            results = list(pool.map(judged, rows))
+        return {"candidates": [{**p, "meets": c["values"]} for p, verdict, c in results if verdict == "match"],
+                "unknown": [{**p, "unknown": c["unknown"]} for p, verdict, c in results if verdict == "unknown"],
+                "checked": len(rows), "rejected": sum(verdict == "differs" for _, verdict, _ in results),
+                "requirements": {name: str(want) for name, want in wanted.items()},
+                "requires_datasheet_review": True}
 
 
     from . import pcb_engineering as pe

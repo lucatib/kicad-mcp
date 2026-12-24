@@ -28,7 +28,7 @@ def test_removals_and_settings_are_destructive():
 def test_only_parts_datasheets_downloads_and_scripts_reach_the_internet():
     web = {n for n, t in TOOLS.items() if t.annotations.open_world_hint}
     assert web == {"find_equivalent_parts", "optimize_bom", "search_parts", "get_part_offers", "price_bom", "import_lcsc_part",
-                   "assign_lcsc_parts", "check_datasheet_pins", "install_freerouting", "run_kicad_script"}
+                   "assign_lcsc_parts", "check_datasheet_pins", "read_datasheet", "install_freerouting", "run_kicad_script"}
 
 
 def test_the_script_tool_is_flagged_as_destructive():

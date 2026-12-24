@@ -63,7 +63,7 @@ Tools for each step: [Schematic](#schematics) ([import](#import),
 
 ## Tools
 
-**173 tools in 12 categories.** Each category links to its tools
+**174 tools in 12 categories.** Each category links to its tools
 below. `search_tools` searches them from the client.
 
 | Category | Tools | Groups |
@@ -71,7 +71,7 @@ below. `search_tools` searches them from the client.
 | [Projects and environment](#projects-and-environment) | 15 | Environment (5), Projects (4), Checkpoints and revisions (6) |
 | [Schematics](#schematics) | 31 | Read and ask (9), Edit (12), Tidy the drawing (6), Circuit catalog (4) |
 | [Circuit checks and simulation](#circuit-checks-and-simulation) | 8 | Rules and connections (5), Calculate and simulate (3) |
-| [Symbol and footprint libraries](#symbol-and-footprint-libraries) | 8 | Symbols (4), Footprints (3), Datasheets (1) |
+| [Symbol and footprint libraries](#symbol-and-footprint-libraries) | 9 | Symbols (4), Footprints (3), Datasheets (2) |
 | [Boards](#boards) | 25 | Read (13), Outline, rules and graphics (6), Placement (4), Test points (2) |
 | [Routing and copper](#routing-and-copper) | 16 | Routing (6), Zones and ground (5), Vias and teardrops (5) |
 | [Board checks and analysis](#board-checks-and-analysis) | 20 | Rules and review (9), Signals and power (7), Thermal and mechanical (4) |
@@ -498,11 +498,11 @@ More: [Iterative design](https://github.com/lucatib/kicad-mcp/blob/main/docs/adv
 
 ### Symbol and footprint libraries
 
-8 tools. Find or create symbols and footprints, and check them against the datasheet.
+9 tools. Find or create symbols and footprints, and check them against the datasheet.
 
 - **Symbols (4):** `list_symbol_libraries`, `search_symbols`, `get_symbol_pins`, `create_library_symbol`
 - **Footprints (3):** `search_footprints`, `get_library_footprint`, `create_library_footprint`
-- **Datasheets (1):** `check_datasheet_pins`
+- **Datasheets (2):** `read_datasheet`, `check_datasheet_pins`
 
 More: [Checks, parts and manufacturing](https://github.com/lucatib/kicad-mcp/blob/main/docs/manufacturing.md)
 

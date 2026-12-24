@@ -19,6 +19,19 @@ From a finished board to the files and parts a fab needs.
   block is not run, a `.spiceinit` is ignored and an included `.control` block
   is refused, unless the server runs with `--trust-project-code` (see
   [What clients may reach](server.md#what-clients-may-reach)).
+  It also takes a netlist file (`.cir`, `.ckt`, `.sp`, `.spice`), under the
+  same rule for its `.control` block; `run_control=False` leaves the block out.
+  `corners` runs the circuit once per set of values of its `.param` names or
+  R, C and L parts, and `limits` judges measurements in every run:
+
+  ```python
+  simulate_spice("sim/buck.cir", ".tran 20n 300u uic", run_control=False,
+                 corners={"l": ["0.75u", "1.1u"], "cout": ["80u", "160u"]},
+                 limits={"vmax": {"measure": "max v(out) from=1u", "max": 5.25}})
+  ```
+
+  Each corner gets "pass", "fail" or "not measured", and each measurement its
+  worst corner with the margin.
 - KiKit drives the panel; set `KICAD_MCP_KIKIT` if it is not on `PATH`.
   Over stdio, or HTTP/SSE with `--trust-project-code` (see [What clients may reach](server.md#what-clients-may-reach)).
 - `check_datasheet_pins` reads the pin table in a part's datasheet PDF and
@@ -32,16 +45,37 @@ From a finished board to the files and parts a fab needs.
   is only drawn, or a scanned datasheet, gives `no_pin_table`. A long
   datasheet takes some seconds the first time (about 20 s for 200 pages);
   downloads and readings are cached.
+- `read_datasheet` returns a datasheet's text by page, or the lines around a
+  search term, from an LCSC number, a link or a file; `render` returns pages
+  as pictures, for curves, drawings and scans (it needs `pypdfium2`, in the
+  `image` extra). It warns when the part's MPN is not in the text, when pages
+  hold no text, and when the PDF does not name some characters (shown as `�`).
+  It does not interpret the values. Files go up to 50 MB.
 
 ## Parts, stock and prices
 
 LCSC/JLCPCB needs no key. `search_parts` matches resistors and capacitors by
-value and package, and lists JLCPCB basic parts first. `assign_lcsc_parts`
+value and package, and lists JLCPCB basic parts first. `m` is milli and `M`
+is mega. Parts of another value or MOSFET channel are left out; `match` says
+whether a part is `exact`, `unverified` (the catalogue does not state what was
+asked) or `differs` (in tolerance, voltage or package). An unknown MPN finds
+nothing. `assign_lcsc_parts`
 fills the LCSC field of every BOM line from its value and footprint package.
 `price_bom` costs the design for N boards at the quantity actually bought.
 Each priced line includes its currency. `totals_by_currency` returns separate
 subtotals without conversion. For mixed currencies, `currency`, `total` and
 `per_board` are null.
+
+LCSC's shop and JLCPCB's assembly service sell the same C numbers from separate
+stocks at separate prices. `search_parts` shows JLCPCB's catalogue, from a copy
+that can be weeks old; `get_part_offers` and `price_bom` show the LCSC shop as
+it is now. `source` names which one a figure comes from. `get_part_offers` takes
+one part number or a list, where each part that fails carries its own error.
+
+`find_equivalent_parts` takes exact values and ranges with units, such as
+`{"voltage": {"min": "40V"}, "rds_on": {"max": "5mΩ", "at": "10V"}, "stock":
+{"min": 1000}}`. A part whose value is missing or unclear is listed under
+`unknown`, never among the candidates.
 
 `import_lcsc_part` turns an LCSC number into a part ready to place: the
 schematic symbol, the footprint and the STEP model, converted from the
