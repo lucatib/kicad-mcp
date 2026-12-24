@@ -50,7 +50,8 @@ From a finished board to the files and parts a fab needs.
   as pictures, for curves, drawings and scans (it needs `pypdfium2`, in the
   `image` extra). It warns when the part's MPN is not in the text, when pages
   hold no text, and when the PDF does not name some characters (shown as `�`).
-  It does not interpret the values. Files go up to 50 MB.
+  It does not interpret the values. Files go up to 100 MB. A long manual is read
+  for about 40 s a call: `next_page` says where to go on.
 
 ## Parts, stock and prices
 

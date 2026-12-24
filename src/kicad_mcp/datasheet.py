@@ -22,6 +22,7 @@ import re
 import socket
 import statistics
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -34,7 +35,7 @@ from .pdf import reader
 
 #: Bump when what `pinouts` returns changes: older cached readings are ignored.
 READING_VERSION = 9
-MAX_BYTES = 50 * 1024 * 1024
+MAX_BYTES = 100 * 1024 * 1024
 TIMEOUT = 60
 
 NAME_HEADER = re.compile(
@@ -379,10 +380,14 @@ def download(url: str) -> Path:
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (kicad-mcp datasheet check)",
                                                "Accept": "application/pdf,*/*"})
     host = urllib.parse.urlparse(url).netloc
-    try:
+    def fetch():
         with opener.open(req, timeout=TIMEOUT) as resp:
-            data = resp.read(MAX_BYTES + 1)
-            length = str(resp.headers.get("Content-Length") or "")
+            return resp.read(MAX_BYTES + 1), str(resp.headers.get("Content-Length") or "")
+    try:
+        try:
+            data, length = fetch()
+        except TimeoutError:                    # LCSC's server stalls now and then; the next try is answered at once
+            data, length = fetch()
     except urllib.error.HTTPError as exc:
         raise ToolInputError(f"{host} answered {exc.code} for the datasheet.",
                              remedy="Download the PDF in a browser and pass the file as `datasheet`.") from exc
@@ -404,22 +409,24 @@ def download(url: str) -> Path:
 
 # --- text and pictures ----------------------------------------------------
 
-TEXT_VERSION = 3    # bump when what `_page_text` or the reader returns changes
-BATCH = 10          # pages read between looks at how much text there is
+TEXT_VERSION = 9    # bump when what `_page_text` or the reader returns changes
+BATCH = 10          # pages read, at most, between looks at the time and at how much text there is
 MPN_PAGES = 20      # an MPN is looked for this far, besides the pages asked for
+WORD_GAP = 0.15     # of the font size: letters further apart are two words
+FEW_LETTERS = 80    # a page with fewer holds a heading, not values
+READ_SECONDS = 40   # reading a long manual, or pages of drawings, stops after this and goes on when asked again
 MAX_RENDERED = 6
 UNNAMED = "\ufffd"  # a character whose font does not say what it is
 PDFIUM = threading.Lock()     # pdfium reads one file at a time
 
 
 def _page_count(path: Path) -> int:
-    from pdfminer.pdfpage import PDFPage
     try:
         with open(path, "rb") as handle:
             if b"%PDF" not in handle.read(1024):
                 raise ToolInputError(f"{path.name} is not a PDF.",
                                      remedy="Pass the datasheet's PDF (a file, or the link to the PDF itself).")
-            count = sum(1 for _ in PDFPage.get_pages(handle))
+            count = len(reader.listed_pages(handle))
     except ToolInputError:
         raise
     except Exception as exc:  # noqa: BLE001 - pdfminer raises many kinds on a damaged file
@@ -470,13 +477,15 @@ def _page_text(page) -> str:
         text, end = "", None
         for t in sorted(line, key=lambda t: t.x):
             gap = 0 if end is None else (t.x - end) / max(t.size, 0.1)
-            text += ("" if gap < 0.3 else " " if gap < 1 else "  ") + t.text
+            text += ("" if gap < WORD_GAP else " " if gap < 1 else "  ") + t.text
             end = _end(t)
         out.append(text.strip())
     if turned := [t.text.strip() for t in page.texts if t.angle and t.text.strip()]:
         out.append("[text on its side] " + " | ".join(turned))
-    text = re.sub(r"\(cid:\d+\)", UNNAMED, "\n".join(ln for ln in out if ln))
-    return re.sub(r" {3,}", "  ", re.sub(r"[\x00-\x08\x0b-\x1f\xa0]", " ", text))    # Infineon's spaces are \x02
+    text = re.sub(r"\(cid:\d+\)|[\ue000-\uf8ff]", UNNAMED, "\n".join(ln for ln in out if ln))
+    text = re.sub(rf"(?m)(^|  ){UNNAMED}[ \xa0]*(?=[^\W\d_]{{2}})", r"\1• ", text)          # a list's mark, before a word
+    text = re.sub(r" {3,}", "  ", re.sub(r"[\x00-\x08\x0b-\x1f\xa0]", " ", text))    # Infineon's spaces are \x02
+    return re.sub(r"(?<=\d) \. ?(?=\d)|(?<=\b0)\. (?=\d)", ".", text)       # "7 . 12", "0. 25"; "4. 25%" may be a list's
 
 
 class _Texts:
@@ -501,11 +510,11 @@ class _Texts:
             for k in range(0, len(missing), BATCH):
                 batch = missing[k:k + BATCH]
                 try:
-                    self.pages.update({p.number: _page_text(p) for p in reader.read(self.path, batch)})
+                    self.pages.update({p.number: _page_text(p) for p in reader.read(self.path, batch, word_gap=WORD_GAP)})
                 except Exception:  # noqa: BLE001 - one damaged page must not lose the others
                     for n in batch:
                         try:
-                            self.pages[n] = _page_text(reader.read(self.path, [n])[0])
+                            self.pages[n] = _page_text(reader.read(self.path, [n], word_gap=WORD_GAP)[0])
                         except Exception:  # noqa: BLE001
                             self.pages[n] = None
             try:
@@ -521,7 +530,8 @@ def _bare(text: str) -> str:
 
 
 def _find_mpn(mpn: str, texts: dict[int, str | None]) -> dict:
-    mpn = re.sub(r"\s*\(.*?\)", "", mpn) or mpn           # LCSC adds a bin: "SS8050(RANGE:200-350)"
+    # LCSC adds a bin or a packing: "SS8050(RANGE:200-350)", "TLP187(TPL,E", "BC847B,215"
+    mpn = re.sub(r"\s*\([^)]*(?:\)|$)|,\d{3}$", "", mpn) or mpn
     bare = {n: _bare(t) for n, t in texts.items() if t}
     if not bare:
         return {"expected": mpn, "found": None}
@@ -540,10 +550,28 @@ def _find_mpn(mpn: str, texts: dict[int, str | None]) -> dict:
     return out
 
 
+_COMMON = re.compile(
+    r"the|and|for|with|voltage|current|temperature|power|package|type|max|min|unit|test|size|parameters?|features?|date|"
+    r"pages?|description|product|operating|dimensions?|data|supply|value|range|input|output|low|high|case|pin|rev(?:ision)?", re.I)
+
+
+def _scrambled(text: str) -> bool:
+    """Is this a long text in Latin letters without one word that every datasheet has?"""
+    letters = len(re.findall(r"[^\W_]", text))
+    foreign = len(re.findall(r"[^\W\d_a-zA-Z]", text))
+    chinese = len(re.findall(r"[\u4e00-\u9fff]", text))         # they label a table of numbers
+    return letters > 300 and foreign < 0.1 * letters and chinese < 10 and not _COMMON.search(text)
+
+
 def _hits(text: str, term: str) -> tuple[int, str]:
-    """How many lines hold `term` (spaces and case aside), and those lines with two either side."""
-    lines, want = text.splitlines(), re.sub(r"\s", "", term).casefold()
-    at = [i for i, ln in enumerate(lines) if want in re.sub(r"\s", "", ln).casefold()]
+    """How many lines hold `term` (spaces and case aside), and those lines with two either side.
+
+    A term of up to four letters must start a word: "fT" is not in "of the".
+    """
+    lines, want = text.splitlines(), re.sub(r"\s", "", term)
+    found = re.compile((r"(?<![A-Za-z])" if len(want) <= 4 and want.isalnum() else "")
+                       + r"\s*".join(map(re.escape, want)), re.I)
+    at = [i for i, ln in enumerate(lines) if found.search(ln)]
     keep = sorted({j for i in at for j in range(max(i - 2, 0), min(i + 3, len(lines)))})
     out = []
     for prev, j in zip([None, *keep], keep):
@@ -562,21 +590,44 @@ def read_text(path: str | Path, pages: list[int] | None = None, search: str | No
     _check_pages(path, doc.count, pages)
     wanted = pages or list(range(1, doc.count + 1))
     out: dict = {"page_count": doc.count}
-    used, rows = 0, []
+    used, rows, paused, started = 0, [], [], time.monotonic()
+
+    def batches(numbers, asked_for=True):
+        """{page: text}, some pages at a time, until the time is up."""
+        any_read, k, size = not asked_for, 0, 2
+        while k < len(numbers):
+            batch, asked = numbers[k:k + size], time.monotonic()
+            if fresh := [n for n in batch if n not in doc.pages]:
+                if any_read and asked - started >= READ_SECONDS:
+                    if asked_for:
+                        out["next_page"] = fresh[0]
+                        paused.append(fresh[0])
+                    return
+                any_read = True
+            texts = doc.get(batch)
+            if fresh:                                         # slow pages a few at a time
+                each = (time.monotonic() - asked) / len(fresh)
+                size = max(1, min(BATCH, int(READ_SECONDS / 5 / max(each, 0.001))))
+            k += len(batch)
+            yield texts
+
     if search:
-        for n, body in doc.get(wanted).items():
-            count, found = _hits(body or "", search)
-            if not count:
-                continue
-            if rows and used + len(found) > max_chars:
-                out["next_page"] = n
+        for batch in batches(wanted):
+            for n, body in batch.items():
+                count, found = _hits(body or "", search)
+                if not count:
+                    continue
+                if rows and used + len(found) > max_chars:
+                    out["next_page"] = n
+                    break
+                rows.append({"page": n, "matches": count, "text": found[:max_chars]})
+                used += len(found)
+            if "next_page" in out:
                 break
-            rows.append({"page": n, "matches": count, "text": found[:max_chars]})
-            used += len(found)
         out["search"], out["found"] = search, rows
     elif text:
-        for k in range(0, len(wanted), BATCH):
-            for n, body in doc.get(wanted[k:k + BATCH]).items():
+        for batch in batches(wanted):
+            for n, body in batch.items():
                 if rows and used + len(body or "") > max_chars:
                     out["next_page"] = n
                     break
@@ -589,15 +640,26 @@ def read_text(path: str | Path, pages: list[int] | None = None, search: str | No
                 break
         out["text"] = rows
     if mpn:
-        doc.get(list(range(1, min(doc.count, MPN_PAGES) + 1)))
-        out["mpn"] = _find_mpn(mpn, dict(sorted(doc.pages.items())))
-    looked = pages or sorted(doc.pages)
+        for _ in batches(list(range(1, min(doc.count, MPN_PAGES) + 1)), asked_for=False):
+            pass
+    looked = sorted(n for n in pages or doc.pages if n in doc.pages) or pages
     seen = doc.get(looked)
+    scrambled = _scrambled("\n".join(t for t in seen.values() if t))
+    if mpn:
+        out["mpn"] = _find_mpn(mpn, {} if scrambled else dict(sorted(doc.pages.items())))
     empty = [n for n, t in seen.items() if t is not None and not t.strip()]
     broken = [n for n, t in seen.items() if t is None]
     warnings = []
+    if scrambled:
+        warnings.append("The text looks scrambled: the PDF's fonts use letter codes of their own. Read the pages with `render`.")
+    if paused:
+        warnings.append(f"The reading stopped before page {paused[0]} of {doc.count} after {READ_SECONDS} s. "
+                        "Ask again to go on: the pages already read are kept.")
+    bare = [n for n, t in seen.items() if t is not None and len(_bare(t)) < FEW_LETTERS]
+    pictures = len(bare) > len(empty) and len(bare) >= len(seen) / 2
     if empty:
         out["pages_without_text"] = empty
+    if empty and not pictures:
         warnings.append(("No text on any page read: this looks like a scan." if len(empty) == len(seen) else
                          f"{len(empty)} page(s) hold no text (scans or drawings).") + " Look at them with `render`.")
     if broken:
@@ -608,9 +670,18 @@ def read_text(path: str | Path, pages: list[int] | None = None, search: str | No
         warnings.insert(0, f"{out['mpn']['expected']} is not in the text of the {out['mpn']['pages_searched']} page(s) searched"
                         + (f"; {near} is, so this may be the datasheet of its series" if near else
                            ": it may cover the series without naming this part, or be another part's datasheet") + ". Check before using its values.")
+    if search and not rows and not (paused or scrambled or pictures or len(empty) == len(seen)):
+        body = "".join(t for t in seen.values() if t)
+        chinese = len(re.findall(r"[\u4e00-\u9fff]", body)) > len(re.findall(r"[A-Za-z]", body)) / 2
+        warnings.append(f"No line has {search!r}. " + (
+            "The text is mostly Chinese: search the value's symbol, unit or Chinese name, or read the pages without `search`." if chinese else
+            "Datasheets differ in what they call a value: try its symbol, its full name or its unit."))
     if UNNAMED in json.dumps(rows, ensure_ascii=False):
         warnings.append(f"{UNNAMED} stands for a character the PDF does not name (often −, µ, Ω, ±): "
                         "read it on the page with `render`.")
+    if pictures:
+        warnings.append(f"{len(bare)} of the {len(seen)} page(s) read hold a line or two of text at most: the rest is a scan or a drawing. "
+                        "Look at them with `render`.")
     if warnings:
         out["warnings"] = warnings
     return out

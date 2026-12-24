@@ -105,15 +105,28 @@ def _bezier(p0, p1, p2, p3, steps: int = 8):
         yield a * p0[0] + b * p1[0] + c * p2[0] + d * p3[0], a * p0[1] + b * p1[1] + c * p2[1] + d * p3[1]
 
 
-def _pieces(chars: list, fontsize: float) -> list[list]:
+def _pieces(chars: list, fontsize: float, word_gap: float | None = None) -> list[list]:
     """One run of text split where it jumps further than any letter is wide: some printers (Microsoft
-    Print to PDF) write a part's designator and its value as one run, "R10" and "1K4" a gap apart."""
+    Print to PDF) write a part's designator and its value as one run, "R10" and "1K4" a gap apart.
+
+    `word_gap` (in font sizes) splits at smaller jumps too, beyond the run's own letter spacing: the words
+    of a file that moves the next one instead of writing a space.
+    """
     out = [[chars[0]]]
-    for prev, c in zip(chars, chars[1:]):
+    jumps = []
+    if word_gap is not None:
+        for prev, c in zip(chars, chars[1:]):
+            unit = math.hypot(*prev.matrix[:2])
+            step = math.hypot(c.matrix[4] - prev.matrix[4], c.matrix[5] - prev.matrix[5])
+            jumps.append((step / unit - abs(prev.adv)) / abs(fontsize) if unit and fontsize else 0)
+        spacing = max(0, sorted(jumps)[len(jumps) // 2]) if len(jumps) > 2 else 0
+        jumps = [j - spacing > word_gap and " " not in (prev.get_text(), c.get_text())
+                 for j, prev, c in zip(jumps, chars, chars[1:])]
+    for k, (prev, c) in enumerate(zip(chars, chars[1:])):
         a, b = prev.matrix[0], prev.matrix[1]
         em = math.hypot(a, b) * abs(fontsize)                  # the font size, in the page's units
         step = math.hypot(c.matrix[4] - prev.matrix[4], c.matrix[5] - prev.matrix[5])
-        if em and (step > 1.2 * em or step - abs(prev.adv) * math.hypot(a, b) > 0.5 * em):
+        if em and (step > 1.2 * em or step - abs(prev.adv) * math.hypot(a, b) > 0.5 * em) or jumps and jumps[k]:
             out.append([c])
         else:
             out[-1].append(c)
@@ -156,15 +169,44 @@ def _along(t: Text, d: float) -> tuple[float, float]:
     return t.x + d * math.cos(a), t.y - d * math.sin(a)
 
 
-def read(path: str | Path, pages: list[int] | None = None) -> list[Page]:
-    """Every page of the PDF (or those numbered in `pages`, from 1)."""
+def listed_pages(handle) -> list:
+    """The PDF's pages, as pdfminer gives them. An index that points back to itself is followed once."""
+    from pdfminer.pdfdocument import PDFDocument
+    from pdfminer.pdfpage import PDFPage
+    from pdfminer.pdfparser import PDFParser
+
+    class Document(PDFDocument):
+        def __init__(self, parser):
+            self.followed: set[int] = set()
+            super().__init__(parser)
+
+        def read_xref_from(self, parser, start, xrefs):
+            if start not in self.followed:
+                self.followed.add(start)
+                super().read_xref_from(parser, start, xrefs)
+
+    return list(PDFPage.create_pages(Document(PDFParser(handle))))
+
+
+def read(path: str | Path, pages: list[int] | None = None, word_gap: float | None = None) -> list[Page]:
+    """Every page of the PDF (or those numbered in `pages`, from 1). `word_gap`: see `_pieces`."""
     from pdfminer.converter import PDFLayoutAnalyzer
     from pdfminer.layout import LTCurve, LTFigure, LTImage
     from pdfminer.pdfdocument import PDFPasswordIncorrect, PDFTextExtractionNotAllowed
     from pdfminer.pdfinterp import PDFPageInterpreter, PDFResourceManager
-    from pdfminer.pdfpage import PDFPage
     from pdfminer.pdfparser import PDFSyntaxError
     from pdfminer.utils import translate_matrix
+
+    from . import glyphs
+
+    class Manager(PDFResourceManager):
+        def get_font(self, objid, spec):
+            known = objid and objid in self._cached_fonts
+            font = super().get_font(objid, spec)
+            if not known and not hasattr(font, "mended"):
+                font.mended = True
+                glyphs.mend(font, spec)
+            return font
 
     class Device(PDFLayoutAnalyzer):
         def __init__(self, manager):
@@ -215,17 +257,17 @@ def read(path: str | Path, pages: list[int] | None = None) -> list[Page]:
     out: list[Page] = []
     with open(path, "rb") as handle:
         try:
-            listed = list(PDFPage.get_pages(handle))
+            listed = listed_pages(handle)
         except (PDFSyntaxError, PDFPasswordIncorrect, PDFTextExtractionNotAllowed) as exc:
             raise ToolInputError(f"{path.name} cannot be read as a PDF: {exc or type(exc).__name__}",
                                  remedy="Pass an unencrypted PDF file.") from exc
         wrong = [n for n in pages or [] if not 1 <= n <= len(listed)]
         if wrong:
             raise ToolInputError(f"{path.name} has {len(listed)} page(s); there is no page {wrong[0]}.")
+        manager = Manager()                 # one for all pages, so that a font is read once
         for number, pdf_page in enumerate(listed, 1):
             if pages and number not in pages:
                 continue
-            manager = PDFResourceManager()
             device = Device(manager)
             Interpreter(manager, device).process_page(pdf_page)
             x0, y0, x1, y1 = device.page.bbox
@@ -246,7 +288,7 @@ def read(path: str | Path, pages: list[int] | None = None) -> list[Page]:
             walk(device.page)
             texts = []
             for run, fontsize, render, color in device.runs:
-                for chars in _pieces(run, fontsize):
+                for chars in _pieces(run, fontsize, word_gap):
                     first, last = chars[0], chars[-1]
                     a, b, _, _, e, f = first.matrix
                     angle = round(math.degrees(math.atan2(b, a)) / 90) % 4 * 90
@@ -255,21 +297,36 @@ def read(path: str | Path, pages: list[int] | None = None) -> list[Page]:
                     le, lf = last.matrix[4], last.matrix[5]
                     x, y = at((e, f))
                     length = math.hypot(le - e, lf - f) * PT + abs(last.adv) * unit
-                    glyphs = [symbols(c.get_text(), c.fontname) for c in chars]
+                    letters = [symbols(c.get_text(), c.fontname) for c in chars]
                     stops = [math.hypot(c.matrix[4] - e, c.matrix[5] - f) * PT for c in chars] + [length]
-                    texts.append(Text(_decoded("".join(glyphs)), x, y, angle, size, length, _color(color), render != 3,
-                                      stops if all(len(c) == 1 for c in glyphs) else None))
+                    texts.append(Text(_decoded("".join(letters)), x, y, angle, size, length, _color(color), render != 3,
+                                      stops if all(len(c) == 1 for c in letters) else None))
             page.texts = _join(texts)
             out.append(page)
     return out
 
 
 _GREEK = dict(zip("ABGDEZHQIKLMNXOPRSTUFCYWabgdezhqiklmnxoprstufcyw", "ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩαβγδεζηθικλμνξοπρστυφχψω"))
-_SIGNS = {0xA3: "≤", 0xA5: "∞", 0xB0: "°", 0xB1: "±", 0xB3: "≥", 0xB4: "×", 0xB7: "•", 0xB9: "≠", 0xBB: "≈", 0x2D: "−"}
+_SIGNS = {0x2D: "−", **dict(zip(range(0xA1, 0xFF),
+                                "ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓°±″≥×∝∂•÷≠≡≈…⏐⎯↵ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉∠∇®©™∏√·¬∧∨⇔⇐⇑⇒⇓◊〈®©™∑⎛⎜⎝⎡⎢⎣⎧⎨⎩⎪\0〉∫⌠⎮⌡⎞⎟⎠⎤⎥⎦⎫⎬⎭"))}
+del _SIGNS[0xF0]                       # the apple
+_PRIVATE = {0xF6D9: "©", 0xF6DA: "®", 0xF6DB: "™", 0xF8E8: "®", 0xF8E9: "©", 0xF8EA: "™",       # Adobe's own codes
+            **dict(zip(range(0xF8EB, 0xF8FF), "⎛⎜⎝⎡⎢⎣⎧⎨⎩⎪⎮⎞⎟⎠⎤⎥⎦⎫⎬⎭"))}
+_TOSHIBA = {0xE00C: "℃", 0xE00D: "·", 0xE025: "—", 0xE033: "Ⅷ"}             # its datasheets' font EUDC
+_WINGDINGS = {**{0x81 + k: chr(0x2460 + k) for k in range(10)}, **{0x8C + k: chr(0x2776 + k) for k in range(10)},
+              0x6C: "●", 0x6E: "■", 0x75: "◆", 0xA7: "▪", 0xA8: "□", 0xE0: "→", 0xFB: "✗", 0xFC: "✓", 0xFE: "☑", 0x20: " "}
 
 
 def symbols(text: str, font: str) -> str:
-    """What a character of Adobe's Symbol font shows: files often give Ω as its code there, "W", so mΩ reads mW."""
+    """What a character of Adobe's Symbol font shows: files often give Ω as its code there, "W", so mΩ reads mW.
+
+    Wingdings holds marks and no letters: one without a sign of its own is a list's bullet.
+    """
+    if len(text) == 1 and "\ue000" <= text <= "\uf8ff":
+        if sign := _PRIVATE.get(ord(text)) or (_TOSHIBA.get(ord(text)) if font.endswith("EUDC") else None):
+            return sign
+    if len(text) == 1 and re.match(r"(?:[A-Z]{6}\+)?Wingdings", font) and (ord(text) < 256 or 0xF000 <= ord(text) <= 0xF0FF):
+        return _WINGDINGS.get(ord(text) & 0xFF, "•")
     if len(text) != 1 or not re.fullmatch(r"(?:[A-Z]{6}\+)?Symbol(?:MT|PS)?(?:[,-].*)?", font):
         return text
     code = ord(text) - 0xF000 if 0xF020 <= ord(text) <= 0xF0FF else ord(text)

@@ -2388,8 +2388,9 @@ def read_datasheet(datasheet: str, pages: list[int] | None = None, search: str |
     `datasheet` is an LCSC number (C534356: its datasheet is fetched), a
     link to a PDF, or a PDF file; downloads and readings are cached. Without
     more it returns the text from page 1 up to `max_chars`, a table row per
-    line, and `next_page` when there is more. `search` ("RDS(on)",
-    "saturation") returns only the matching lines and those around them;
+    line, and `next_page` when there is more (a long manual also stops after
+    some 40 s: ask again from there). `search` ("RDS(on)", "saturation")
+    returns only the matching lines and those around them;
     `pages` limits both. `render` returns pages (up to 6) as pictures, for
     curves, drawings, scans and tables whose columns the text leaves
     unclear; with it the text comes only if `pages` or `search` is given.

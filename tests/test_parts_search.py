@@ -169,3 +169,19 @@ def test_what_the_description_leaves_out_comes_from_the_parametric_list_or_is_un
     out = {p["mpn"]: p for p in parts.lcsc_search("100nF 50V 10% 0402")}
     assert [p["match"] for p in out.values()] == ["exact", "unverified", "differs"]
     assert "16V" in out["CGA0402X5R104K160GT"]["differs"][0]
+
+
+def test_ohm_in_letters_is_asked_as_the_sign(monkeypatch):
+    """The catalogue finds 600Ω and nothing for "600 ohm"."""
+    asked = []
+    monkeypatch.setattr(parts, "_http", lambda url, *a, **k: asked.append(url) or {"components": []})
+    parts.search("ferrite bead 600 ohm 0603")
+    parts.search("NTC 10 kOhm 0402")
+    assert "600%CE%A9" in asked[0] and "ohm" not in asked[0].lower() and "10k%CE%A9" in asked[-1]
+
+
+def test_a_part_only_jlcpcb_lists_says_so(monkeypatch):
+    listed = {"components": [{"lcsc": 1002, "mfr": "GZ1608D601TF", "stock": 708831}]}
+    monkeypatch.setattr(parts, "_http", lambda url, *a, **k: listed if "jlcsearch" in url else {"result": None})
+    with pytest.raises(parts.ToolInputError, match="JLCPCB.*GZ1608D601TF"):
+        parts.lcsc_part("C1002")

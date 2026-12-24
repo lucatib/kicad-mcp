@@ -306,7 +306,8 @@ def _lcsc_find(query: str, package: str | None, basic_only: bool, in_stock: bool
             rows.update({row.get("lcsc"): row for row in listed.get(kind, [])})
         except ProviderError:
             pass
-    params = {"q": query, "limit": "100", "full": "true"}
+    asked = re.sub(r"(?i)(?<=\d)([km]?)ohms?\b", r"\1Ω", _SPACED.sub(r"\1", query))      # it does not know "ohm"
+    params = {"q": asked, "limit": "100", "full": "true"}
     if package:
         params["package"] = package
     data = _http(f"{JLCSEARCH}/api/search?{urllib.parse.urlencode(params)}")
@@ -361,22 +362,29 @@ def _lcsc_find(query: str, package: str | None, basic_only: bool, in_stock: bool
     return out[:limit], notes
 
 
+def _jlc_listed(code: str) -> dict | None:
+    """JLCPCB's row for an LCSC number, None when it has none or does not answer."""
+    try:
+        hits = _http(f"{JLCSEARCH}/api/search?{urllib.parse.urlencode({'q': code, 'limit': '1'})}")
+    except ProviderError:
+        return None
+    return next((c for c in hits.get("components", []) if _lcsc_code(c.get("lcsc")) == code), None)
+
+
 def lcsc_part(code: str) -> dict:
     code = _lcsc_code(code)
     data = _http(f"{LCSC_DETAIL}?{urllib.parse.urlencode({'productCode': code})}")
     r = data.get("result") or {}
     if not r:
+        if c := _jlc_listed(code):
+            raise ToolInputError(f"LCSC's shop does not list {code}; JLCPCB's assembly catalogue does: {c.get('mfr')}, "
+                                 f"stock {c.get('stock')} (a copy, it can be weeks old).",
+                                 remedy="Use search_parts with that MPN, or another part; pass its datasheet as a link or a file.")
         raise ToolInputError(f"LCSC has no part {code}.", remedy="Check the number (C followed by digits).")
     breaks = [{"qty": int(b.get("ladder") or 0), "price": _num(b.get("usdPrice") or b.get("productPrice"))}
               for b in r.get("productPriceList") or []]
-    basic = jlc_stock = None
-    try:
-        hits = _http(f"{JLCSEARCH}/api/search?{urllib.parse.urlencode({'q': code, 'limit': '1'})}")
-        for c in hits.get("components", []):
-            if _lcsc_code(c.get("lcsc")) == code:
-                basic, jlc_stock = bool(c.get("is_basic")), c.get("stock")
-    except ProviderError:
-        pass
+    listed = _jlc_listed(code)
+    basic, jlc_stock = (bool(listed.get("is_basic")), listed.get("stock")) if listed else (None, None)
     return _part(provider="lcsc", part_number=code, mpn=r.get("productModel") or "",
                  manufacturer=r.get("brandNameEn") or "", description=r.get("productIntroEn") or
                  r.get("productNameEn") or "", package=r.get("encapStandard") or "",
