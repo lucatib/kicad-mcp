@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "qbtapp-kicad-mcp"
-version = "0.5.0"
+version = "0.6.0"
 description = "MCP server for KiCad 10: schematic and PCB editing, autorouting, design checks, real parts and prices, manufacturing files, Altium and OrCAD import, schematic PDFs and images"
 readme = "README.md"
 requires-python = ">=3.10"
