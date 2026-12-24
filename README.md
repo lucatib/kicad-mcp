@@ -172,6 +172,38 @@ export_manufacturing("amp.kicad_pcb", fab_house="jlcpcb")
 
 Gerbers, drill, BOM, placement files, assembly drawings and a zip to upload.
 
+**Read a datasheet in a few tokens**
+
+> What are the RDS(on) and the maximum power of C534356?
+
+```python
+get_part_offers("C534356")                                # the main values, as LCSC lists them
+read_datasheet("C534356", search="RDS(on)")               # only the lines that matter, with their page
+read_datasheet("C534356", search="power dissipation")
+read_datasheet("C534356", render=[7])                     # a page as a picture, for its curves
+```
+
+`read_datasheet` turns the PDF into compact text, a table row per line, so that the
+assistant does not load the whole document. The search for the power returns, among other lines:
+
+```text
+page 3   Power dissipation  Ptot  -  -  38  W  TC=25 °C
+         -  -  3.0  TA=25 °C, RTHJA=50 °C/W
+```
+
+| For this 12-page datasheet | Characters returned |
+|---|---:|
+| `search="power dissipation"` | about 800 |
+| `search="RDS(on)"` | about 1,800 |
+| The whole text | about 14,000 |
+
+It takes an LCSC number, a link or a PDF file, and keeps what it has read in a cache.
+Without `search` it returns the text page by page; `next_page` says where to go on.
+The values are quoted, not interpreted: the assistant reads the number with its
+conditions. A warning says when to look at the page itself: a scan, a character the PDF does
+not name (`�`), or a datasheet that does not mention the part.
+[More on datasheets](https://github.com/lucatib/kicad-mcp/blob/main/docs/manufacturing.md).
+
 **Panelize for production**
 
 > Panelize the board 2 by 3 with V-scores and check the panel files.
