@@ -27,7 +27,8 @@ dev = ["pytest>=8.0", "pytest-xdist>=3.6"]
 image = ["opencv-python==5.1.0.95", "rapidocr-onnxruntime==1.4.4", "pypdfium2==5.15.2"]
 
 [project.urls]
-Homepage = "https://github.com/lucatib/kicad-mcp"
+Homepage = "https://qbtapp.com/kicad-mcp/"
+Repository = "https://github.com/lucatib/kicad-mcp"
 Issues = "https://github.com/lucatib/kicad-mcp/issues"
 
 [project.scripts]
