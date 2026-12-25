@@ -32,7 +32,7 @@ def test_endpoint_rejects_bad_inputs(endpoint):
 def test_pwa_guide():
     endpoint = "https://relay.example:8889/pcb/whip"
     assert board_scan._pwa_endpoint(endpoint) == endpoint
-    guide = board_scan.pwa_guide(endpoint)
+    guide = board_scan.pwa_guide(endpoint, own_relay=True)
     link = next(s for s in guide["phone_app"] if board_scan.PWA_URL in s).split()[-1]
     assert link.startswith(board_scan.PWA_URL + "#")
     assert parse_qs(urlsplit(link).fragment) == {"whip": [endpoint]}  # as the PWA reads it

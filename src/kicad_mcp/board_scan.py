@@ -29,7 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
-from . import access, notify
+from . import access, notify, phone_relay
 from .errors import ToolInputError
 
 SCHEMA = 1
@@ -128,9 +128,16 @@ def qr_png(text: str) -> bytes:
 
 
 def pwa_guide(destination: str = "https://<relay-host>:8889/pcb/whip",
-              rtsp_port: int = 8554) -> dict:
+              rtsp_port: int = 8554, own_relay: bool = False) -> dict:
     setup = guide()
     setup["computer"] = [
+        setup["computer"][0], setup["computer"][1],
+        "Without a whip_endpoint, start_board_scan opens the way in by itself: call install_phone_relay once "
+        "(MediaMTX and cloudflared, for Windows, macOS and Linux). There is no certificate to make or install. "
+        "It needs the internet to connect; the video itself stays on the local network.",
+        "If the phone connects and no picture comes, allow MediaMTX in this computer's firewall "
+        f"(UDP {phone_relay.ICE_PORT}, private network) and check both are on the same network.",
+    ] if not own_relay else [
         setup["computer"][0], setup["computer"][1],
         "Start a trusted local MediaMTX relay with HTTPS WHIP, CORS for https://lucatib.github.io "
         "and RTSP bound to loopback. See docs/undocumented-boards.md for configuration.",
@@ -144,7 +151,8 @@ def pwa_guide(destination: str = "https://<relay-host>:8889/pcb/whip",
         f"Open PWA Camera: {camera_url}",
         "Press Scan QR and point the phone at the QR code start_board_scan shows: PWA Camera reads the address "
         "and starts publishing.",
-        "It remembers the address: next time press Publish. The HTTPS certificate must be trusted by the phone.",
+        *(["It remembers the address: next time press Publish. The HTTPS certificate must be trusted by the phone."]
+          if own_relay else ["Each scan has a new address: scan its QR code again."]),
         "Wait for WebRTC connected and for board_scan_status to show streaming.",
     ]
     setup["stream_settings"] = [
@@ -363,13 +371,16 @@ class Store:
 
 class Session:
     def __init__(self, folder: Path, address: str, port: int, duration_s: float, ffmpeg: str,
-                 source: str = "rtmp", whip_endpoint: str | None = None, rtsp_port: int = 8554):
+                 source: str = "rtmp", whip_endpoint: str | None = None, rtsp_port: int = 8554,
+                 relay: phone_relay.Relay | None = None):
         self.id = uuid.uuid4().hex[:12]
         self.folder = folder
         self.address, self.port = address, port
         host = f"[{address}]" if ":" in address else address
         self.source = source
-        self.rtsp_port = rtsp_port
+        self.relay = relay
+        self.rtsp_port, self.rtsp_path = (relay.rtsp_port, relay.path) if relay else (rtsp_port, PWA_PATH)
+        whip_endpoint = relay.endpoint if relay else whip_endpoint
         self.destination = (whip_endpoint if source == "pwa" else f"rtmp://{host}:{port}/{APP}/{STREAM}")
         self.ffmpeg = ffmpeg
         self.store = Store(folder)
@@ -401,7 +412,7 @@ class Session:
         box = (f"scale=w='min(iw,if(gt(iw,ih),{long_side},{short_side}))'"
                f":h='min(ih,if(gt(iw,ih),{short_side},{long_side}))':force_original_aspect_ratio=decrease")
         inputs = (["-rtsp_transport", "tcp", "-timeout", str(int(STALE_S * 1_000_000)),
-                   "-i", f"rtsp://127.0.0.1:{self.rtsp_port}/{PWA_PATH}"]
+                   "-i", f"rtsp://127.0.0.1:{self.rtsp_port}/{self.rtsp_path}"]
                   if self.source == "pwa" else
                   ["-listen", "1", "-timeout", str(FIRST_FRAME_S), "-i", url])
         return [self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "warning",
@@ -463,6 +474,13 @@ class Session:
                 self.error = str(exc)
 
     def _supervise(self) -> None:
+        try:
+            self._watch()
+        finally:
+            if self.relay:
+                self.relay.stop()
+
+    def _watch(self) -> None:
         self._launch()
         while True:
             time.sleep(0.25)
@@ -473,6 +491,10 @@ class Session:
                 if now >= self.deadline:
                     self.error = "The session reached its duration and was stopped."
                     self._tell("The camera session reached its time limit and is closed: stop streaming.")
+                    break
+                if self.relay and (failure := self.relay.failure()):
+                    self.error = f"The way in for PWA Camera closed ({failure}). Start another scan."
+                    self._tell("The phone's connection to this computer closed: start another scan.")
                     break
                 exited = self.proc is not None and self.proc.poll() is not None
                 if self.state == "streaming" and (now - self.newest_at > STALE_S or exited):
@@ -497,6 +519,10 @@ class Session:
 
     def _listen_failure(self) -> str:
         tail = " ".join(self.diagnostics)
+        if self.relay:
+            return ("Waiting for PWA Camera to scan the QR code. If the phone already says connected, allow "
+                    f"MediaMTX in this computer's firewall (UDP {phone_relay.ICE_PORT}) and check both are on "
+                    "the same network.")
         if self.source == "pwa":
             return (f"Waiting for PWA Camera at {self.destination}; check MediaMTX, trusted HTTPS, "
                     f"ICE connectivity and the local RTSP port {self.rtsp_port}. Decoder: " + tail[-300:])
@@ -698,6 +724,8 @@ class Session:
             self.lock.notify_all()
             self._reap()
             self.state = "stopped"
+        if self.relay:
+            self.relay.stop()
         shutil.rmtree(self.folder / ".candidates", ignore_errors=True)
         active = self.store.active()
         missing = [f for f in FACES if f not in active]
@@ -771,7 +799,8 @@ def start(output_dir: str, local_address: str | None = None, port: int = 1935, d
     if source == "pwa":
         if whip_endpoint is None:
             whip_endpoint = os.environ.get("KICAD_MCP_WHIP_ENDPOINT")
-        whip_endpoint = _pwa_endpoint(whip_endpoint)
+        if whip_endpoint is not None:
+            whip_endpoint = _pwa_endpoint(whip_endpoint)
         if not (1 <= int(rtsp_port) <= 65535):
             raise ToolInputError("rtsp_port must be a valid TCP port.")
     ffmpeg = find_ffmpeg()
@@ -802,9 +831,15 @@ def start(output_dir: str, local_address: str | None = None, port: int = 1935, d
         while folder.exists():
             n += 1
             folder = base / f"board-scan-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{n}"
-        folder.mkdir(parents=True)
-        session = Session(folder.resolve(), address, int(port), float(duration_s), ffmpeg,
-                          source, whip_endpoint, int(rtsp_port))
+        relay = phone_relay.Relay(address) if source == "pwa" and whip_endpoint is None else None
+        try:
+            folder.mkdir(parents=True)
+            session = Session(folder.resolve(), address, int(port), float(duration_s), ffmpeg,
+                              source, whip_endpoint, int(rtsp_port), relay)
+        except BaseException:
+            if relay:
+                relay.stop()
+            raise
         _SESSIONS[session.id] = session
     session.supervisor.start()
     deadline = time.monotonic() + 1.5
@@ -830,8 +865,8 @@ def start(output_dir: str, local_address: str | None = None, port: int = 1935, d
                 "tell_the_operator": f"In PWA Camera ({PWA_URL}) press Scan QR and point the phone at the QR code "
                                      f"in {qr}. Show them the picture.",
                 "destination": session.destination, "phone_app_url": PWA_URL,
-                "rtsp_url": f"rtsp://127.0.0.1:{rtsp_port}/{PWA_PATH}", "folder": str(session.folder),
-                "expires_in_s": round(duration_s), "setup": pwa_guide(session.destination, int(rtsp_port)),
+                "rtsp_url": f"rtsp://127.0.0.1:{session.rtsp_port}/{session.rtsp_path}", "folder": str(session.folder),
+                "expires_in_s": round(duration_s), "setup": pwa_guide(session.destination, int(rtsp_port), own_relay=relay is None),
                 "next": "Once PWA Camera has scanned the QR code, call board_scan_status until streaming. "
                         "Stop the PWA publisher separately when finished."}
     return {"session_id": session.id, "state": session.state, "destination": session.destination, "source": source,

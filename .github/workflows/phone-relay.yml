@@ -1,0 +1,44 @@
+name: Phone relay
+
+# The unit tests fake the downloads. This runs the real ones on each system: install, open the
+# temporary address, and see that it answers PWA Camera. Only when that code changes.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["src/kicad_mcp/phone_relay.py", ".github/workflows/phone-relay.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  relay:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -e .
+      - name: Install, open, ask, close
+        shell: python
+        run: |
+          import urllib.request
+          from kicad_mcp import board_scan, phone_relay
+          print({k: v["version"] for k, v in phone_relay.install().items()})
+          relay = phone_relay.Relay(board_scan._lan_address())
+          try:
+              ask = urllib.request.Request(relay.endpoint, method="OPTIONS", headers={
+                  "Origin": phone_relay.PWA_ORIGIN, "Access-Control-Request-Method": "POST", "User-Agent": "kicad-mcp"})
+              with urllib.request.urlopen(ask, timeout=20) as r:
+                  assert r.headers["Access-Control-Allow-Origin"] == phone_relay.PWA_ORIGIN, r.headers
+              assert relay.failure() is None
+          finally:
+              programs = list(relay.running)
+              relay.stop()
+          assert not any(p.alive() for p in programs)
+          print("opened, answered and closed")
