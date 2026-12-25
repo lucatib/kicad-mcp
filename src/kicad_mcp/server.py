@@ -113,6 +113,7 @@ READ = _hints(True, idempotent=True)                       # reads only (temp fi
 READ_WEB = _hints(True, idempotent=True, web=True)         # reads, and asks parts distributors
 OUTPUT = _hints(False, idempotent=True)                    # writes reports and exports, not the design
 ADD = _hints(False)                                        # adds to a design, changes nothing there
+ADD_WEB = _hints(False, web=True)                          # the same, and reaches the internet
 EDIT = _hints(False, destructive=True)                     # changes or removes what is in a design
 SET = _hints(False, destructive=True, idempotent=True)     # sets a design to a given state
 EDIT_WEB = _hints(False, destructive=True, web=True)       # changes a design with data from LCSC
@@ -1479,22 +1480,32 @@ def simulate_spice(schematic: str, analysis_command: str | None = None, probes: 
 
 @mcp.tool(annotations=READ)
 @tool_result
-def board_scan_guide() -> dict:
+def board_scan_guide(camera_source: str = "rtmp") -> dict:
     """How to photograph a board live from a phone: what to install on the computer and the phone, the stream
     settings, and how to light and frame the board for the sharpest, most readable pictures. Show it to the
     operator before start_board_scan."""
     from . import board_scan  # noqa: PLC0415
-    return {**board_scan.guide(), "ffmpeg": board_scan.find_ffmpeg(),
+    if camera_source not in ("rtmp", "pwa"):
+        raise ToolInputError("camera_source must be rtmp or pwa.")
+    setup = board_scan.pwa_guide() if camera_source == "pwa" else board_scan.guide()
+    return {**setup, "ffmpeg": board_scan.find_ffmpeg(),
             "steps": ["start_board_scan", "board_scan_status (until streaming)", "capture_board_face (light_sweep_s to show the tracks)",
                       "review_board_face (accept, with scale)", "the other face", "stop_board_scan"]}
 
 
-@mcp.tool(annotations=ADD)
+@mcp.tool(annotations=ADD_WEB)
 @tool_result
 def start_board_scan(output_dir: str, local_address: str | None = None, port: int = 1935,
-                     duration_s: float = 1800) -> dict:
-    """Listen for a phone's RTMP stream to photograph a board's faces (local sessions only).
+                     duration_s: float = 1800, camera_source: str = "rtmp",
+                     whip_endpoint: str | None = None, rtsp_port: int = 8554):
+    """Photograph a board via AnyCamera RTMP or PWA Camera WebRTC/WHIP (local sessions only).
 
+    With camera_source="pwa" it opens a temporary HTTPS address to this computer for the phone (needs
+    install_phone_relay once, and the internet; the video stays on the local network) and closes it with
+    the session. To use your own MediaMTX instead pass its HTTPS `whip_endpoint` ending in /pcb/whip;
+    FFmpeg reads its loopback RTSP on `rtsp_port` (8554).
+    The result has a QR code with the address: show it to the operator, who scans it with PWA Camera.
+    See board_scan_guide(camera_source="pwa"). With camera_source="rtmp" (default),
     FFmpeg listens on `local_address` (default: this computer's LAN address) and `port`; the phone
     publishes to the returned `destination` (rtmp://<address>:1935/live/iphone). Pictures go to a new
     board-scan-<time> folder in `output_dir`. Returns at once, listening; `setup` says what to install
@@ -1502,7 +1513,8 @@ def start_board_scan(output_dir: str, local_address: str | None = None, port: in
     no schematic or board. RTMP is unencrypted: use a trusted private network.
     """
     from . import board_scan  # noqa: PLC0415
-    return board_scan.start(output_dir, local_address, port, duration_s)
+    out = board_scan.start(output_dir, local_address, port, duration_s, camera_source, whip_endpoint, rtsp_port)
+    return [out, Image(path=out["qr_code"])] if "qr_code" in out else out
 
 
 @mcp.tool(annotations=READ)
@@ -3385,6 +3397,21 @@ def install_freerouting(force: bool = False) -> dict:
         out["note"] = (f"KICAD_MCP_FREEROUTING is set, so route_board keeps using {inst.path}; "
                        "unset it to use this install.")
     return out
+
+
+@mcp.tool(annotations=INSTALL)
+@tool_result
+def install_phone_relay(force: bool = False) -> dict:
+    """Install MediaMTX and cloudflared, for start_board_scan(camera_source="pwa").
+
+    Downloads their latest releases for this platform (Windows, macOS, Linux) from
+    github.com/bluenviron/mediamtx and github.com/cloudflare/cloudflared, checks each against
+    its published SHA-256 and keeps it in a folder of its own. They run only during a scan: the
+    second gives this computer a temporary public address through Cloudflare (its terms apply),
+    so the phone needs no certificate. Does nothing when the latest are installed, unless `force`.
+    """
+    from . import phone_relay  # noqa: PLC0415
+    return phone_relay.install(force)
 
 
 @mcp.tool(annotations=EDIT)

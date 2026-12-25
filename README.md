@@ -63,12 +63,12 @@ Tools for each step: [Schematic](#schematics) ([import](#import),
 
 ## Tools
 
-**174 tools in 12 categories.** Each category links to its tools
+**175 tools in 12 categories.** Each category links to its tools
 below. `search_tools` searches them from the client.
 
 | Category | Tools | Groups |
 |---|---:|---|
-| [Projects and environment](#projects-and-environment) | 15 | Environment (5), Projects (4), Checkpoints and revisions (6) |
+| [Projects and environment](#projects-and-environment) | 16 | Environment (6), Projects (4), Checkpoints and revisions (6) |
 | [Schematics](#schematics) | 31 | Read and ask (9), Edit (12), Tidy the drawing (6), Circuit catalog (4) |
 | [Circuit checks and simulation](#circuit-checks-and-simulation) | 8 | Rules and connections (5), Calculate and simulate (3) |
 | [Symbol and footprint libraries](#symbol-and-footprint-libraries) | 9 | Symbols (4), Footprints (3), Datasheets (2) |
@@ -412,6 +412,10 @@ review_board_face(session_id, candidate_id, accept=True)
 
 Type the returned `destination` into the phone's RTMP app (AnyCamera on iPhone, Larix
 Broadcaster on Android), then do the back and `stop_board_scan(session_id)`.
+Or type nothing and install no app: with [PWA Camera](https://lucatib.github.io/pwa-camera/), a web page
+for iPhone and Android, scan the QR code that `start_board_scan("C:/boards/can", camera_source="pwa")`
+shows. It needs `install_phone_relay` once (Windows, macOS, Linux) and the internet to connect; the video
+stays on your network. The same capture and review tools work with either source.
 [Phone, light and focus settings](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md).
 
 ## Install
@@ -500,9 +504,9 @@ On Linux and macOS use `.venv/bin/python`.
 
 ### Projects and environment
 
-15 tools. Start a project, check the setup, and keep or compare versions.
+16 tools. Start a project, check the setup, and keep or compare versions.
 
-- **Environment (5):** `kicad_status`, `enable_dialogs`, `install_freerouting`, `search_tools`, `run_kicad_script`
+- **Environment (6):** `kicad_status`, `enable_dialogs`, `install_freerouting`, `install_phone_relay`, `search_tools`, `run_kicad_script`
 - **Projects (4):** `list_project_templates`, `create_project`, `design_from_requirements`, `find_project_files`
 - **Checkpoints and revisions (6):** `create_checkpoint`, `list_checkpoints`, `compare_checkpoints`, `restore_checkpoint`, `project_checkpoint`, `diff_revisions`
 

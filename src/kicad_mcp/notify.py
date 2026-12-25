@@ -194,6 +194,19 @@ def show(title: str, message: str) -> bool:
     return _launch(title, message) is not None
 
 
+def show_picture(path: Path) -> bool:
+    """Open a picture in the PC's own viewer. False when it could not be, or dialogs are not enabled."""
+    if not dialogs():
+        return False
+    opener = {"win32": "explorer", "darwin": "open"}.get(sys.platform, "xdg-open")
+    try:
+        subprocess.Popen([opener, str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except OSError:
+        return False
+    return True
+
+
 def _launch(title: str, message: str) -> subprocess.Popen | None:
     """Try installed helpers in order without waiting for dismissal."""
     if not dialogs():

@@ -4,7 +4,7 @@ Photograph a real board from a phone, then record its parts and connections.
 
 ## Photographing a board from a phone
 
-A phone streams video to the computer over RTMP; FFmpeg decodes 5 frames a
+A phone streams video to the computer over RTMP or WebRTC; FFmpeg decodes 5 frames a
 second and the server keeps, from each burst of 5, the sharpest (variance of
 the Laplacian on the central half). Local (stdio) sessions only.
 
@@ -42,6 +42,105 @@ RTMP is unencrypted: use a trusted private network.
 
 The [Raise RZ-FD10 example](../examples/raise_fd10/README.md) is a real board
 taken from photos and measurements to a schematic.
+
+### Alternative: PWA Camera, a web page
+
+The companion [PWA Camera](https://lucatib.github.io/pwa-camera/) ([source](https://github.com/lucatib/pwa-camera))
+sends the phone's video from its browser: no app, no address to type, no
+certificate to install. The same capture, ranking, preview, light sweep, review
+and calibration tools are used with both sources.
+
+1. Once: `install_phone_relay`. It downloads [MediaMTX](https://mediamtx.org/) and
+   [cloudflared](https://github.com/cloudflare/cloudflared) for Windows, macOS or Linux.
+2. `start_board_scan(output_dir="/path/to/boards", camera_source="pwa")`. After some ten
+   seconds it returns a QR code (`qr_code`, also a picture in the scan's folder; after
+   `enable_dialogs` it opens on the PC's screen).
+3. On the phone open PWA Camera, press **Scan QR** (or **Publish**) and point it at the
+   code. Wait for `board_scan_status` to report streaming.
+4. Use the capture and review tools, then `stop_board_scan`. Each scan has a new
+   address: scan its QR code again.
+
+How it works: a browser gives a page the camera, and lets it reach a receiver, only
+over HTTPS. cloudflared opens a [quick tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/),
+a random public HTTPS address leading to MediaMTX on this computer. Phone and
+computer agree on the connection through it; the video then goes straight from one
+to the other over the local network. So both must be on the same network, and the
+computer on the internet. The address also has a random secret path, held by the QR
+code: do not share it while a scan is running. Address and programs go away with the
+scan, also if the server crashes. Cloudflare's terms apply, and it gives no guarantee
+that quick tunnels work.
+
+If the phone says connected and no picture comes, allow MediaMTX in the computer's
+firewall (UDP 8189, private network) and check the network does not keep its devices
+apart, as guest networks do. Without internet use the RTMP app.
+
+The PWA requests Full HD, not guaranteed 4K. Codec and camera controls depend on the
+browser. `KICAD_MCP_MEDIAMTX` and `KICAD_MCP_CLOUDFLARED` name programs you installed
+yourself.
+
+#### Your own relay instead
+
+With a MediaMTX you run yourself nothing goes through Cloudflare, but the phone has to
+trust its HTTPS certificate. Install it on the computer running KiCad MCP. It receives HTTPS WHIP from the browser and exposes the video over
+RTSP to the existing FFmpeg decoder. Start MediaMTX before the scan. Use a
+certificate trusted by the phone, matching the relay hostname or IP. The
+following example is for a trusted private LAN; replace the example phone IP,
+relay IP and certificate paths. Limit firewall access to that phone.
+
+```yaml
+rtsp: true
+rtspAddress: 127.0.0.1:8554
+rtspTransports: [tcp]
+rtmp: false
+hls: false
+srt: false
+moq: false
+webrtc: true
+webrtcAddress: 192.168.1.20:8889
+webrtcEncryption: true
+webrtcServerKey: /path/to/relay.key
+webrtcServerCert: /path/to/relay.crt
+webrtcAllowOrigins: ["https://lucatib.github.io"]
+webrtcLocalUDPAddress: 192.168.1.20:8189
+webrtcAdditionalHosts: ["192.168.1.20"]
+authMethod: internal
+authInternalUsers:
+  - user: any
+    ips: ["192.168.1.21/32"] # phone only
+    permissions:
+      - action: publish
+        path: pcb
+  - user: any
+    ips: ["127.0.0.1"]
+    permissions:
+      - action: read
+        path: pcb
+paths:
+  pcb:
+    source: publisher
+    overridePublisher: false
+```
+
+See the [MediaMTX configuration reference](https://mediamtx.org/docs/references/configuration-file).
+Allow TCP 8889 (HTTPS signaling) and UDP 8189 (ICE media) from the phone; RTSP
+8554 remains local. The browser requires CORS and an exposed Location header
+for WHIP session cleanup. Do not expose this unauthenticated PWA prototype
+to the internet. Modern browsers may require local-network permission; accept
+only for the intended local relay. No firewall or TLS settings are changed by MCP.
+
+1. Call `board_scan_guide(camera_source="pwa")`.
+2. Call `start_board_scan(output_dir="/path/to/boards", camera_source="pwa", whip_endpoint="https://192.168.1.20:8889/pcb/whip")`.
+   Use your trusted relay address; `rtsp_port` defaults to 8554.
+3. The result has a QR code (`qr_code`, also a picture in the scan's folder; after
+   `enable_dialogs` it opens on the PC's screen). On the phone, open PWA Camera,
+   press **Scan QR** and point it at the code: it reads the address and starts
+   publishing. The address is remembered, so later **Publish** is enough. Wait for
+   `board_scan_status` to report streaming.
+4. Use the existing capture/review tools. Stop the scan, then disconnect in
+   PWA Camera; MCP stops only its own FFmpeg decoder, not the shared relay.
+
+If the publisher or relay disconnects, MCP clears stale frames and retries reading
+the same loopback stream until the session expires or stops.
 
 ## Preparing the photos
 
