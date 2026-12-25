@@ -128,7 +128,7 @@ def pwa_guide(destination: str = "https://<relay-host>:8889/pcb/whip",
         camera_url = f"{PWA_URL}#{urlencode({'whip': destination})}"
     setup["phone_app"] = [
         f"Open PWA Camera: {camera_url}",
-        "Open Settings and press Start streaming. The HTTPS certificate must be trusted by the phone.",
+        "Press Publish. The HTTPS certificate must be trusted by the phone.",
         "Wait for WebRTC connected and for board_scan_status to show streaming.",
     ]
     setup["stream_settings"] = [
@@ -811,8 +811,8 @@ def start(output_dir: str, local_address: str | None = None, port: int = 1935, d
                 "destination": session.destination, "phone_app_url": PWA_URL,
                 "rtsp_url": f"rtsp://127.0.0.1:{rtsp_port}/{PWA_PATH}", "folder": str(session.folder),
                 "expires_in_s": round(duration_s), "setup": pwa_guide(session.destination, int(rtsp_port)),
-                "next": "Press Start streaming in PWA Camera's Settings, then call board_scan_status until streaming. "
-                        "Press Disconnect in PWA Camera when finished."}
+                "next": "Publish in PWA Camera, then call board_scan_status until streaming. "
+                        "Stop the PWA publisher separately when finished."}
     return {"session_id": session.id, "state": session.state, "destination": session.destination, "source": source,
             "app": APP, "stream_name": STREAM, "folder": str(session.folder),
             "expires_in_s": round(duration_s),
