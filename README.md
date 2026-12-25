@@ -446,6 +446,12 @@ flowchart LR
     phone -.->|"scan QR, connect"| tunnel
     tunnel -.-> relay
     phone ==>|"video, local network"| relay
+    click phone "https://lucatib.github.io/pwa-camera/"
+    click tunnel "https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/"
+    click relay "https://mediamtx.org/"
+    click ffmpeg "https://ffmpeg.org/"
+    click mcp "https://github.com/lucatib/kicad-mcp#undocumented-boards"
+    click photo "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
 ```
 
 ## Install
