@@ -1483,7 +1483,7 @@ def simulate_spice(schematic: str, analysis_command: str | None = None, probes: 
 
 @mcp.tool(annotations=READ)
 @tool_result
-def board_scan_guide(camera_source: str = "rtmp") -> dict:
+def board_scan_guide(camera_source: str = "pwa") -> dict:
     """How to photograph a board live from a phone: what to install on the computer and the phone, the stream
     settings, and how to light and frame the board for the sharpest, most readable pictures. Show it to the
     operator before start_board_scan."""
@@ -1499,21 +1499,18 @@ def board_scan_guide(camera_source: str = "rtmp") -> dict:
 @mcp.tool(annotations=ADD_WEB)
 @tool_result
 def start_board_scan(output_dir: str, local_address: str | None = None, port: int = 1935,
-                     duration_s: float = 1800, camera_source: str = "rtmp",
+                     duration_s: float = 1800, camera_source: str = "pwa",
                      whip_endpoint: str | None = None, rtsp_port: int = 8554):
-    """Photograph a board via AnyCamera RTMP or PWA Camera WebRTC/WHIP (local sessions only).
+    """Photograph a board live from a phone (local sessions only).
 
-    With camera_source="pwa" it opens a temporary HTTPS address to this computer for the phone (needs
-    install_phone_relay once, and the internet; the video stays on the local network) and closes it with
-    the session. To use your own MediaMTX instead pass its HTTPS `whip_endpoint` ending in /pcb/whip;
-    FFmpeg reads its loopback RTSP on `rtsp_port` (8554).
-    The result has a QR code with the address: show it to the operator, who scans it with PWA Camera.
-    See board_scan_guide(camera_source="pwa"). With camera_source="rtmp" (default),
-    FFmpeg listens on `local_address` (default: this computer's LAN address) and `port`; the phone
-    publishes to the returned `destination` (rtmp://<address>:1935/live/iphone). Pictures go to a new
-    board-scan-<time> folder in `output_dir`. Returns at once, listening; `setup` says what to install
-    and how to get the best pictures. The session ends after `duration_s` or stop_board_scan. Changes
-    no schematic or board. RTMP is unencrypted: use a trusted private network.
+    camera_source="pwa" (default): the PWA Camera web page. Opens a temporary HTTPS address to this
+    computer (install_phone_relay once, and the internet; the video stays on the local network); show
+    the operator the QR code in the result. Own MediaMTX: its HTTPS `whip_endpoint` ending in
+    /pcb/whip, loopback RTSP on `rtsp_port`.
+    camera_source="rtmp": an app (AnyCamera, Larix) publishes to the returned `destination`; FFmpeg
+    listens on `local_address` (default: the LAN address) and `port`. Unencrypted: trusted network only.
+    Pictures go to a new board-scan-<time> folder in `output_dir`. Returns at once, listening; `setup`
+    says what to install and how. Ends after `duration_s` or stop_board_scan. Changes no design.
     """
     from . import board_scan  # noqa: PLC0415
     out = board_scan.start(output_dir, local_address, port, duration_s, camera_source, whip_endpoint, rtsp_port)

@@ -417,23 +417,18 @@ for checking.
 
 **Photograph a real board, live from a phone**
 
-> Start a board scan, I'll stream from my iPhone.
+> Start a board scan, I'll use my phone.
 
 ```python
-start_board_scan("C:/boards/can")           # destination: rtmp://192.168.1.20:1935/live/iphone
+start_board_scan("C:/boards/can")           # shows a QR code: scan it with PWA Camera
 capture_board_face(session_id, "front")     # the sharpest of 5 fresh frames
 review_board_face(session_id, candidate_id, accept=True)
 ```
 
-Type the returned `destination` into the phone's RTMP app (AnyCamera on iPhone, Larix
-Broadcaster on Android), then do the back and `stop_board_scan(session_id)`.
-Or type nothing and install no app: with [PWA Camera](https://lucatib.github.io/pwa-camera/), a web page
-for iPhone and Android, scan the QR code that `start_board_scan("C:/boards/can", camera_source="pwa")`
-shows. It needs `install_phone_relay` once (Windows, macOS, Linux) and the internet to connect; the video
-stays on your network. The same capture and review tools work with either source.
-[Phone, light and focus settings](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md).
-
-With PWA Camera the tunnel only sets up the connection; the video goes straight to your computer:
+[PWA Camera](https://lucatib.github.io/pwa-camera/) is a web page for iPhone and Android: nothing to
+install, nothing to type. Scan the QR code, photograph the front and the back, then
+`stop_board_scan(session_id)`. It needs `install_phone_relay` once (Windows, macOS, Linux) and the
+internet to connect. The tunnel only sets up the connection; the video stays on your network.
 
 ```mermaid
 %%{init: {"theme": "base", "flowchart": {"nodeSpacing": 25, "rankSpacing": 30, "padding": 6}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155"}}}%%
@@ -455,6 +450,10 @@ flowchart LR
     click ffmpeg "https://ffmpeg.org/"
     click photo "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
 ```
+
+As an alternative, stream with an RTMP app (AnyCamera on iPhone, Larix Broadcaster on Android):
+pass `camera_source="rtmp"` and type the returned `destination` into the app.
+[Phone, light and focus settings](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md).
 
 ## Install
 

@@ -362,5 +362,6 @@ def test_server_offers_the_guide_and_the_scan_tools():
             "review_board_face", "stop_board_scan"} <= names
     guide = server.board_scan_guide()
     assert {"computer", "phone_app", "stream_settings", "taking_the_picture", "steps"} <= set(guide)
-    assert any("H.264" in line for line in guide["stream_settings"])
+    assert any("PWA Camera" in line for line in guide["phone_app"])  # the main source
+    assert any("H.264" in line for line in server.board_scan_guide("rtmp")["stream_settings"])
     assert server.board_scan_status("nope")["error"] == "ToolInputError"

@@ -4,51 +4,25 @@ Photograph a real board from a phone, then record its parts and connections.
 
 ## Photographing a board from a phone
 
-A phone streams video to the computer over RTMP or WebRTC; FFmpeg decodes 5 frames a
-second and the server keeps, from each burst of 5, the sharpest (variance of
-the Laplacian on the central half). Local (stdio) sessions only.
+A phone streams video to the computer; FFmpeg decodes 5 frames a second and the
+server keeps, from each burst of 5, the sharpest (variance of the Laplacian on the
+central half). Local (stdio) sessions only. The camera is PWA Camera, a web page
+on the phone; an RTMP app is the alternative.
 
-- On the computer: FFmpeg (`winget install Gyan.FFmpeg`, `brew install
-  ffmpeg`, `sudo apt install ffmpeg`, or `KICAD_MCP_FFMPEG`) and
-  `pip install -e ".[image]"`. Allow inbound TCP 1935 on the private network
-  only; nothing changes firewall rules for you.
-- On the phone: AnyCamera RTMP Streamer (iOS), tested on iPhone with a real
-  board; it streams every camera mode the phone has. Any RTMP publisher works,
-  such as Larix Broadcaster (iOS and Android). Stream to the `destination`
-  `start_board_scan` returns (`rtmp://<address>:1935/live/iphone`).
-- For the best pictures: rear main or telephoto camera, 4K H.264 at
-  25-40 Mbit/s, keyframe 1 s, audio, overlays and stabilisation off. Phone on
-  a stand, parallel to the board and square above it; diffuse light from two
-  sides, no flash; focus and exposure locked; a ruler in the board plane for
-  the scale. `board_scan_guide` gives the full checklist.
+On the computer: FFmpeg (`winget install Gyan.FFmpeg`, `brew install ffmpeg`,
+`sudo apt install ffmpeg`, or `KICAD_MCP_FFMPEG`) and `pip install -e ".[image]"`.
 
-A 4K stream may decode only one frame a second: the burst then waits up to 12 s
-and settles for 3 frames.
+For the best pictures: rear main or telephoto camera, the phone on a stand,
+parallel to the board and square above it; diffuse light from two sides, no flash;
+focus and exposure locked; a ruler in the board plane for the scale.
+`board_scan_guide` gives the full checklist.
 
-To make the tracks stand out, `capture_board_face` with `light_sweep_s` (5 to
-40) takes a frame a second while the operator moves a low lamp once round the
-board, phone and board still, and makes one picture of them, each part from the
-frames that light it best. `combine_board_photos` does the same with pictures
-already on disk.
-
-Then `capture_board_face` for `front`, check the preview, and
-`review_board_face` to accept it with `scale_points` and `length_mm`, and
-`landmarks` (holes or pins visible on both faces, same names on each); flip
-the board and do `back`; `stop_board_scan` releases the port. Accepted faces
-are `front-001.png`, `back-001.png` (a retake adds `-002`, never overwrites)
-and `manifest.json` in a `board-scan-<time>` folder. A score only ranks a
-burst: glare can score well on unreadable markings, so look before accepting.
-RTMP is unencrypted: use a trusted private network.
-
-The [Raise RZ-FD10 example](../examples/raise_fd10/README.md) is a real board
-taken from photos and measurements to a schematic.
-
-### Alternative: PWA Camera, a web page
+### PWA Camera, a web page
 
 The companion [PWA Camera](https://lucatib.github.io/pwa-camera/) ([source](https://github.com/lucatib/pwa-camera))
 sends the phone's video from its browser: no app, no address to type, no
-certificate to install. The same capture, ranking, preview, light sweep, review
-and calibration tools are used with both sources.
+certificate to install. The same capture, ranking, preview, light sweep,
+review and calibration tools are used with both sources.
 
 1. Once: `install_phone_relay`. It downloads [MediaMTX](https://mediamtx.org/) and
    [cloudflared](https://github.com/cloudflare/cloudflared) for Windows, macOS or Linux.
@@ -72,7 +46,7 @@ that quick tunnels work.
 
 If the phone says connected and no picture comes, allow MediaMTX in the computer's
 firewall (UDP 8189, private network) and check the network does not keep its devices
-apart, as guest networks do. Without internet use the RTMP app.
+apart, as guest networks do. Without internet use an RTMP app, below.
 
 The PWA requests Full HD, not guaranteed 4K. Codec and camera controls depend on the
 browser. `KICAD_MCP_MEDIAMTX` and `KICAD_MCP_CLOUDFLARED` name programs you installed
@@ -141,6 +115,40 @@ only for the intended local relay. No firewall or TLS settings are changed by MC
 
 If the publisher or relay disconnects, MCP clears stale frames and retries reading
 the same loopback stream until the session expires or stops.
+
+### Capture and review
+
+To make the tracks stand out, `capture_board_face` with `light_sweep_s` (5 to
+40) takes a frame a second while the operator moves a low lamp once round the
+board, phone and board still, and makes one picture of them, each part from the
+frames that light it best. `combine_board_photos` does the same with pictures
+already on disk.
+
+Then `capture_board_face` for `front`, check the preview, and
+`review_board_face` to accept it with `scale_points` and `length_mm`, and
+`landmarks` (holes or pins visible on both faces, same names on each); flip
+the board and do `back`; `stop_board_scan` releases the port. Accepted faces
+are `front-001.png`, `back-001.png` (a retake adds `-002`, never overwrites)
+and `manifest.json` in a `board-scan-<time>` folder. A score only ranks a
+burst: glare can score well on unreadable markings, so look before accepting.
+
+The [Raise RZ-FD10 example](../examples/raise_fd10/README.md) is a real board
+taken from photos and measurements to a schematic.
+
+### Alternative: an RTMP app (AnyCamera, Larix)
+
+Call `start_board_scan` with `camera_source="rtmp"` and allow inbound TCP 1935 on
+the private network only; nothing changes firewall rules for you.
+
+- On the phone: AnyCamera RTMP Streamer (iOS), tested on iPhone with a real board;
+  it streams every camera mode the phone has. Any RTMP publisher works, such as
+  Larix Broadcaster (iOS and Android). Stream to the `destination`
+  `start_board_scan` returns (`rtmp://<address>:1935/live/iphone`).
+- Settings: 4K H.264 at 25-40 Mbit/s, keyframe 1 s; audio, overlays and
+  stabilisation off.
+
+A 4K stream may decode only one frame a second: the burst then waits up to 12 s
+and settles for 3 frames. RTMP is unencrypted: use a trusted private network.
 
 ## Preparing the photos
 
