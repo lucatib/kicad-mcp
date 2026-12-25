@@ -433,6 +433,21 @@ shows. It needs `install_phone_relay` once (Windows, macOS, Linux) and the inter
 stays on your network. The same capture and review tools work with either source.
 [Phone, light and focus settings](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md).
 
+With PWA Camera the tunnel only sets up the connection; the video goes straight to your computer:
+
+```mermaid
+%%{init: {"theme": "base", "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155"}}}%%
+flowchart LR
+    phone("PWA Camera<br>on the phone")
+    tunnel("cloudflared<br>quick tunnel")
+    subgraph pc ["Your computer"]
+        relay("MediaMTX") --> ffmpeg("FFmpeg<br>decodes frames") --> mcp("kicad-mcp<br>keeps the sharpest") -->|"you accept"| photo("Board photo<br>PNG")
+    end
+    phone -.->|"scan QR, connect"| tunnel
+    tunnel -.-> relay
+    phone ==>|"video, local network"| relay
+```
+
 ## Install
 
 You need KiCad 10 and [uv](https://docs.astral.sh/uv/getting-started/installation/).
