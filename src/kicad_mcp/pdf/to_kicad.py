@@ -41,6 +41,20 @@ def kicad_text(text: str) -> str:
     return text.replace("\n", " ")
 
 
+def _body_angle(gfx: list) -> int:
+    """The pin angle that says where a power symbol's drawing lies: KiCad's pin angle points into the body.
+
+    Whatever turns a symbol by its pin (a ground turned to point down) goes wrong where the two disagree.
+    """
+    pts = [(float(p[1]), float(p[2])) for g in gfx for p in sexpr.children(sexpr.child(g, "pts"), "xy")]
+    if not pts:
+        return 0
+    x, y = ((min(v) + max(v)) / 2 for v in zip(*pts))
+    if abs(x) >= abs(y):
+        return 180 if x < 0 else 0
+    return 90 if y > 0 else 270
+
+
 class Frame:
     """Page mm (y down) to sheet mm on KiCad's grid."""
 
@@ -187,7 +201,7 @@ class Library:
             node.append(make("property", field, text, make("at", 0, 0, 0), _font(hide=hide)))
         node.append(make("symbol", f"{name}_0_1", *gfx))
         node.append(make("symbol", f"{name}_1_1",
-                         make("pin", Sym("power_in"), Sym("line"), make("at", 0, 0, 0), make("length", 0),
+                         make("pin", Sym("power_in"), Sym("line"), make("at", 0, 0, _body_angle(gfx)), make("length", 0),
                               make("hide", Sym("yes")), make("name", n.name, _font()), make("number", "1", _font()))))
         self.nodes[name] = node
         self.units[name] = 1

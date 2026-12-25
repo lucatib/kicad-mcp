@@ -273,3 +273,7 @@ for each part with its known pins, joined by net labels and framed by the part's
 The report, also in `board_report.json`, lists the unconfirmed connections and
 parts and the pins nobody measured (ERC shows those as not connected). Measure,
 update the model and generate again; `overwrite` replaces the drawn schematic.
+
+To make the drawing easy to read, give the boxes their real symbols with
+`change_symbols`, and lay it out in titled blocks with
+`auto_layout_schematic(mode="rails", blocks=[...])` ([more](advanced-design.md)).

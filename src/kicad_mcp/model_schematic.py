@@ -1,7 +1,8 @@
 """A KiCad project from the board model, with what is only guessed marked as such.
 
 Parts are boxes with the pins known so far, joined by net labels. The measured
-pins of a net carry a plain label. A net that a guess helped to make has a name
+pins of a net carry a plain label, or a power symbol where the net is a supply
+or ground. A net that a guess helped to make has a name
 ending in "?", and the pins only a guess puts on it carry it in colour. A part
 without a confirmed number shows a Verify field.
 """
@@ -17,6 +18,7 @@ from .image.reading import FIELD, G, _kind
 from .pdf.project import out_dir, write_project
 from .pdf.reader import Page, Stroke, Text
 from .pdf.recognise import Circuit, NetName, Part, Pin
+from .rails import rail
 
 GUESS = (204, 102, 0)         # the colour of whatever is not confirmed
 CHAR = 0.95                   # width of a character, grid steps (one step is 1.27 mm in KiCad)
@@ -25,6 +27,8 @@ GAP = 3                       # between parts, grid steps
 PAD = 3                       # between a function's frame and its parts
 TITLE = 4                     # room for the frame's title
 LEGEND = 6                    # room for the note at the top of the sheet
+FLAGS = 10                    # room for the row of supplies and their flags under it
+SYMBOL = 3                    # a power symbol and the gap to its name, grid steps
 OTHER = "Other parts"
 REF = re.compile(r"[A-Za-z_]+\d+[A-Z]?")
 NOTE = ('Drawn from a board model. In this colour: connections guessed from photos (net names ending in "?") '
@@ -123,6 +127,35 @@ def _text(text: str, x: float, y: float, paint=None, size: float = 1.0) -> Text:
     return Text(text, x * G, y * G, 0, FIELD * size, len(text) * CHAR * size * G, paint=paint)
 
 
+def _supply(name: str, x: float, y: float, way: tuple[int, int], paint=None) -> NetName:
+    """A power symbol with its pin at (x, y), drawn along `way` as KiCad's: an arrow for a supply, a triangle for ground."""
+    dx, dy = way
+
+    def at(along: float, across: float) -> tuple[float, float]:
+        return (x + dx * along - dy * across) * G, (y + dy * along + dx * across) * G
+
+    if rail(name) == "down":
+        art = [Stroke([at(0, 0), at(1, 0), at(1, 1), at(2, 0), at(1, -1), at(1, 0)], 0.15)]
+    else:
+        art = [Stroke([at(0, 0), at(2, 0)], 0.15), Stroke([at(1, -0.6), at(2, 0), at(1, 0.6)], 0.15)]
+    long = len(name) * CHAR
+    if dx:
+        text = _text(name, x + SYMBOL - 0.5 if dx > 0 else x - SYMBOL + 0.5 - long, y + 0.4, paint)
+    else:
+        text = _text(name, x - long / 2, y + (3.4 if dy > 0 else -2.5), paint)
+    return NetName(name, (x * G, y * G), "power", art=art, text=text)
+
+
+def _supply_row(names: list[str], y: int) -> list[NetName]:
+    """Each supply once more on its own, where its PWR_FLAG goes: KiCad's rule check wants to know it is fed."""
+    out, x = [], 0
+    for name in names:
+        room = max(10, math.ceil(len(name) * CHAR)) + 2  # the flag's own name is that long
+        out.append(_supply(name, x + room // 2, y, (0, 1 if rail(name) == "down" else -1)))
+        x += room
+    return out
+
+
 class _Cell:
     """A part and the room it takes, in grid steps from its own corner."""
 
@@ -137,9 +170,12 @@ class _Cell:
 
         def width(texts) -> int:
             return max((math.ceil(len(t) * CHAR) for t in texts), default=0)
+
+        def reach(net: str) -> int:
+            return math.ceil(len(net) * CHAR) + (SYMBOL if rail(net) else 0)
         inner = [width(p.get("name") or "" for p in side) for side in self.sides]
         self.box_w = max(6, sum(inner) + 4)
-        outer = [width(label_of[k][0] for p in side if (k := f"{self.ref}.{p['pin']}") in label_of)
+        outer = [max((reach(label_of[k][0]) for p in side if (k := f"{self.ref}.{p['pin']}") in label_of), default=0)
                  for side in self.sides]
         self.left = (outer[0] + 1 if outer[0] else 0) + (self.lead if self.sides[0] else 0)
         right = (outer[1] + 1 if outer[1] else 0) + (self.lead if self.sides[1] else 0)
@@ -166,7 +202,10 @@ class _Cell:
                 at = ((edge + side * self.lead) * G, row)
                 part.pins.append(Pin(at=at, inner=(edge * G, row), number=pin["pin"], name=pin.get("name") or ""))
                 net = self.labels.get(f"{self.ref}.{pin['pin']}")
-                if net:
+                if net and rail(net[0]):
+                    names.append(_supply(net[0], edge + side * self.lead, y + k * PITCH, (side, 0),
+                                         GUESS if net[1] else None))
+                elif net:
                     text = _text(net[0], 0, 0, GUESS if net[1] else None)
                     names.append(NetName(net[0], at, "label", angle=180 if side < 0 else 0, text=text))
                 elif pin.get("no_connect"):
@@ -205,8 +244,13 @@ def to_circuit(model: dict, planned: dict, group_by_function: bool = True) -> Ci
     sizes = [(max(w, math.ceil(len(f) * CHAR * 2)) + 2 * pad, h + 2 * pad + title) for f, (_, w, h) in inner.items()]
     corners, width, height = _pack(sizes, GAP)
     out = Circuit(Page(1, 0, 0), G)
+    supplies = sorted({n["name"] for n in planned["nets"] if rail(n["name"])}, key=_natural)
+    out.names += _supply_row(supplies, LEGEND + 4)
+    top = LEGEND + (FLAGS if supplies else 0)
+    if supplies:
+        width = max(width, math.ceil(max(t.x + t.length for n in out.names if (t := n.text)) / G) + 5)
     for (function, cells), (bx, by), (w, h) in zip(blocks.items(), corners, sizes):
-        by += LEGEND
+        by += top
         if group_by_function:
             out.graphics.append(Stroke([(bx * G, by * G), ((bx + w) * G, by * G), ((bx + w) * G, (by + h) * G),
                                         (bx * G, (by + h) * G), (bx * G, by * G)], 0.15))
@@ -217,7 +261,7 @@ def to_circuit(model: dict, planned: dict, group_by_function: bool = True) -> Ci
                 out.warnings.append({"kind": "no_pins", "ref": cell.ref})
     note = _text(NOTE, 0, 2, GUESS)
     out.notes.append(note)
-    out.page = Page(1, max(width * G, note.length), (height + LEGEND) * G)
+    out.page = Page(1, max(width * G, note.length), (height + top) * G)
     return out
 
 
@@ -254,6 +298,7 @@ def generate(install, path: str, output_dir: str | None = None, project_name: st
         "limits": [
             "Only the parts, pins and connections in the model are drawn: a pin nobody recorded is missing.",
             'A net name ending in "?" holds at least one guess; its guessed pins have a coloured label.',
+            "Supplies and grounds are power symbols; a PWR_FLAG on each only tells KiCad that the board feeds it.",
             "Symbols are plain boxes and no footprints are assigned.",
         ],
     }

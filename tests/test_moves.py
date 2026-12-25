@@ -130,6 +130,38 @@ def test_rotate_keeps_fields_readable(install, index, tmp_path):
     assert float(sexpr.values(_symbol(path, "R1"), "at")[2]) == 90
 
 
+def _label_reads(node):
+    """The way a label's text runs from its anchor, as KiCad draws it.
+
+    KiCad keeps text upright: 180 is drawn like 0 and 270 like 90, and the
+    justification alone says to which side of the anchor it runs.
+    """
+    angle = float(sexpr.values(node, "at")[2]) % 180
+    justify = [str(j) for j in sexpr.values(sexpr.child(node, "effects"), "justify")]
+    side = -1 if "right" in justify else 1
+    return (0, -side) if angle == 90 else (side, 0)
+
+
+@pytest.mark.parametrize("spec", [
+    {"angle": 90}, {"angle": 180}, {"angle": 270}, {"mirror": "x"}, {"angle": 90, "mirror": "y"},
+])
+def test_labels_on_a_turned_part_read_away_from_it(install, index, tmp_path, spec):
+    path = blank(install, tmp_path / "l.kicad_sch")
+    place(index, path, "R1", A, assignments={"1": "TOP", "2": "FOOT"})
+    place(index, path, "R2", C, assignments={"1": "TOP", "2": "FOOT"})
+
+    res = moves.move_and_verify(install, index, path, [{"reference": "R1", "by": [0, 0], **spec}])
+
+    assert res["written"], res
+    tree = sexpr.parse(path.read_text(encoding="utf-8"))
+    near = [n for n in sexpr.children(tree, "label") if abs(float(sexpr.values(n, "at")[0]) - A[0]) < 12]
+    assert len(near) == 2
+    for label in near:
+        x, y = (float(v) for v in sexpr.values(label, "at")[:2])
+        away = (1 if x > A[0] else -1, 0) if y == A[1] else (0, 1 if y > A[1] else -1)
+        assert _label_reads(label) == away, sexpr.dumps(label)
+
+
 def test_landing_on_other_net_is_refused(install, index, bus):
     place(index, bus, "R4", (127.0, 50.8))
     before = bus.read_bytes()

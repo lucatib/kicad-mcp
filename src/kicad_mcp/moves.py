@@ -268,6 +268,29 @@ def _move_fields(symbol, f, turn: float) -> None:
         _set_at(prop, p, 90 if round(old + turn) % 180 == 90 else 0)
 
 
+def _turn_label(node, f, p) -> None:
+    """Carry a label with its part, so its text still runs the same way from the pin.
+
+    KiCad keeps text upright: 180 is drawn like 0 and 270 like 90, and the
+    justification says to which side of the anchor it runs, so both change.
+    """
+    at = sexpr.values(node, "at")
+    upright = round(float(at[2]) if len(at) > 2 else 0.0) % 180 == 90
+    effects = sexpr.child(node, "effects")
+    justify = sexpr.child(effects, "justify") if effects is not None else None
+    side = -1 if justify is not None and "right" in map(str, justify[1:]) else 1
+    q = f(p)
+    end = f((p[0], p[1] - side) if upright else (p[0] + side, p[1]))
+    angle, (across, _) = LABEL_SIDE[(round(end[0] - q[0]), round(end[1] - q[1]))]
+    _set_at(node, q, angle)
+    if effects is None:
+        return
+    if justify is None:
+        justify = sexpr.make("justify")
+        effects.append(justify)
+    justify[1:] = [sexpr.Sym(across), *(j for j in justify[1:] if str(j) not in ("left", "right"))]
+
+
 def _body_box(index, embedded, symbol):
     placed = _placed_unit(index, embedded, symbol)
     definition = embedded.get(str(sexpr.value(symbol, "lib_id", "")))
@@ -365,11 +388,12 @@ def apply_moves(editor, index, geom: SheetGeometry, plan: Plan, moves: list[Move
         f, turn = nearest(p)
         if kind in ("junction", "no_connect"):
             _set_at(node, f(p))
-        else:  # labels and power symbols turn with the part
+        elif kind != "symbol":  # labels
+            _turn_label(node, f, p)
+        else:  # power symbols turn with the part
             angle = (float(at[2]) if len(at) > 2 else 0.0) + turn
             _set_at(node, f(p), round(angle) % 360)
-            if kind == "symbol":
-                _move_fields(node, f, turn)
+            _move_fields(node, f, turn)
     editor.tree[:] = [n for n in editor.tree if id(n) not in removed]
     plan.new_pins = new_pins
     return {"moved": [{"reference": new.reference, "unit": new.unit, "at": [new.x, new.y], "angle": new.angle}

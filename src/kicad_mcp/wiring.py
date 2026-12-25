@@ -21,6 +21,8 @@ only leave the sheet as good as it was:
 
 from __future__ import annotations
 
+import math
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -33,6 +35,8 @@ from .router import Cell, Dir, Grid, route_islands, route_tree, segments
 from .symbols import SymbolIndex
 
 Point = tuple[float, float]
+
+TEXT_WIDTH = 1.2  # of a character of 1.27 mm text
 
 
 @dataclass
@@ -94,35 +98,40 @@ def route_nets(
     for net in sorted(candidates, key=lambda n: (len(n.pins), n.name)):
         if net.wires:
             _route_drawn(editor, index, net, max_length, bend_cost, result)
-            continue
-        grid = _grid(editor, index, net)
-        cells = {_cell(p): d for p, d in net.pins.values()}
-        edges = route_tree(grid, list(cells), cells, bend_cost)
-        if edges is None:
-            result["unrouted"].append({
-                "net": net.name, "reason": "no clear path between its pins; labels kept",
-            })
-            continue
-        runs, junctions = segments(edges)
-        length = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in runs) * GRID
-        if max_length is not None and length > max_length:
-            result["unrouted"].append({
-                "net": net.name,
-                "reason": f"route would be {length:.1f} mm, over max_length {max_length:g}; labels kept",
-            })
-            continue
-        spot = _label_spot(runs, junctions, grid, set(cells))
-        if spot is None:
-            result["unrouted"].append({
-                "net": net.name, "reason": "no free spot on the new wire for its name label; labels kept",
-            })
-            continue
-        _apply(editor, net, runs, junctions, spot)
-        result["routed"].append({
-            "net": net.name, "pins": len(cells), "wires": len(runs),
-            "junctions": len(junctions), "length_mm": round(length, 2),
-        })
+        else:
+            route_labelled(editor, index, net, max_length, bend_cost, result)
     return result
+
+
+def route_labelled(editor, index, net: _Net, max_length, bend_cost, result) -> None:
+    """Wire `net.pins`, joined so far by `net.labels`, as one tree with the name on it."""
+    grid = _grid(editor, index, net)
+    cells = {_cell(p): d for p, d in net.pins.values()}
+    edges = route_tree(grid, list(cells), cells, bend_cost)
+    if edges is None:
+        result["unrouted"].append({
+            "net": net.name, "reason": "no clear path between its pins; labels kept",
+        })
+        return
+    runs, junctions = segments(edges)
+    length = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in runs) * GRID
+    if max_length is not None and length > max_length:
+        result["unrouted"].append({
+            "net": net.name,
+            "reason": f"route would be {length:.1f} mm, over max_length {max_length:g}; labels kept",
+        })
+        return
+    spot = _label_spot(runs, junctions, grid, set(cells), net.name)
+    if spot is None:
+        result["unrouted"].append({
+            "net": net.name, "reason": "no free spot on the new wire for its name label; labels kept",
+        })
+        return
+    _apply(editor, net, runs, junctions, spot)
+    result["routed"].append({
+        "net": net.name, "pins": len(cells), "wires": len(runs),
+        "junctions": len(junctions), "length_mm": round(length, 2),
+    })
 
 
 def _route_drawn(editor, index, net: _Net, max_length, bend_cost, result) -> None:
@@ -195,13 +204,17 @@ def begin_checks(install, path: Path, original_text: str) -> verify.Project:
 
 
 def verify_and_write(install, path: Path, editor: SchematicEditor, original_text: str,
-                     result: dict, dry_run: bool, project: verify.Project | None = None) -> dict:
+                     result: dict, dry_run: bool, project: verify.Project | None = None,
+                     same_pin_names: bool = True, renamed: dict[str, str] | None = None) -> dict:
     """Prove an edited sheet with kicad-cli, then write it -- or write nothing.
 
     Both versions are checked the same way, on the whole project the sheet
     belongs to (verify.Project): the netlist must be identical and ERC must
     report no more violations. Only then -- and never with `dry_run` -- is
     the original replaced, and only if nobody changed it on disk meanwhile.
+    KiCad names a net without a label after a pin of it: with `same_pin_names`
+    False, for an edit that gives pins other names, such nets compare by their pins.
+    `renamed` maps the names the edit changes on purpose, local name to new net name.
     """
     path = Path(path)
     result.setdefault("schematic", str(path))
@@ -213,7 +226,12 @@ def verify_and_write(install, path: Path, editor: SchematicEditor, original_text
     erc = {"before": before[1].result(), "after": after[1].result()}
     result["erc_violations"] = erc
 
-    changed = _connectivity_diff(net_before, net_after)
+    if renamed:
+        kept = {n["name"] for n in net_after["nets"]}
+        net_before = {**net_before, "nets": [
+            n if n["name"] in kept else {**n, "name": renamed.get(n["name"].rsplit("/", 1)[-1], n["name"])}
+            for n in net_before["nets"]]}
+    changed = _connectivity_diff(net_before, net_after, same_pin_names)
     if changed:
         result["verification"] = "failed: connectivity would change"
         result["changed_nets"] = changed[:20]
@@ -317,7 +335,7 @@ def redraw_nets(editor: SchematicEditor, index: SymbolIndex, netlist: dict, nets
             continue
         spot = None
         if not named and local:
-            spot = _label_spot(runs, joints, grid, set(cells))
+            spot = _label_spot(runs, joints, grid, set(cells), net.name)
             if spot is None:
                 result["unrouted"].append({"net": asked, "reason": "no free spot for its name label; left as drawn"})
                 continue
@@ -628,6 +646,27 @@ def _hidden(prop) -> bool:
     return any(hides(n) for n in prop) or any(hides(n) for n in effects)
 
 
+def drawn_way(placed: PlacedSymbol, upright: bool) -> tuple[int, int]:
+    """Which way left-justified text of a field runs on the sheet: KiCad turns it with the part."""
+    a = math.radians(placed.angle)
+    x, y = (0.0, 1.0) if upright else (1.0, 0.0)  # library frame, y up
+    x, y = x * math.cos(a) - y * math.sin(a), x * math.sin(a) + y * math.cos(a)
+    dx, dy = placed._mirrored(x, -y)
+    return round(dx), round(dy)
+
+
+def field_box(placed: PlacedSymbol, prop) -> tuple[float, float, float, float]:
+    """The room a field's text takes on the sheet, from its justification: centred without one."""
+    at = [float(v) for v in sexpr.values(prop, "at")]
+    dx, dy = drawn_way(placed, upright=len(at) > 2 and round(at[2]) % 180 == 90)
+    words = {str(j) for j in sexpr.values(sexpr.child(prop, "effects") or [], "justify")}
+    long = len(str(prop[2])) * TEXT_WIDTH
+    back = 0.0 if "left" in words else long if "right" in words else long / 2
+    ends = [(at[0] + dx * k, at[1] + dy * k) for k in (-back, long - back)]
+    x0, y0, x1, y1 = _bounds(ends)
+    return (x0, y0 - 1.27, x1, y1 + 1.27) if dx else (x0 - 1.27, y0, x1 + 1.27, y1)
+
+
 def _static_signature(editor: SchematicEditor) -> tuple:
     """What the fixed layer of the grid depends on: symbols, their fields, texts, sheets."""
     sig: list = [editor.page_size(), id(sexpr.child(editor.tree, "lib_symbols"))]
@@ -699,8 +738,7 @@ def _static_layer(editor: SchematicEditor, index: SymbolIndex) -> tuple[Grid, se
         for prop in sexpr.children(symbol, "property"):
             p_at = sexpr.values(prop, "at")
             if p_at and not _hidden(prop):
-                box = _text_box(float(p_at[0]) - len(str(prop[2])) * 0.635, float(p_at[1]), 0.0, str(prop[2]))
-                _fill(grid, box, grid.soften)
+                _fill(grid, field_box(placed, prop), grid.soften)
 
     for text in sexpr.children(editor.tree, "text"):
         at = sexpr.values(text, "at")
@@ -793,20 +831,35 @@ def _apply(editor: SchematicEditor, net: _Net, runs, junctions, spot: tuple[Cell
         builder.add_junction(_mm(j))
     if spot is not None:
         anchor, angle = spot
-        builder.add_label(net.name, _mm(anchor), angle, ["left", "bottom"])
+        builder.add_label(net.name, _mm(anchor), angle, ["right" if angle == 180 else "left", "bottom"])
     editor._merge(builder)
 
 
-def _label_spot(runs, junctions, grid: Grid, pins: set[Cell]) -> tuple[Cell, float] | None:
+def _label_spot(runs, junctions, grid: Grid, pins: set[Cell], text: str = "") -> tuple[Cell, float] | None:
     """Where the one kept label goes: on this net's wire, touching nothing else.
 
     A label joins every wire under its anchor, so a spot where the new route
     crosses another net's wire would short the two -- the reason this is not
     simply "the middle of the longest run". Pins and junctions are avoided
     too, for legibility. Horizontal runs first, longest first, so the name
-    reads along the wire.
+    reads along the wire. Of these the first where `text` covers no part, wire
+    or other text, if there is one.
     """
     taken = pins | set(junctions)
+    things = grid.blocked | grid.soft
+    drawn = things | grid.horizontal | grid.vertical | grid.forbidden
+    for a, b in runs:
+        drawn |= {(x, y) for x in range(min(a[0], b[0]), max(a[0], b[0]) + 1)
+                  for y in range(min(a[1], b[1]), max(a[1], b[1]) + 1)}
+    reach = math.ceil(len(text) * TEXT_WIDTH / GRID)
+    first = None
+
+    def clear(c: Cell, dx: int, dy: int) -> bool:
+        """Whether text from `c` along (dx, dy) runs into nothing, on its own line and the one it stands beside."""
+        side = (0, -1) if dx else (-1, 0)
+        way = [(c[0] + dx * n, c[1] + dy * n) for n in range(1, reach + 1)]
+        return not any(p in things or (p[0] + side[0], p[1] + side[1]) in drawn for p in way)
+
     ordered = sorted(
         runs,
         key=lambda r: (r[0][1] != r[1][1], -(abs(r[0][0] - r[1][0]) + abs(r[0][1] - r[1][1]))),
@@ -818,8 +871,17 @@ def _label_spot(runs, junctions, grid: Grid, pins: set[Cell]) -> tuple[Cell, flo
             c = (a[0] + step[0] * k, a[1] + step[1] * k)
             if c in taken or c in grid.horizontal or c in grid.vertical or c in grid.forbidden:
                 continue
-            return c, (0.0 if a[1] == b[1] else 90.0)
-    return None
+            level = a[1] == b[1]
+            first = first or (c, 0.0 if level else 90.0)
+            # The text stands on the wire, one row above it or one column left of it;
+            # beside an upright wire too short for it, it may read level, on either side.
+            if not level and clear(c, 0, -1):
+                return c, 90.0
+            if clear(c, 1, 0):
+                return c, 0.0
+            if not level and clear(c, -1, 0):
+                return c, 180.0
+    return first
 
 
 # --- small helpers -------------------------------------------------------
@@ -839,15 +901,22 @@ def _erc_count(install, path: Path) -> int:
     return kcli.erc_violation_count(install, path)
 
 
-def _connectivity(netlist: dict) -> dict[str, frozenset]:
-    return {
-        n["name"]: frozenset((x["reference"], x["pin"]) for x in n["nodes"])
-        for n in netlist["nets"]
-    }
+_PIN_NAMED = re.compile(r"(unconnected|Net)-\(")
 
 
-def _connectivity_diff(before: dict, after: dict) -> list[str]:
-    a, b = _connectivity(before), _connectivity(after)
+def _connectivity(netlist: dict, same_pin_names: bool = True) -> dict[str, frozenset]:
+    out = {}
+    for n in netlist["nets"]:
+        nodes = frozenset((x["reference"], x["pin"]) for x in n["nodes"])
+        name = n["name"]
+        if not same_pin_names and nodes and _PIN_NAMED.match(name):
+            name = "net of {}.{}".format(*min(nodes))
+        out[name] = nodes
+    return out
+
+
+def _connectivity_diff(before: dict, after: dict, same_pin_names: bool = True) -> list[str]:
+    a, b = _connectivity(before, same_pin_names), _connectivity(after, same_pin_names)
     return sorted(name for name in set(a) | set(b) if a.get(name) != b.get(name))
 
 

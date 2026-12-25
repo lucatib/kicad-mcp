@@ -307,6 +307,17 @@ def _park(pcbnew, board, fresh: list) -> None:
         row = max(row, y1 - y0)
 
 
+def _follow_renames(pcb, went: dict[str, set[str]]) -> dict[str, str]:
+    """Copper of a net whose pads all moved to one new net goes with them; returns old name -> new."""
+    left = {str(pad.GetNetname()) for fp in pcb.GetFootprints() for pad in fp.Pads()}
+    renamed = {old: next(iter(new)) for old, new in went.items()
+               if old and len(new) == 1 and old not in new and "" not in new and old not in left}
+    for item in [*pcb.GetTracks(), *pcb.Zones()]:
+        if new := renamed.get(str(item.GetNetname())):
+            item.SetNet(pcb.FindNet(new))
+    return renamed
+
+
 def update_from_schematic(install, schematic: str | Path, board: str | Path | None = None) -> dict:
     """Bring a board in line with a schematic: its parts as footprints, its nets on their pads.
 
@@ -315,7 +326,8 @@ def update_from_schematic(install, schematic: str | Path, board: str | Path | No
     field changed gets the new footprint where the old one stood. New
     footprints are parked in rows below the board. Footprints with no symbol
     behind them (mounting holes, logos) are left alone; ones whose symbol is
-    gone are removed. Tracks stay as they are.
+    gone are removed. Tracks stay where they are; where a net only changed its
+    name, its tracks, vias and zones take the new one.
     """
     sch = Path(schematic)
     if not sch.is_file() or sch.suffix != ".kicad_sch":
@@ -339,6 +351,7 @@ def update_from_schematic(install, schematic: str | Path, board: str | Path | No
         report = {"added": [], "replaced": [], "updated": [], "removed": [],
                   "without_footprint": [], "unresolved": []}
         fresh, kept = [], set()
+        went: dict[str, set[str]] = {}  # net -> the nets its pads are on now
         for part in parts:
             ref = part["reference"]
             if not part["on_board"]:
@@ -380,6 +393,7 @@ def update_from_schematic(install, schematic: str | Path, board: str | Path | No
             for pad in fp.Pads():
                 pin = pins.get((ref, str(pad.GetNumber())))
                 name = pin["net"] if pin else ""
+                went.setdefault(str(pad.GetNetname()), set()).add(name)
                 if str(pad.GetNetname()) != name:
                     changed = True
                     if name:
@@ -401,6 +415,7 @@ def update_from_schematic(install, schematic: str | Path, board: str | Path | No
                 report["removed"].append(str(fp.GetReference()))
                 pcb.Delete(fp)
         _park(pcbnew, pcb, fresh)
+        report["renamed_nets"] = _follow_renames(pcb, went)
         _save(pcbnew, pcb, target)
         nets = sorted({str(pad.GetNetname()) for fp in pcb.GetFootprints() for pad in fp.Pads() if pad.GetNetname()})
 

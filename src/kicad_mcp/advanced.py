@@ -91,12 +91,38 @@ def register(s):
 
     @tool(s.EDIT)
     def auto_layout_schematic(path: str, columns: int = 4, spacing_mm: float = 45,
-                              apply: bool = False, mode: str = "grid") -> dict:
-        """Arrange one sheet in grid or functional mode (power stages left to right). KiCad verifies connectivity and ERC before save."""
+                              apply: bool = False, mode: str = "grid",
+                              blocks: list[dict] | None = None) -> dict:
+        """Arrange one sheet. KiCad verifies connectivity and ERC before save; without `apply` it only previews.
+
+        mode "rails" is the one for reading a circuit: stage by stage, parts to a supply upright above
+        their stage, parts to ground upright below it, where their pins allow; signal parts in line
+        between them. Supplies and grounds named by labels become power symbols: a bare voltage takes
+        the library's name, 5V becoming net +5V (`power_symbols` lists them; run
+        update_board_from_schematic after). It redraws the wiring and any frames, and ignores columns
+        and spacing_mm.
+        With `blocks` (rails only), [{"title": "Power supply", "parts": ["U2", "C9", "EC*"]}, ...],
+        the sheet is split into titled frames, tiling it left to right and top to bottom in the order given: name one
+        block per function (connector, MCU, bus, supply, each output...), from explain_circuit.
+        Nets inside a block are wired, nets between blocks stay names. A later block wins a part
+        two name; parts no block names go into "Other parts". Frames that held parts are replaced.
+        "functional" lines power stages up left to right, "grid" only orders parts by shared nets.
+        """
         if columns < 1 or not math.isfinite(spacing_mm) or spacing_mm <= 0:
             raise ToolInputError("Positive column count and spacing required.")
-        if mode not in ("grid", "functional"):
-            raise ToolInputError("Choose grid or functional mode.")
+        if mode not in ("grid", "functional", "rails"):
+            raise ToolInputError("Choose rails, functional or grid mode.")
+        if blocks is not None and mode != "rails":
+            raise ToolInputError('blocks needs mode="rails".')
+        if mode == "rails":
+            from . import rails
+            with s.SCHEMATIC_EDIT_LOCK:
+                check = rails.layout_and_verify(s.install(), s.symbol_index(s._project_dir_of(path, None)),
+                                                path, dry_run=not apply, blocks=blocks)
+            result = dict(moves=check.pop("moves"), verification=check, applied=bool(check.get("written")))
+            if not check.get("verification", "").startswith("passed"):
+                result["reason"] = check.get("verification") or check.get("message")
+            return result
         data = circuit(path)
         symbols = [sym for sym in s.Schematic.load(path).symbols() if not sym.reference.startswith("#")]
         if not symbols:

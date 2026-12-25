@@ -60,6 +60,45 @@ do not fit, adjust `columns` or the paper size. Check `applied`, `reason` and
 `verification`. A changed netlist or an increased ERC count prevents saving.
 Previewing a valid arrangement also leaves the sheet unchanged.
 
+To make a sheet read as a circuit use `mode="rails"`. It works stage by stage
+(parts joined by signal nets, cut at connectors and large ICs): signal parts in
+line, parts to a supply upright above them with the supply pin on top, parts to
+ground upright below with ground at the foot, decoupling upright on its own.
+A part whose pins do not allow it keeps its angle. Each stage is wired again,
+names stay where stages meet, and frames are redrawn round the same parts (no
+stage joins two frames). Neighbouring pins of a part on one supply share a symbol.
+`columns` and `spacing_mm` do not apply. `change_symbols` draws parts with other library
+symbols and lays the sheet out the same way. Sheets with buses or sub-sheets are refused.
+
+A large sheet reads best split into titled blocks, one per function:
+
+```json
+"blocks": [
+  {"title": "Connector", "parts": ["J4"]},
+  {"title": "MCU", "parts": ["U1", "X1", "C[2-8]"]},
+  {"title": "12 V outputs", "parts": ["Q1[356]", "U[578]", "R7?", "R8?", "D1[567]", "C2[456]"]}
+]
+```
+
+`parts` takes references and globs; a later block wins a part two name, the
+parts no block names go into "Other parts", and a pattern matching nothing or a
+block without a title is refused. Each block is laid out by the rules above, so
+a net inside it is wired and a net between blocks stays a name. Stages with the
+same transistors and ICs stand in one column, lone two-pin parts in rows. The
+frames tile the sheet left to right and top to bottom in the order given, each
+wide enough for its title; the frames that held parts and their titles are
+replaced, so it can be run again. A note inside a replaced frame stays by the
+parts it was by, other notes go above or below the frames. PWR_FLAGs go in the
+block using most of the supplies they mark.
+
+Supplies and grounds are drawn as power symbols, never as labels. A bare voltage
+takes the library's name (`5V` becomes net `+5V`), any other supply keeps its own
+(`12V_IN`, on the +12V symbol). A supply no output feeds gets a PWR_FLAG, all of
+them in one row. `power_symbols` lists the new names: run
+`update_board_from_schematic` and the pads, tracks and zones take them. Where a
+power symbol would join nets of other sheets the labels stay, and
+`supplies_left_as_names` says so.
+
 The default is `mode="grid"`. Preview a supply sheet with
 `auto_layout_schematic(path, mode="functional")`. Repeat with `apply=True`
 after reviewing the moves and verification. Connected groups ignore common

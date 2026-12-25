@@ -92,11 +92,21 @@ def circuit(path, **kw):
 def test_guessed_pins_carry_a_coloured_label_and_measured_ones_a_plain_one(path):
     c = circuit(path)
     at = {pin.at: f"{p.ref}.{pin.number}" for p in c.parts for pin in p.pins}
-    paint = {at[n.at]: n.text.paint for n in c.names}
+    paint = {at[n.at]: n.text.paint for n in c.names if n.at in at}
     assert paint["R1.2"] == ORANGE and paint["U2.20"] == ORANGE
     assert paint["U1.6"] is None and paint["U1.7"] is None
     assert [at[p] for p in c.no_connects] == ["U1.5"]
     assert "U2.9" not in paint  # nothing is known about it: left open
+
+
+def test_a_supply_is_a_power_symbol_and_a_signal_a_label(path):
+    board_model.update(str(path), {"pins": [{"ref": "U1", "pin": "3", "net": "5V"}]})
+    kinds = {}
+    for n in circuit(path).names:
+        kinds.setdefault(n.name, []).append(n.kind)
+    # On each pin, and once more where the supply's flag goes.
+    assert kinds["5V"] == ["power"] * 2 and kinds["GND"] == ["power"] * 3
+    assert set(kinds["CANH"]) == {"label"}
 
 
 def test_parts_without_a_confirmed_number_ask_to_be_verified(path):
@@ -121,7 +131,10 @@ def _boxes(c):
         for q in p.pins:
             n = names.get(q.at)
             if n:
-                xs.append(q.at[0] + (-1 if n.angle == 180 else 1) * n.text.length)
+                if n.kind == "power":
+                    xs += [n.text.box[0], n.text.box[2]]
+                else:
+                    xs.append(q.at[0] + (-1 if n.angle == 180 else 1) * n.text.length)
         yield p.ref, (min(xs), min(ys), max(xs), max(ys))
 
 

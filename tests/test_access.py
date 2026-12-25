@@ -14,9 +14,9 @@ from kicad_mcp.errors import NotConnectedError
 
 @pytest.fixture(autouse=True)
 def _reset_policy():
-    saved = (access.POLICY.script, list(access.POLICY.roots), access.POLICY.require_live_placement)
+    saved = dict(vars(access.POLICY))  # every field: one left on "http" fails later tests in this process
     yield
-    access.POLICY.script, access.POLICY.roots, access.POLICY.require_live_placement = saved
+    vars(access.POLICY).update(saved)
 
 
 def tool(path=None, output=None, sources=None, old=None, parent=None, file=None, name=None):

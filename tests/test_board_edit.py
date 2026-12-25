@@ -47,6 +47,34 @@ def test_sync_keeps_new_footprints_and_their_placement(tmp_path):
     assert fp.GetOrientationDegrees() == 90
 
 
+def test_copper_follows_a_net_that_only_changed_its_name(tmp_path):
+    (tmp_path / "test.kicad_pro").write_text("{}")
+    install = find_install()
+    sch, index = tmp_path / "test.kicad_sch", SymbolIndex(install, tmp_path)
+    generate_pinout_schematic(index, sch, "Converter_ACDC:HLK-PM01", {"3": "OUT_A", "4": "OUT_B"})
+    first = board_edit.update_from_schematic(install, sch)
+    pcbnew = pcb_file._pcbnew()
+    board = pcbnew.LoadBoard(first["board"])
+    pads = {p.GetNumber(): str(p.GetNetname()) for fp in board.GetFootprints() for p in fp.Pads()}
+    for pin in ("3", "4"):
+        zone = pcbnew.ZONE(board)
+        zone.SetLayer(pcbnew.F_Cu)
+        zone.SetZoneName(pin)
+        zone.SetNet(board.FindNet(pads[pin]))
+        for x, y in ((0, 0), (10, 0), (10, 10)):
+            zone.AppendCorner(pcbnew.VECTOR2I_MM(x, y), -1)
+        board.Add(zone)
+    board.Save(first["board"])
+    sch.write_text(sch.read_text(encoding="utf-8").replace("OUT_A", "OUT_NEW"), encoding="utf-8")
+
+    second = board_edit.update_from_schematic(install, sch)
+
+    assert second["renamed_nets"] == {pads["3"]: pads["3"].replace("OUT_A", "OUT_NEW")}
+    board = pcbnew.LoadBoard(first["board"])
+    assert {str(z.GetZoneName()): str(z.GetNetname()) for z in board.Zones()} == {
+        "3": pads["3"].replace("OUT_A", "OUT_NEW"), "4": pads["4"]}
+
+
 def test_net_classes_keep_other_classes_patterns(tmp_path):
     (tmp_path / "test.kicad_pro").write_text("{}")
     pcbnew = pcb_file._pcbnew()

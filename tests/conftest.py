@@ -39,8 +39,8 @@ if os.name == "nt":
 
 #: The stock libraries the tests' sheets and boards use. A part from a library
 #: missing here gets a "library not found" warning from ERC or DRC.
-SYMBOL_LIBS = ("Connector_Generic", "Converter_ACDC", "Device", "Diode", "RF_Module", "Regulator_Linear",
-               "Simulation_SPICE", "Switch", "Valve", "power")
+SYMBOL_LIBS = ("Connector", "Connector_Generic", "Converter_ACDC", "Device", "Diode", "RF_Module", "Regulator_Linear",
+               "Simulation_SPICE", "Switch", "Transistor_BJT", "Transistor_FET", "Valve", "power")
 FOOTPRINT_LIBS = ("Capacitor_SMD", "Capacitor_THT", "Connector_PinHeader_2.54mm", "Converter_ACDC", "Diode_SMD",
                   "Diode_THT", "LED_SMD", "Package_QFP", "Package_SO", "Package_TO_SOT_SMD", "Potentiometer_THT",
                   "RF_Module", "Resistor_SMD", "Resistor_THT", "TerminalBlock_Phoenix", "Valve")

@@ -63,13 +63,13 @@ Tools for each step: [Schematic](#schematics) ([import](#import),
 
 ## Tools
 
-**175 tools in 12 categories.** Each category links to its tools
+**176 tools in 12 categories.** Each category links to its tools
 below. `search_tools` searches them from the client.
 
 | Category | Tools | Groups |
 |---|---:|---|
 | [Projects and environment](#projects-and-environment) | 16 | Environment (6), Projects (4), Checkpoints and revisions (6) |
-| [Schematics](#schematics) | 31 | Read and ask (9), Edit (12), Tidy the drawing (6), Circuit catalog (4) |
+| [Schematics](#schematics) | 32 | Read and ask (9), Edit (13), Tidy the drawing (6), Circuit catalog (4) |
 | [Circuit checks and simulation](#circuit-checks-and-simulation) | 8 | Rules and connections (5), Calculate and simulate (3) |
 | [Symbol and footprint libraries](#symbol-and-footprint-libraries) | 9 | Symbols (4), Footprints (3), Datasheets (2) |
 | [Boards](#boards) | 25 | Read (13), Outline, rules and graphics (6), Placement (4), Test points (2) |
@@ -146,6 +146,21 @@ After review, `add_catalog_block` adds a sheet to an existing project.
 Use `net_map` to connect selected ports to global labels. Other nets get unique
 names. Drafts use generic symbols. Check the returned net comparison, assign
 footprints and review ERC before layout.
+
+**Make a schematic readable**
+
+> Lay this sheet out in titled blocks: connector, MCU, CAN, power supply.
+
+```python
+auto_layout_schematic("amp.kicad_sch", mode="rails", apply=True, blocks=[
+    {"title": "Connector", "parts": ["J1"]},
+    {"title": "Power supply", "parts": ["U2", "C[1-4]"]},
+])  # parts in no block go to "Other parts"
+```
+
+Each block is a titled frame: supplies up, ground down, its own nets drawn as wires.
+KiCad checks that the netlist is unchanged before the file is saved.
+[More on the layout](https://github.com/lucatib/kicad-mcp/blob/main/docs/advanced-design.md).
 
 **Route a board and check it**
 
@@ -514,10 +529,10 @@ More: [Working on a design](https://github.com/lucatib/kicad-mcp/blob/main/docs/
 
 ### Schematics
 
-31 tools. Read, edit and tidy schematics and reuse circuits across projects.
+32 tools. Read, edit and tidy schematics and reuse circuits across projects.
 
 - **Read and ask (9):** `open_schematic`, `list_schematic_symbols`, `schematic_netlist`, `schematic_pin_map`, `find_parts`, `circuit_around`, `list_variants`, `explain_circuit`, `identify_circuit_blocks`
-- **Edit (12):** `add_symbol_to_schematic`, `add_hierarchical_sheet`, `annotate_schematic`, `label_pins`, `rename_labels`, `set_symbol_fields`, `mark_pins_unused`, `rewire_power_symbol`, `add_decoupling_capacitors`, `remove_symbols`, `disconnect_pins`, `edit_notes`
+- **Edit (13):** `add_symbol_to_schematic`, `change_symbols`, `add_hierarchical_sheet`, `annotate_schematic`, `label_pins`, `rename_labels`, `set_symbol_fields`, `mark_pins_unused`, `rewire_power_symbol`, `add_decoupling_capacitors`, `remove_symbols`, `disconnect_pins`, `edit_notes`
 - **Tidy the drawing (6):** `schematic_audit`, `redraw_nets`, `move_symbols`, `move_symbol_fields`, `route_nets`, `auto_layout_schematic`
 - **Circuit catalog (4):** `catalog_circuits`, `search_circuit_catalog`, `reuse_circuit_block`, `add_catalog_block`
 

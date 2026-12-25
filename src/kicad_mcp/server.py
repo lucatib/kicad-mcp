@@ -49,6 +49,7 @@ from .schematic import EDIT_LOCK as SCHEMATIC_EDIT_LOCK, Schematic, find_project
 from .session import SESSION, Session, translate
 from .symbols import SymbolIndex
 from . import pcb_view, sexpr, tidy, tidy_view, wiring
+from . import change as change_mod
 from . import moves as moves_mod
 
 mcp = MCPServer(
@@ -82,6 +83,11 @@ mcp = MCPServer(
         "footprint, 3D) with import_lcsc_part, and read_datasheet reads a part's "
         "datasheet (text, search, pages as pictures). Altium and OrCAD Capture designs convert with import_altium and import_orcad, binary Eagle schematics (Eagle 3 to 5) with import_eagle, NI Multisim ones with import_multisim; a schematic that exists only as a PDF (from any CAD program) with import_pdf, and one that exists only as a picture or scanned PDF with import_image or import_pdf_image. "
         "To tidy a drawn schematic sheet: schematic_audit, then redraw_nets or move_symbols. "
+        "To place its parts afresh use auto_layout_schematic with mode='rails': parts to a supply upright above their "
+        "stage, parts to ground upright below; follow the same rule when placing by hand. For a sheet with several "
+        "functions, pass it blocks (a title and its parts for each: connector, MCU, bus, supply, outputs), from "
+        "explain_circuit, so it comes out in titled frames. "
+        "Draw every supply and ground with a power symbol (power:+5V, power:+12V, power:GND), never as a net label. "
         "To finish a routed board: add_teardrops, tune_length. To see what changed between "
         "two revisions (files or git revisions) use diff_revisions. "
         "New projects start with create_project. "
@@ -2878,6 +2884,30 @@ def redraw_nets(
 @mcp.tool(annotations=EDIT)
 @schematic_edit
 @tool_result
+def change_symbols(
+    path: str,
+    changes: list[dict],
+    dry_run: bool = False,
+    project_dir: str | None = None,
+) -> dict:
+    """Draw placed parts with another library symbol: real resistors, capacitors and transistors for generic boxes.
+
+    `changes` is a list of {references: ["R*", "C7"], lib_id: "Device:R"}; references may
+    be globs, and the last change that names a part wins, so ["C*"] then ["C1"] sets C1 apart.
+    Each part keeps its reference, fields, footprint and link to the board. Pins pair by number:
+    check with get_symbol_pins that pin 1, 2, 3 mean the same on both. If the new pins sit
+    elsewhere, the whole sheet is laid out again as auto_layout_schematic(mode="rails") does, a
+    transistor turned so its supply pin is up or its ground pin down. Checked with kicad-cli
+    before writing (identical netlist, no new ERC violations), else nothing is written.
+    Parts of several units are refused.
+    """
+    return change_mod.change_and_verify(
+        install(), symbol_index(_project_dir_of(path, project_dir)), path, changes, dry_run=dry_run)
+
+
+@mcp.tool(annotations=EDIT)
+@schematic_edit
+@tool_result
 def move_symbols(
     path: str,
     moves: list[dict],
@@ -3138,7 +3168,9 @@ def update_board_from_schematic(schematic: str, board: str | None = None) -> dic
     every pad its net. Footprints already there keep their place (matched by
     symbol, then by reference); one whose Footprint field changed is swapped
     where it stood; ones whose symbol is gone are removed; new ones are parked
-    in rows below the board for place_footprints. Tracks are left as they are.
+    in rows below the board for place_footprints. Tracks are left where they are;
+    the copper of a net that was only renamed takes the new name (`renamed_nets`): refill
+    its zones with fill_zones.
 
     Returns the references added, replaced, updated and removed, plus
     `without_footprint` (empty Footprint field) and `unresolved` (the field
