@@ -341,7 +341,7 @@ flowchart LR
         prep ==> model("Board model<br>parts and connections")
         meter(["Multimeter<br>continuity table"]) ==> model
         model ==> left{{"What is left<br>to measure"}}
-        model <-.-|measure| left
+        left -.->|measure| model
         left ==> proj("KiCad project<br>guesses marked")
     end
     classDef src fill:#334155,stroke:#64748b,color:#e2e8f0,stroke-dasharray:4 3
