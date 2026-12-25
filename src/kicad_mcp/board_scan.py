@@ -113,6 +113,20 @@ def _pwa_endpoint(endpoint: str | None) -> str:
                          remedy="Configure MediaMTX as described in docs/undocumented-boards.md.")
 
 
+def _pwa_link(destination: str) -> str:
+    return f"{PWA_URL}#{urlencode({'whip': destination})}"
+
+
+def qr_png(text: str) -> bytes:
+    """A QR code to scan off the screen, with the white margin readers need."""
+    cv2, np = _cv()
+    code = cv2.QRCodeEncoder.create().encode(text)
+    dark = np.argwhere(code == 0)
+    (top, left), (bottom, right) = dark.min(axis=0), dark.max(axis=0)
+    code = cv2.copyMakeBorder(code[top:bottom + 1, left:right + 1], 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
+    return cv2.imencode(".png", cv2.resize(code, None, fx=10, fy=10, interpolation=cv2.INTER_NEAREST))[1].tobytes()
+
+
 def pwa_guide(destination: str = "https://<relay-host>:8889/pcb/whip",
               rtsp_port: int = 8554) -> dict:
     setup = guide()
@@ -125,10 +139,12 @@ def pwa_guide(destination: str = "https://<relay-host>:8889/pcb/whip",
     ]
     camera_url = PWA_URL
     if destination != "https://<relay-host>:8889/pcb/whip":
-        camera_url = f"{PWA_URL}#{urlencode({'whip': destination})}"
+        camera_url = _pwa_link(destination)
     setup["phone_app"] = [
         f"Open PWA Camera: {camera_url}",
-        "Press Publish. The HTTPS certificate must be trusted by the phone.",
+        "Press Scan QR and point the phone at the QR code start_board_scan shows: PWA Camera reads the address "
+        "and starts publishing.",
+        "It remembers the address: next time press Publish. The HTTPS certificate must be trusted by the phone.",
         "Wait for WebRTC connected and for board_scan_status to show streaming.",
     ]
     setup["stream_settings"] = [
@@ -807,11 +823,16 @@ def start(output_dir: str, local_address: str | None = None, port: int = 1935, d
         raise ToolInputError(f"Port {port} on {address} is in use by another program.",
                              remedy="Close that program or pass another port.")
     if source == "pwa":
+        qr = session.folder / "pwa-camera-qr.png"
+        _write_atomic(qr, qr_png(_pwa_link(session.destination)))
         return {"session_id": session.id, "state": session.state, "source": source,
+                "qr_code": str(qr), "qr_code_on_screen": notify.show_picture(qr),
+                "tell_the_operator": f"In PWA Camera ({PWA_URL}) press Scan QR and point the phone at the QR code "
+                                     f"in {qr}. Show them the picture.",
                 "destination": session.destination, "phone_app_url": PWA_URL,
                 "rtsp_url": f"rtsp://127.0.0.1:{rtsp_port}/{PWA_PATH}", "folder": str(session.folder),
                 "expires_in_s": round(duration_s), "setup": pwa_guide(session.destination, int(rtsp_port)),
-                "next": "Publish in PWA Camera, then call board_scan_status until streaming. "
+                "next": "Once PWA Camera has scanned the QR code, call board_scan_status until streaming. "
                         "Stop the PWA publisher separately when finished."}
     return {"session_id": session.id, "state": session.state, "destination": session.destination, "source": source,
             "app": APP, "stream_name": STREAM, "folder": str(session.folder),

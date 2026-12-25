@@ -1496,11 +1496,12 @@ def board_scan_guide(camera_source: str = "rtmp") -> dict:
 @tool_result
 def start_board_scan(output_dir: str, local_address: str | None = None, port: int = 1935,
                      duration_s: float = 1800, camera_source: str = "rtmp",
-                     whip_endpoint: str | None = None, rtsp_port: int = 8554) -> dict:
+                     whip_endpoint: str | None = None, rtsp_port: int = 8554):
     """Photograph a board via AnyCamera RTMP or PWA Camera WebRTC/WHIP (local sessions only).
 
     With camera_source="pwa", start a separately configured local MediaMTX relay and pass its HTTPS
     `whip_endpoint` ending in /pcb/whip. FFmpeg reads its loopback RTSP on `rtsp_port` (8554).
+    The result has a QR code with the address: show it to the operator, who scans it with PWA Camera.
     See board_scan_guide(camera_source="pwa"). With camera_source="rtmp" (default),
     FFmpeg listens on `local_address` (default: this computer's LAN address) and `port`; the phone
     publishes to the returned `destination` (rtmp://<address>:1935/live/iphone). Pictures go to a new
@@ -1509,7 +1510,8 @@ def start_board_scan(output_dir: str, local_address: str | None = None, port: in
     no schematic or board. RTMP is unencrypted: use a trusted private network.
     """
     from . import board_scan  # noqa: PLC0415
-    return board_scan.start(output_dir, local_address, port, duration_s, camera_source, whip_endpoint, rtsp_port)
+    out = board_scan.start(output_dir, local_address, port, duration_s, camera_source, whip_endpoint, rtsp_port)
+    return [out, Image(path=out["qr_code"])] if "qr_code" in out else out
 
 
 @mcp.tool(annotations=READ)

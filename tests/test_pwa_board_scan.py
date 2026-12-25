@@ -39,6 +39,21 @@ def test_pwa_guide():
     assert any("127.0.0.1:8554/pcb" in s for s in guide["computer"])
 
 
+def test_start_gives_a_qr_code_the_phone_can_read(tmp_path, monkeypatch):
+    cv2 = pytest.importorskip("cv2")
+    monkeypatch.setattr(board_scan, "find_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(board_scan.Session, "_launch", lambda self: None)
+    endpoint = "https://192.168.1.20:8889/pcb/whip"
+    out = board_scan.start(str(tmp_path), "127.0.0.1", source="pwa", whip_endpoint=endpoint)
+    try:
+        text, *_ = cv2.QRCodeDetector().detectAndDecode(cv2.imread(out["qr_code"]))
+        assert text.startswith(board_scan.PWA_URL + "#")
+        assert parse_qs(urlsplit(text).fragment) == {"whip": [endpoint]}
+        assert out["qr_code_on_screen"] is False  # dialogs are off unless asked for
+    finally:
+        board_scan.stop(out["session_id"])
+
+
 def test_stopped_session_never_launches_decoder(tmp_path, monkeypatch):
     s = board_scan.Session(tmp_path, "127.0.0.1", 1935, 60, "ffmpeg",
                            "pwa", "https://relay.example/pcb/whip")
