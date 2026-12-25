@@ -412,6 +412,10 @@ review_board_face(session_id, candidate_id, accept=True)
 
 Type the returned `destination` into the phone's RTMP app (AnyCamera on iPhone, Larix
 Broadcaster on Android), then do the back and `stop_board_scan(session_id)`.
+Alternatively use [PWA Camera](https://lucatib.github.io/pwa-camera/) via WebRTC/WHIP:
+configure the local MediaMTX relay as described below, then call
+`start_board_scan(output_dir, camera_source="pwa", whip_endpoint="https://<relay-host>:8889/pcb/whip")`.
+The same capture and review tools work with either source.
 [Phone, light and focus settings](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md).
 
 ## Install

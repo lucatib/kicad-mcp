@@ -4,7 +4,7 @@ Photograph a real board from a phone, then record its parts and connections.
 
 ## Photographing a board from a phone
 
-A phone streams video to the computer over RTMP; FFmpeg decodes 5 frames a
+A phone streams video to the computer over RTMP or WebRTC through a local relay; FFmpeg decodes 5 frames a
 second and the server keeps, from each burst of 5, the sharpest (variance of
 the Laplacian on the central half). Local (stdio) sessions only.
 
@@ -42,6 +42,73 @@ RTMP is unencrypted: use a trusted private network.
 
 The [Raise RZ-FD10 example](../examples/raise_fd10/README.md) is a real board
 taken from photos and measurements to a schematic.
+
+### Alternative: PWA Camera (WebRTC/WHIP)
+
+The companion [PWA Camera](https://lucatib.github.io/pwa-camera/) ([source](https://github.com/lucatib/pwa-camera))
+can publish video to KiCad MCP without AnyCamera. The same capture, ranking,
+preview, light sweep, review and calibration tools are used with both sources.
+
+Install [MediaMTX](https://mediamtx.org/) separately on the computer running
+KiCad MCP. It receives HTTPS WHIP from the browser and exposes the video over
+RTSP to the existing FFmpeg decoder. Start MediaMTX before the scan. Use a
+certificate trusted by the phone, matching the relay hostname or IP. The
+following example is for a trusted private LAN; replace the example phone IP,
+relay IP and certificate paths. Limit firewall access to that phone.
+
+```yaml
+rtsp: true
+rtspAddress: 127.0.0.1:8554
+rtspTransports: [tcp]
+rtmp: false
+hls: false
+srt: false
+webrtc: true
+webrtcAddress: 192.168.1.20:8889
+webrtcEncryption: true
+webrtcServerKey: /path/to/relay.key
+webrtcServerCert: /path/to/relay.crt
+webrtcAllowOrigins: ["https://lucatib.github.io"]
+webrtcLocalUDPAddress: 192.168.1.20:8189
+webrtcAdditionalHosts: ["192.168.1.20"]
+authMethod: internal
+authInternalUsers:
+  - user: any
+    ips: ["192.168.1.21/32"] # phone only
+    permissions:
+      - action: publish
+        path: pcb
+  - user: any
+    ips: ["127.0.0.1"]
+    permissions:
+      - action: read
+        path: pcb
+paths:
+  pcb:
+    source: publisher
+    overridePublisher: false
+```
+
+See the [MediaMTX configuration reference](https://mediamtx.org/docs/references/configuration-file).
+Allow TCP 8889 (HTTPS signaling) and UDP 8189 (ICE media) from the phone; RTSP
+8554 remains local. The browser requires CORS and an exposed Location header
+for WHIP session cleanup. Do not expose this unauthenticated PWA prototype
+to the internet. Modern browsers may require local-network permission; accept
+only for the intended local relay. No firewall or TLS settings are changed by MCP.
+
+1. Call `board_scan_guide(camera_source="pwa")`.
+2. Call `start_board_scan(output_dir="/path/to/boards", camera_source="pwa", whip_endpoint="https://192.168.1.20:8889/pcb/whip")`.
+   Use your trusted relay address; `rtsp_port` defaults to 8554.
+3. On the phone, open PWA Camera, start the camera, enter the returned
+   `destination` and publish. Wait for `board_scan_status` to report streaming.
+4. Use the existing capture/review tools. Stop the scan, then disconnect in
+   PWA Camera; MCP stops only its own FFmpeg decoder, not the shared relay.
+
+The PWA requests Full HD, not guaranteed 4K. Codec and camera controls depend
+on the browser. The relay is not installed or started automatically. If the
+publisher or relay disconnects, MCP clears stale frames and retries reading
+the same loopback stream until the session expires or stops. AnyCamera RTMP
+remains the default and does not require MediaMTX.
 
 ## Preparing the photos
 

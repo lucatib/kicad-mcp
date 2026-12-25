@@ -1,4 +1,4 @@
-"""Live board photography: a phone streams RTMP, the server keeps the sharpest frame of a burst.
+"""Live board photography from RTMP or PWA Camera via a local WHIP/RTSP relay.
 
     phone (e.g. AnyCamera RTMP Streamer) -> private LAN -> FFmpeg in RTMP listen mode
         -> 5 frames a second, lossless BMP on a pipe -> newest frame kept
@@ -8,7 +8,7 @@
 A sharpness score only ranks a burst: glare and silkscreen edges can score well
 while markings stay unreadable, so every candidate is reviewed before it is
 kept. Capture changes no schematic or board. Local (stdio) sessions only: the
-listener is unencrypted RTMP and takes whatever a publisher on the network sends.
+RTMP listener is unencrypted, or PWA Camera uses an independently configured local relay.
 """
 from __future__ import annotations
 
@@ -27,6 +27,7 @@ import uuid
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import access, notify
 from .errors import ToolInputError
@@ -34,6 +35,8 @@ from .errors import ToolInputError
 SCHEMA = 1
 FACES = ("front", "back")
 APP, STREAM = "live", "iphone"
+PWA_PATH = "pcb"
+PWA_URL = "https://lucatib.github.io/pwa-camera/"
 SAMPLE_HZ = 5
 BURST = 5
 BURST_TIMEOUT_S = 3.0
@@ -93,6 +96,44 @@ def guide(destination: str = f"rtmp://<this computer's LAN address>:1935/{APP}/{
             "(e.g. connector to the left), so the faces line up later.",
         ],
     }
+
+
+def _pwa_endpoint(endpoint: str | None) -> str:
+    """The phone publishes over HTTPS; FFmpeg only reads the local relay."""
+    try:
+        url = urlsplit(endpoint or "")
+        if (url.scheme == "https" and url.hostname and url.username is None and url.password is None
+                and url.path == f"/{PWA_PATH}/whip" and not url.query and not url.fragment
+                and not any(c.isspace() for c in endpoint or "")):
+            if url.port is None or 1 <= url.port <= 65535:
+                return endpoint
+    except ValueError:
+        pass
+    raise ToolInputError("PWA Camera requires an HTTPS WHIP endpoint ending in /pcb/whip.",
+                         remedy="Configure MediaMTX as described in docs/undocumented-boards.md.")
+
+
+def pwa_guide(destination: str = "https://<relay-host>:8889/pcb/whip",
+              rtsp_port: int = 8554) -> dict:
+    setup = guide()
+    setup["computer"] = [
+        setup["computer"][0], setup["computer"][1],
+        "Start a trusted local MediaMTX relay with HTTPS WHIP, CORS for https://lucatib.github.io "
+        "and RTSP bound to loopback. See docs/undocumented-boards.md for configuration.",
+        f"FFmpeg will read rtsp://127.0.0.1:{rtsp_port}/{PWA_PATH}; it will not open an RTMP listener.",
+        "Allow HTTPS and WebRTC ICE only from the phone on the trusted LAN; do not expose this receiver publicly.",
+    ]
+    setup["phone_app"] = [
+        f"Open PWA Camera: {PWA_URL}",
+        f"Start the camera and publish to {destination}. The HTTPS certificate must be trusted by the phone.",
+        "Wait for WebRTC connected and for board_scan_status to show streaming.",
+    ]
+    setup["stream_settings"] = [
+        "Prefer the rear or macro-capable lens, lock focus and exposure if available.",
+        "The PWA requests Full HD at 30 fps; actual resolution and rate depend on the browser.",
+        "The browser negotiates the codec; preview filters do not alter the streamed video.",
+    ]
+    return setup
 
 
 def _cv():
@@ -302,12 +343,15 @@ class Store:
 
 
 class Session:
-    def __init__(self, folder: Path, address: str, port: int, duration_s: float, ffmpeg: str):
+    def __init__(self, folder: Path, address: str, port: int, duration_s: float, ffmpeg: str,
+                 source: str = "rtmp", whip_endpoint: str | None = None, rtsp_port: int = 8554):
         self.id = uuid.uuid4().hex[:12]
         self.folder = folder
         self.address, self.port = address, port
         host = f"[{address}]" if ":" in address else address
-        self.destination = f"rtmp://{host}:{port}/{APP}/{STREAM}"
+        self.source = source
+        self.rtsp_port = rtsp_port
+        self.destination = (whip_endpoint if source == "pwa" else f"rtmp://{host}:{port}/{APP}/{STREAM}")
         self.ffmpeg = ffmpeg
         self.store = Store(folder)
         self.started = time.monotonic()
@@ -337,12 +381,26 @@ class Session:
         long_side, short_side = MAX_LONG, MAX_SHORT
         box = (f"scale=w='min(iw,if(gt(iw,ih),{long_side},{short_side}))'"
                f":h='min(ih,if(gt(iw,ih),{short_side},{long_side}))':force_original_aspect_ratio=decrease")
+        inputs = (["-rtsp_transport", "tcp", "-timeout", str(int(STALE_S * 1_000_000)),
+                   "-i", f"rtsp://127.0.0.1:{self.rtsp_port}/{PWA_PATH}"]
+                  if self.source == "pwa" else
+                  ["-listen", "1", "-timeout", str(FIRST_FRAME_S), "-i", url])
         return [self.ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "warning",
-                "-listen", "1", "-timeout", str(FIRST_FRAME_S), "-i", url,
+                *inputs,
                 "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", f"fps={SAMPLE_HZ},{box}",
                 "-f", "image2pipe", "-c:v", "bmp", "-pix_fmt", "bgr24", "pipe:1"]
 
     def _launch(self) -> None:
+        with self.lock:
+            if self.stopping:
+                return
+            try:
+                self._launch_locked()
+            except OSError as exc:
+                self.state, self.error = "error", f"Could not launch FFmpeg: {exc}"
+                self.lock.notify_all()
+
+    def _launch_locked(self) -> None:
         self.proc = subprocess.Popen(self._command(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, bufsize=0,
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -390,7 +448,7 @@ class Session:
         while True:
             time.sleep(0.25)
             with self.lock:
-                if self.stopping:
+                if self.stopping or self.state == "error":
                     return
                 now = time.monotonic()
                 if now >= self.deadline:
@@ -406,18 +464,23 @@ class Session:
                     self.error = self._listen_failure()
                 if not exited:
                     continue
-                if _bind_error(self.diagnostics):
+                if self.source == "rtmp" and _bind_error(self.diagnostics):
                     self.state = "error"
                     self.error = f"Port {self.port} on {self.address} is in use by another program."
                     break
                 self._reap()
-            self._launch()  # listen again: the phone must publish again
+            if self.source == "pwa":
+                time.sleep(1.0)  # a relay without a publisher can reject immediately
+            self._launch()  # reconnect to the relay or listen for a new RTMP publisher
         with self.lock:
             self._reap()
             self.state = "stopped"
 
     def _listen_failure(self) -> str:
         tail = " ".join(self.diagnostics)
+        if self.source == "pwa":
+            return (f"Waiting for PWA Camera at {self.destination}; check MediaMTX, trusted HTTPS, "
+                    f"ICE connectivity and the local RTSP port {self.rtsp_port}. Decoder: " + tail[-300:])
         if "codec" in tail.lower() or "decoder" in tail.lower():
             return ("The publisher's video codec is not supported. Choose H.264 in the streaming app. "
                     "Decoder said: " + tail[-300:])
@@ -460,7 +523,7 @@ class Session:
     def status(self) -> dict:
         now = time.monotonic()
         with self.lock:
-            out = {"session_id": self.id, "state": self.state, "destination": self.destination,
+            out = {"session_id": self.id, "state": self.state, "destination": self.destination, "source": self.source,
                    "folder": str(self.folder), "expires_in_s": max(0, round(self.deadline - now)),
                    "frames_decoded": self.frames, "last_error": self.error, "events": list(self.events),
                    "accepted": {f: r["file"] for f, r in self.store.active().items()}}
@@ -678,11 +741,18 @@ def _check_space(folder: Path) -> None:
                              f"{MIN_FREE_BYTES // 2**20} MB.", remedy="Free space or pass another output_dir.")
 
 
-def start(output_dir: str, local_address: str | None = None, port: int = 1935, duration_s: float = 1800) -> dict:
+def start(output_dir: str, local_address: str | None = None, port: int = 1935, duration_s: float = 1800,
+          source: str = "rtmp", whip_endpoint: str | None = None, rtsp_port: int = 8554) -> dict:
     if not access.POLICY.local:
-        raise ToolInputError("Board scanning runs in local (stdio) sessions only: the RTMP listener takes "
+        raise ToolInputError("Board scanning runs in local (stdio) sessions only: the camera receiver takes "
                              "whatever a publisher on the network sends.",
                              remedy="Run the scan from a local MCP client on the computer the phone streams to.")
+    if source not in ("rtmp", "pwa"):
+        raise ToolInputError("source must be 'rtmp' (AnyCamera) or 'pwa' (WebRTC/WHIP).")
+    if source == "pwa":
+        whip_endpoint = _pwa_endpoint(whip_endpoint)
+        if not (1 <= int(rtsp_port) <= 65535):
+            raise ToolInputError("rtsp_port must be a valid TCP port.")
     ffmpeg = find_ffmpeg()
     if not ffmpeg:
         raise ToolInputError("FFmpeg is not installed.", remedy=_INSTALL_REMEDY)
@@ -702,7 +772,8 @@ def start(output_dir: str, local_address: str | None = None, port: int = 1935, d
             if other.state not in ("stopped", "error"):
                 raise ToolInputError(f"Session {other.id} is already scanning; one publisher at a time.",
                                      remedy=f"Stop it with stop_board_scan({other.id!r}) first.")
-        _check_bind(address, int(port))
+        if source == "rtmp":
+            _check_bind(address, int(port))
         base = Path(output_dir).expanduser().resolve()
         _check_space(base)
         folder = base / f"board-scan-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
@@ -711,21 +782,33 @@ def start(output_dir: str, local_address: str | None = None, port: int = 1935, d
             n += 1
             folder = base / f"board-scan-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{n}"
         folder.mkdir(parents=True)
-        session = Session(folder.resolve(), address, int(port), float(duration_s), ffmpeg)
+        session = Session(folder.resolve(), address, int(port), float(duration_s), ffmpeg,
+                          source, whip_endpoint, int(rtsp_port))
         _SESSIONS[session.id] = session
     session.supervisor.start()
     deadline = time.monotonic() + 1.5
     while time.monotonic() < deadline:  # a bind failure shows at once; otherwise it is listening
         time.sleep(0.1)
         with session.lock:
-            if session.state == "error" or (session.proc is not None and session.proc.poll() is not None
+            if session.state == "error" or (source == "rtmp" and session.proc is not None and session.proc.poll() is not None
                                             and _bind_error(session.diagnostics)):
                 break
-    if _bind_error(session.diagnostics) or session.state == "error":
+    if session.state == "error" and not _bind_error(session.diagnostics):
+        error = session.error or "Could not start decoder."
+        stop(session.id)
+        raise ToolInputError(error, remedy=_INSTALL_REMEDY)
+    if source == "rtmp" and (_bind_error(session.diagnostics) or session.state == "error"):
         stop(session.id)
         raise ToolInputError(f"Port {port} on {address} is in use by another program.",
                              remedy="Close that program or pass another port.")
-    return {"session_id": session.id, "state": session.state, "destination": session.destination,
+    if source == "pwa":
+        return {"session_id": session.id, "state": session.state, "source": source,
+                "destination": session.destination, "phone_app_url": PWA_URL,
+                "rtsp_url": f"rtsp://127.0.0.1:{rtsp_port}/{PWA_PATH}", "folder": str(session.folder),
+                "expires_in_s": round(duration_s), "setup": pwa_guide(session.destination, int(rtsp_port)),
+                "next": "Publish in PWA Camera, then call board_scan_status until streaming. "
+                        "Stop the PWA publisher separately when finished."}
+    return {"session_id": session.id, "state": session.state, "destination": session.destination, "source": source,
             "app": APP, "stream_name": STREAM, "folder": str(session.folder),
             "expires_in_s": round(duration_s),
             "setup": guide(session.destination, session.port),

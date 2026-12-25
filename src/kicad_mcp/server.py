@@ -1479,12 +1479,15 @@ def simulate_spice(schematic: str, analysis_command: str | None = None, probes: 
 
 @mcp.tool(annotations=READ)
 @tool_result
-def board_scan_guide() -> dict:
+def board_scan_guide(camera_source: str = "rtmp") -> dict:
     """How to photograph a board live from a phone: what to install on the computer and the phone, the stream
     settings, and how to light and frame the board for the sharpest, most readable pictures. Show it to the
     operator before start_board_scan."""
     from . import board_scan  # noqa: PLC0415
-    return {**board_scan.guide(), "ffmpeg": board_scan.find_ffmpeg(),
+    if camera_source not in ("rtmp", "pwa"):
+        raise ToolInputError("camera_source must be rtmp or pwa.")
+    setup = board_scan.pwa_guide() if camera_source == "pwa" else board_scan.guide()
+    return {**setup, "ffmpeg": board_scan.find_ffmpeg(),
             "steps": ["start_board_scan", "board_scan_status (until streaming)", "capture_board_face (light_sweep_s to show the tracks)",
                       "review_board_face (accept, with scale)", "the other face", "stop_board_scan"]}
 
@@ -1492,9 +1495,13 @@ def board_scan_guide() -> dict:
 @mcp.tool(annotations=ADD)
 @tool_result
 def start_board_scan(output_dir: str, local_address: str | None = None, port: int = 1935,
-                     duration_s: float = 1800) -> dict:
-    """Listen for a phone's RTMP stream to photograph a board's faces (local sessions only).
+                     duration_s: float = 1800, camera_source: str = "rtmp",
+                     whip_endpoint: str | None = None, rtsp_port: int = 8554) -> dict:
+    """Photograph a board via AnyCamera RTMP or PWA Camera WebRTC/WHIP (local sessions only).
 
+    With camera_source="pwa", start a separately configured local MediaMTX relay and pass its HTTPS
+    `whip_endpoint` ending in /pcb/whip. FFmpeg reads its loopback RTSP on `rtsp_port` (8554).
+    See board_scan_guide(camera_source="pwa"). With camera_source="rtmp" (default),
     FFmpeg listens on `local_address` (default: this computer's LAN address) and `port`; the phone
     publishes to the returned `destination` (rtmp://<address>:1935/live/iphone). Pictures go to a new
     board-scan-<time> folder in `output_dir`. Returns at once, listening; `setup` says what to install
@@ -1502,7 +1509,7 @@ def start_board_scan(output_dir: str, local_address: str | None = None, port: in
     no schematic or board. RTMP is unencrypted: use a trusted private network.
     """
     from . import board_scan  # noqa: PLC0415
-    return board_scan.start(output_dir, local_address, port, duration_s)
+    return board_scan.start(output_dir, local_address, port, duration_s, camera_source, whip_endpoint, rtsp_port)
 
 
 @mcp.tool(annotations=READ)
