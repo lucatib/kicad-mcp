@@ -438,21 +438,21 @@ With PWA Camera the tunnel only sets up the connection; the video goes straight 
 ```mermaid
 %%{init: {"theme": "base", "flowchart": {"nodeSpacing": 25, "rankSpacing": 30, "padding": 6}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155"}}}%%
 flowchart LR
-    phone("PWA Camera")
+    mcp("kicad-mcp: start_board_scan<br>opens tunnel, shows QR")
+    cam("PWA Camera<br>on the phone")
     tunnel("cloudflared")
-    subgraph pc ["Your computer"]
-        relay("MediaMTX") --> ffmpeg("FFmpeg") --> mcp("kicad-mcp") --> photo("PNG")
-    end
-    phone -.->|"scan QR"| tunnel
-    tunnel -.-> relay
-    phone ==>|"video, local network"| relay
+    relay("MediaMTX")
+    mcp -->|"QR code"| cam
+    cam -.-> tunnel -.-> relay
+    cam ==>|"video"| relay
+    relay --> ffmpeg("FFmpeg") --> photo("Board photos")
     classDef ours fill:#1e3a8a,stroke:#3b82f6,color:#eff6ff,stroke-width:2px
-    class phone,mcp ours
-    click phone "https://lucatib.github.io/pwa-camera/"
+    class mcp,cam ours
+    click mcp "https://github.com/lucatib/kicad-mcp#undocumented-boards"
+    click cam "https://lucatib.github.io/pwa-camera/"
     click tunnel "https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/"
     click relay "https://mediamtx.org/"
     click ffmpeg "https://ffmpeg.org/"
-    click mcp "https://github.com/lucatib/kicad-mcp#undocumented-boards"
     click photo "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"
 ```
 
