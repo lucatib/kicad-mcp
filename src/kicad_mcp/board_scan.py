@@ -27,7 +27,7 @@ import uuid
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from . import access, notify
 from .errors import ToolInputError
@@ -123,9 +123,12 @@ def pwa_guide(destination: str = "https://<relay-host>:8889/pcb/whip",
         f"FFmpeg will read rtsp://127.0.0.1:{rtsp_port}/{PWA_PATH}; it will not open an RTMP listener.",
         "Allow HTTPS and WebRTC ICE only from the phone on the trusted LAN; do not expose this receiver publicly.",
     ]
+    camera_url = PWA_URL
+    if destination != "https://<relay-host>:8889/pcb/whip":
+        camera_url = f"{PWA_URL}#{urlencode({'whip': destination})}"
     setup["phone_app"] = [
-        f"Open PWA Camera: {PWA_URL}",
-        f"Start the camera and publish to {destination}. The HTTPS certificate must be trusted by the phone.",
+        f"Open PWA Camera: {camera_url}",
+        "Press Publish. The HTTPS certificate must be trusted by the phone.",
         "Wait for WebRTC connected and for board_scan_status to show streaming.",
     ]
     setup["stream_settings"] = [
@@ -750,6 +753,8 @@ def start(output_dir: str, local_address: str | None = None, port: int = 1935, d
     if source not in ("rtmp", "pwa"):
         raise ToolInputError("source must be 'rtmp' (AnyCamera) or 'pwa' (WebRTC/WHIP).")
     if source == "pwa":
+        if whip_endpoint is None:
+            whip_endpoint = os.environ.get("KICAD_MCP_WHIP_ENDPOINT")
         whip_endpoint = _pwa_endpoint(whip_endpoint)
         if not (1 <= int(rtsp_port) <= 65535):
             raise ToolInputError("rtsp_port must be a valid TCP port.")
