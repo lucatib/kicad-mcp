@@ -1,4 +1,6 @@
 """PWA Camera WHIP relay adapter; no phone or MediaMTX required for these checks."""
+from urllib.parse import parse_qs, urlsplit
+
 import pytest
 from kicad_mcp import board_scan
 from kicad_mcp.errors import ToolInputError
@@ -31,8 +33,9 @@ def test_pwa_guide():
     endpoint = "https://relay.example:8889/pcb/whip"
     assert board_scan._pwa_endpoint(endpoint) == endpoint
     guide = board_scan.pwa_guide(endpoint)
-    assert any(endpoint in s for s in guide["phone_app"])
-    assert any(board_scan.PWA_URL in s for s in guide["phone_app"])
+    link = next(s for s in guide["phone_app"] if board_scan.PWA_URL in s).split()[-1]
+    assert link.startswith(board_scan.PWA_URL + "#")
+    assert parse_qs(urlsplit(link).fragment) == {"whip": [endpoint]}  # as the PWA reads it
     assert any("127.0.0.1:8554/pcb" in s for s in guide["computer"])
 
 
