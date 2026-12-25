@@ -99,9 +99,10 @@ only for the intended local relay. No firewall or TLS settings are changed by MC
 1. Call `board_scan_guide(camera_source="pwa")`.
 2. Call `start_board_scan(output_dir="/path/to/boards", camera_source="pwa", whip_endpoint="https://192.168.1.20:8889/pcb/whip")`.
    Use your trusted relay address; `rtsp_port` defaults to 8554.
-3. On the phone, open PWA Camera, start the camera, enter the returned
-   `destination` and publish. Wait for `board_scan_status` to report streaming.
-4. Use the existing capture/review tools. Stop the scan, then disconnect in
+3. On the phone, open the PWA Camera link in the returned `setup`: it carries the
+   `destination`. Open **Settings** and press **Start streaming**. Wait for
+   `board_scan_status` to report streaming.
+4. Use the existing capture/review tools. Stop the scan, then press **Disconnect** in
    PWA Camera; MCP stops only its own FFmpeg decoder, not the shared relay.
 
 The PWA requests Full HD, not guaranteed 4K. Codec and camera controls depend
