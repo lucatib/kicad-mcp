@@ -149,11 +149,11 @@ def pwa_guide(destination: str = "https://<relay-host>:8889/pcb/whip",
         camera_url = _pwa_link(destination)
     setup["phone_app"] = [
         f"Open PWA Camera: {camera_url}",
-        "Press Scan QR and point the phone at the QR code start_board_scan shows: PWA Camera reads the address "
-        "and starts publishing.",
-        *(["It remembers the address: next time press Publish. The HTTPS certificate must be trusted by the phone."]
+        "Press Start streaming with QR and point the phone at the QR code start_board_scan shows: PWA Camera reads the address "
+        "and starts streaming.",
+        *(["The HTTPS certificate must be trusted by the phone."]
           if own_relay else ["Each scan has a new address: scan its QR code again."]),
-        "Wait for WebRTC connected and for board_scan_status to show streaming.",
+        "Wait for LIVE on the phone and for board_scan_status to show streaming.",
     ]
     setup["stream_settings"] = [
         "Prefer the rear or macro-capable lens, lock focus and exposure if available.",
@@ -862,7 +862,7 @@ def start(output_dir: str, local_address: str | None = None, port: int = 1935, d
         _write_atomic(qr, qr_png(_pwa_link(session.destination)))
         return {"session_id": session.id, "state": session.state, "source": source,
                 "qr_code": str(qr), "qr_code_on_screen": notify.show_picture(qr),
-                "tell_the_operator": f"In PWA Camera ({PWA_URL}) press Scan QR and point the phone at the QR code "
+                "tell_the_operator": f"In PWA Camera ({PWA_URL}) press Start streaming with QR and point the phone at the QR code "
                                      f"in {qr}. Show them the picture.",
                 "destination": session.destination, "phone_app_url": PWA_URL,
                 "rtsp_url": f"rtsp://127.0.0.1:{session.rtsp_port}/{session.rtsp_path}", "folder": str(session.folder),

@@ -55,8 +55,8 @@ and calibration tools are used with both sources.
 2. `start_board_scan(output_dir="/path/to/boards", camera_source="pwa")`. After some ten
    seconds it returns a QR code (`qr_code`, also a picture in the scan's folder; after
    `enable_dialogs` it opens on the PC's screen).
-3. On the phone open PWA Camera, press **Scan QR** (or **Publish**) and point it at the
-   code. Wait for `board_scan_status` to report streaming.
+3. On the phone open PWA Camera, press **Start streaming with QR** and point it at
+   the code. Wait for `board_scan_status` to report streaming.
 4. Use the capture and review tools, then `stop_board_scan`. Each scan has a new
    address: scan its QR code again.
 
@@ -133,8 +133,8 @@ only for the intended local relay. No firewall or TLS settings are changed by MC
    Use your trusted relay address; `rtsp_port` defaults to 8554.
 3. The result has a QR code (`qr_code`, also a picture in the scan's folder; after
    `enable_dialogs` it opens on the PC's screen). On the phone, open PWA Camera,
-   press **Scan QR** and point it at the code: it reads the address and starts
-   publishing. The address is remembered, so later **Publish** is enough. Wait for
+   press **Start streaming with QR** and point it at the code: it reads the address
+   and starts streaming. Wait for
    `board_scan_status` to report streaming.
 4. Use the existing capture/review tools. Stop the scan, then disconnect in
    PWA Camera; MCP stops only its own FFmpeg decoder, not the shared relay.
