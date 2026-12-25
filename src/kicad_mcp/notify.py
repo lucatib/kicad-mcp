@@ -198,12 +198,10 @@ def show_picture(path: Path) -> bool:
     """Open a picture in the PC's own viewer. False when it could not be, or dialogs are not enabled."""
     if not dialogs():
         return False
+    opener = {"win32": "explorer", "darwin": "open"}.get(sys.platform, "xdg-open")
     try:
-        if sys.platform == "win32":
-            os.startfile(path)
-        else:
-            subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", str(path)],
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen([opener, str(path)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except OSError:
         return False
     return True
