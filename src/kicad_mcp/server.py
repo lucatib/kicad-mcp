@@ -83,11 +83,8 @@ mcp = MCPServer(
         "footprint, 3D) with import_lcsc_part, and read_datasheet reads a part's "
         "datasheet (text, search, pages as pictures). Altium and OrCAD Capture designs convert with import_altium and import_orcad, binary Eagle schematics (Eagle 3 to 5) with import_eagle, NI Multisim ones with import_multisim; a schematic that exists only as a PDF (from any CAD program) with import_pdf, and one that exists only as a picture or scanned PDF with import_image or import_pdf_image. "
         "To tidy a drawn schematic sheet: schematic_audit, then redraw_nets or move_symbols. "
-        "To place its parts afresh use auto_layout_schematic with mode='rails': parts to a supply upright above their "
-        "stage, parts to ground upright below; follow the same rule when placing by hand. For a sheet with several "
-        "functions, pass it blocks (a title and its parts for each: connector, MCU, bus, supply, outputs), from "
-        "explain_circuit, so it comes out in titled frames. "
-        "Draw every supply and ground with a power symbol (power:+5V, power:+12V, power:GND), never as a net label. "
+        "To re-place its parts: auto_layout_schematic mode='rails' (supplies up, ground down, also by hand), "
+        "with blocks, one per function, on a large sheet. Draw supplies and grounds as power symbols, not labels. "
         "To finish a routed board: add_teardrops, tune_length. To see what changed between "
         "two revisions (files or git revisions) use diff_revisions. "
         "New projects start with create_project. "
@@ -2890,15 +2887,10 @@ def change_symbols(
     dry_run: bool = False,
     project_dir: str | None = None,
 ) -> dict:
-    """Draw placed parts with another library symbol: real resistors, capacitors and transistors for generic boxes.
+    """Give placed parts another library symbol (real ones for generic boxes), nets kept.
 
-    `changes` is a list of {references: ["R*", "C7"], lib_id: "Device:R"}; references may
-    be globs, and the last change that names a part wins, so ["C*"] then ["C1"] sets C1 apart.
-    Each part keeps its reference, fields, footprint and link to the board. Pins pair by number:
-    check with get_symbol_pins that pin 1, 2, 3 mean the same on both. If the new pins sit
-    elsewhere, the whole sheet is laid out again as auto_layout_schematic(mode="rails") does, a
-    transistor turned so its supply pin is up or its ground pin down. Checked with kicad-cli
-    before writing (identical netlist, no new ERC violations), else nothing is written.
+    changes: [{"references": ["R*", "C7"], "lib_id": "Device:R"}], the last match wins. Pins pair
+    by number (check get_symbol_pins). If pins move, the sheet is laid out as mode="rails".
     Parts of several units are refused.
     """
     return change_mod.change_and_verify(

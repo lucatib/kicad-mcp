@@ -93,20 +93,12 @@ def register(s):
     def auto_layout_schematic(path: str, columns: int = 4, spacing_mm: float = 45,
                               apply: bool = False, mode: str = "grid",
                               blocks: list[dict] | None = None) -> dict:
-        """Arrange one sheet. KiCad verifies connectivity and ERC before save; without `apply` it only previews.
+        """Arrange one sheet; KiCad checks netlist and ERC. Saves only with `apply`.
 
-        mode "rails" is the one for reading a circuit: stage by stage, parts to a supply upright above
-        their stage, parts to ground upright below it, where their pins allow; signal parts in line
-        between them. Supplies and grounds named by labels become power symbols: a bare voltage takes
-        the library's name, 5V becoming net +5V (`power_symbols` lists them; run
-        update_board_from_schematic after). It redraws the wiring and any frames, and ignores columns
-        and spacing_mm.
-        With `blocks` (rails only), [{"title": "Power supply", "parts": ["U2", "C9", "EC*"]}, ...],
-        the sheet is split into titled frames, tiling it left to right and top to bottom in the order given: name one
-        block per function (connector, MCU, bus, supply, each output...), from explain_circuit.
-        Nets inside a block are wired, nets between blocks stay names. A later block wins a part
-        two name; parts no block names go into "Other parts". Frames that held parts are replaced.
-        "functional" lines power stages up left to right, "grid" only orders parts by shared nets.
+        mode: "grid" (by shared nets), "functional" (power stages in rows) or "rails" (to read a
+        circuit: supplies up, ground down, rewired; supply labels become power symbols, so then
+        update the board). blocks (rails): [{"title", "parts": [refs or globs]}], a titled frame
+        per function; other parts go to "Other parts".
         """
         if columns < 1 or not math.isfinite(spacing_mm) or spacing_mm <= 0:
             raise ToolInputError("Positive column count and spacing required.")
