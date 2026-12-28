@@ -435,8 +435,12 @@ def generate(data, reference):
                   "call diagnostics_init once and diagnostics_tick every 500 ms. ")
     else:
         review = "Write board['files'] beside diagnostics.c and run board['build']. " + board.pop("notes")
-        if not board.pop("adc") and "pot" in roles:
-            review += f"cm_adc is not implemented for {board['family']} and returns -1: the pot reads -1. "
+        analog = board.pop("adc_pins")
+        for d in devices:
+            if d["kind"] == "pot":
+                label, bank, bit = pin(d["gpio"])
+                if bank * 32 + bit not in analog:
+                    review += f"cm_adc does not read {label} on this {board['family']}: it returns -1 there. "
         baud = next((d["baud"] for d in devices if d["kind"] == "tx"), 0)
         if baud > board["max_baud"]:
             review += f"{baud} baud is too fast for the software UART here (at most {board['max_baud']}): serial_io returns -1. "

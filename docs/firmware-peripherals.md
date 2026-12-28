@@ -152,8 +152,9 @@ sensors are not inferred from vendor calls.
 
 ### Board adapters
 
-`board.c` holds the startup code, clock, GPIO and software I2C, SPI, UART and
-servo pulses. It needs no vendor SDK. None of it has run on real hardware.
+`board.c` holds the startup code, clock, GPIO, the ADC and software I2C, SPI,
+UART and servo pulses. It needs no vendor SDK. None of it has run on real
+hardware.
 
 | Family | Clock | Fastest UART | Before flashing |
 | --- | --- | --- | --- |
@@ -169,15 +170,38 @@ servo pulses. It needs no vendor SDK. None of it has run on real hardware.
 For other MCUs `board` is null. Implement the `cm_*` functions declared in
 `diagnostics.c` with the vendor SDK.
 
-- `cm_adc` works on the STM32F4 only and returns -1 elsewhere. Define your own
-  `cm_adc` to replace it; the same holds for `main`.
+- `cm_adc` returns 0-4095 for 0 V to the supply, or -1 on a pin without a
+  channel. Define your own `cm_adc` to replace it; the same holds for `main`.
 - The servo is pulsed while `cm_sleep` runs, so one servo is supported and
   the main loop must sleep.
 - Memory sizes in `board.ld` fit the smallest part of each family. Raise them.
 - Call `cm_ssd1306_init` once before `cm_ssd1306_page`.
 
+#### Analog inputs
+
+| Family | Pins `cm_adc` reads | Worth knowing |
+| --- | --- | --- |
+| STM32F0, F1, F4, F7, F37x | PA0-7, PB0-1, PC0-5 | |
+| STM32F301, F318, F302 up to 64K | PA0-4, PA6, PA7, PB0, PB1, PB11, PB13, PC0-3 | |
+| STM32F303 up to 64K, F328, F334 | PA0-7, PB0-2, PB12-15, PC0-5 | ADC1 and ADC2 |
+| STM32F302 and F303 of 128K and more, F358, F398 | PA0-7, PB2, PB11 (384K and more), PC0-5 | ADC3 and ADC4 are not used |
+| STM32G0 | PA0-7, PB0-2, PB10-12, PC4, PC5; PB7 on the small packages | |
+| STM32G4 | PA0-7, PB0-2, PB11, PB12, PB14, PB15, PC0-5 | ADC1 and ADC2 |
+| STM32L4 | PA0-7, PB0, PB1, PC0-5 | |
+| nRF52 | P0.02-05, P0.28-31 | |
+| LPC17xx | P0.2, P0.3, P0.23-26, P1.30, P1.31 | |
+| Kinetis KL25Z | PTB0-3, PTC0-2, PTD1, PTD5, PTD6, PTE20-23, PTE29, PTE30 | Not calibrated |
+| SAMD21 | PA02-11, PB00-09 | |
+| RP2040, RP2350A | GPIO26-29 | ADC clocked at 12 MHz, not the 48 MHz of the data sheet |
+| RP2350B | GPIO40-47 | As above |
+| EFM32G | PD0-7 | |
+
+A package may not bring out every pin of its family.
+
 The tests build a complete image for each family with GCC ARM and check the
-data its boot ROM reads. In QEMU they run the STM32L4 and nRF52 GPIO code on
+data its boot ROM reads. On Linux they also run every `cm_adc` against plain
+memory standing in for the registers, which checks the channel each pin selects
+but not the converter. In QEMU they run the STM32L4 and nRF52 GPIO code on
 emulated chips, and the buses, DHT22 and servo against simulated devices. Set
 `ARM_GCC` and `QEMU_ARM` to the two programs if they are not on PATH; without
 them these tests are skipped.
