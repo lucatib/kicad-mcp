@@ -361,6 +361,39 @@ def _commit(board, message: str, change) -> None:
     end_commit(board, commit, message)
 
 
+def _create(board, items: list, labels: list[str]) -> None:
+    """Create `items` on `board`, raising if KiCad refuses any of them.
+
+    KiCad answers CreateItems with IRS_OK even then: a refusal is only in that
+    item's status, and the item comes back as it was sent. kipy's
+    Board.create_items drops the statuses, so the command is sent from here.
+    Call inside a commit, so that raising takes back the items KiCad did take.
+    `labels` names each item for the error.
+    """
+    if not (hasattr(board, "_doc") and hasattr(board, "_kicad")):
+        board.create_items(items)  # not a kipy Board (a stand-in): use its own
+        return
+    from kipy.proto.common.commands.editor_commands_pb2 import (
+        CreateItems, CreateItemsResponse, ItemStatusCode)
+    from kipy.util import pack_any
+
+    command = CreateItems()
+    command.header.document.CopyFrom(board._doc)
+    command.items.extend([pack_any(item.proto) for item in items])
+    results = board._kicad.send(command, CreateItemsResponse).created_items
+
+    refused = [f"{label}: {r.status.error_message or ItemStatusCode.Name(r.status.code)}"
+               for label, r in zip(labels, results) if r.status.code != ItemStatusCode.ISC_OK]
+    if len(results) != len(items):
+        refused.append(f"KiCad answered for {len(results)} of {len(items)} items")
+    if refused:
+        more = f" (and {len(refused) - 5} more)" if len(refused) > 5 else ""
+        raise ToolInputError(
+            "KiCad did not create everything, so nothing was changed. " + "; ".join(refused[:5]) + more,
+            remedy="Check that each layer is enabled on the open board (list_layers), then try again.",
+        )
+
+
 def _layer(name: str):
     from kipy.proto.board.board_types_pb2 import BoardLayer
     return BoardLayer.Value("BL_" + name.replace(".", "_"))
@@ -404,8 +437,9 @@ def apply_route(board, removed: list[str], tracks: list[tuple], vias: list[tuple
 
     nets = {n.name: n for n in board.get_nets()}
     gone = set(removed)
-    new = []
-    for net, layer, x1, y1, x2, y2, width in tracks:
+    new, labels = [], []
+    for i, (net, layer, x1, y1, x2, y2, width) in enumerate(tracks, 1):
+        labels.append(f"track segment {i} on {layer}")
         t = Track()
         t.start, t.end = Vector2.from_xy_mm(x1, y1), Vector2.from_xy_mm(x2, y2)
         t.width = units.mm_to_nm(width)
@@ -413,7 +447,8 @@ def apply_route(board, removed: list[str], tracks: list[tuple], vias: list[tuple
         if net:
             t.net = nets[net]
         new.append(t)
-    for net, x, y, diameter, drill in vias:
+    for i, (net, x, y, diameter, drill) in enumerate(vias, 1):
+        labels.append(f"via {i} at ({x:g}, {y:g})")
         v = Via()
         v.position = Vector2.from_xy_mm(x, y)
         v.diameter, v.drill_diameter = units.mm_to_nm(diameter), units.mm_to_nm(drill)
@@ -436,7 +471,7 @@ def apply_route(board, removed: list[str], tracks: list[tuple], vias: list[tuple
                 )
             board.remove_items(old)
         if new:
-            board.create_items(new)
+            _create(board, new, labels)
     _commit(board, message, change)
 
 
