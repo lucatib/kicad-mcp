@@ -6,6 +6,8 @@ here needs a vendor SDK: GCC ARM builds diagnostics.c and board.c into an image.
 import re
 from dataclasses import dataclass
 
+from . import cortex_adc as adc
+
 BOOT2_SOURCE = """/* RP2040 second stage: plain 03h flash reads at clk_sys/4, then the program at 0x10000100. */
 .syntax unified
 .cpu cortex-m0plus
@@ -78,27 +80,6 @@ F1_CLOCK = """static void board_clock(void) {
 
 L4_CLOCK = """static void board_clock(void) {
     REG(0x40021000) = (REG(0x40021000) & ~(15u << 4)) | 8u << 4 | 1u << 3;   /* MSI 4 -> 16 MHz */
-}
-"""
-
-F4_ADC = """int cm_adc(unsigned pin) {           /* 12 bits, PA0-7, PB0-1 and PC0-5 */
-    unsigned bank = pin/32u, bit = pin%32u, channel = bank == 0 ? bit : bank == 1 ? 8u + bit : 10u + bit;
-    if (bank > 2 || bit >= (bank == 0 ? 8u : bank == 1 ? 2u : 6u)) return -1;
-    mode(pin, 3, 0);
-    REG(0x40023844) |= 1u << 8;                       /* ADC1 clock */
-    (void)REG(0x40023844);
-    REG(0x4001200C) = 0x07FFFFFF;                     /* longest sampling time, for high impedances */
-    REG(0x40012010) = 0x3FFFFFFF;
-    REG(0x40012034) = channel;
-    REG(0x40012008) = 1u;
-    cm_wait_us(5);
-    REG(0x40012000) = 0;
-    REG(0x40012008) = 1u | 1u << 30;
-    for (unsigned i = 0; i < 1000; ++i) {
-        if (REG(0x40012000) & 2u) return (int)(REG(0x4001204C) & 0xFFFu);
-        cm_wait_us(1);
-    }
-    return -1;
 }
 """
 
@@ -207,10 +188,6 @@ int cm_read(unsigned pin) { return REG(port(pin) + 0x1Cu) >> pin%32u & 1u; }
 """
 
 NO_CLOCK = "static void board_clock(void) { }\n"
-NO_ADC = """/* Not implemented for this family: define cm_adc in your own file to replace it. */
-__attribute__((weak)) int cm_adc(unsigned pin) { (void)pin; return -1; }
-"""
-
 BUS = """#ifndef CM_TICKS
 #define CM_TICKS() REG(0xE000E018)                    /* SysTick counts down, 24 bits */
 #endif
@@ -435,55 +412,82 @@ class Family:
     flash: tuple
     ram: tuple
     gpio: str               # the GPIO primitives, with board_clock when the family needs one
+    adc_pins: dict          # {logical pin: ADC channel}
+    adc: str                # the body of cm_adc
     defines: tuple = ()
-    adc: str = NO_ADC
+    adc_helpers: str = ""
     head: str = VECTORS_AT
     vector7: str = "0"
     extra: str = ""
     notes: str = ""
 
 
-def _stm32(name, part, cpu, hz, ram, gpio_base, clock, bit, *, flash="16K", gpio=STM32 + NO_CLOCK, adc=NO_ADC):
-    return Family(name, part, cpu, hz, ("0x08000000", flash), ("0x20000000", ram), gpio,
-                  (("GPIO_BASE", gpio_base), ("GPIO_CLOCK", clock), ("GPIO_CLOCK_BIT", bit)), adc)
+def _stm32(name, part, cpu, hz, ram, gpio_base, clock, bit, pins, body, *, flash="16K", gpio=STM32 + NO_CLOCK,
+           helpers=""):
+    return Family(name, part, cpu, hz, ("0x08000000", flash), ("0x20000000", ram), gpio, pins, body,
+                  (("GPIO_BASE", gpio_base), ("GPIO_CLOCK", clock), ("GPIO_CLOCK_BIT", bit)), helpers)
+
+
+def _rp2350(part, pins):
+    return Family("RP2350", part, "m33", 12_000_000, ("0x10000000", "2M"), ("0x20000000", "512K"), RP2, pins, adc.RP2,
+                  (("RESETS", "0x40020000u"), ("BANK0_RESETS", "(1u << 6 | 1u << 9)"), ("CLOCKS", "0x40010000u"),
+                   ("IO_BANK", "0x40028000u"), ("PADS", "0x40038000u"), ("XOSC", "0x40048000u"), ("OUT_SET", "0x18u"),
+                   ("OUT_CLR", "0x20u"), ("OE_SET", "0x38u"), ("OE_CLR", "0x40u"), ("ADC_BASE", "0x400A0000u"),
+                   ("ADC_CLOCK", "0x6Cu")),
+                  head=VECTORS_AT + "        /* image definition the boot ROM looks for: secure Arm program, vectors at ORIGIN */\n"
+                                    "        LONG(0xFFFFDED3) LONG(0x10210142) LONG(0x203) LONG(ORIGIN(FLASH))\n"
+                                    "        LONG(0x3FF) LONG(0) LONG(0xAB123579)\n", notes=CRYSTAL)
 
 
 CRYSTAL = "Assumes the usual 12 MHz crystal. "
+_F3 = ("m4", 8_000_000, "12K", "0x48000000u", "0x40021014u", "17u")
 FAMILIES = (
-    _stm32("STM32F0", "STM32F0", "m0", 8_000_000, "4K", "0x48000000u", "0x40021014u", "17u"),
-    _stm32("STM32F1", "STM32F1", "m3", 8_000_000, "4K", "0x40010800u", "0x40021018u", "2u", gpio=STM32F1 + F1_CLOCK),
-    _stm32("STM32F3", "STM32F3", "m4", 8_000_000, "12K", "0x48000000u", "0x40021014u", "17u"),
-    _stm32("STM32F4", "STM32F4", "m4", 16_000_000, "32K", "0x40020000u", "0x40023830u", "0u", flash="64K", adc=F4_ADC),
-    _stm32("STM32F7", "STM32F7", "m7", 16_000_000, "64K", "0x40020000u", "0x40023830u", "0u", flash="64K"),
-    _stm32("STM32G0", "STM32G0", "m0plus", 16_000_000, "8K", "0x50000000u", "0x40021034u", "0u"),
-    _stm32("STM32G4", "STM32G4", "m4", 16_000_000, "16K", "0x48000000u", "0x4002104Cu", "0u", flash="32K"),
-    _stm32("STM32L4", "STM32L4", "m4", 16_000_000, "32K", "0x48000000u", "0x4002104Cu", "0u", flash="64K",
-           gpio=STM32 + L4_CLOCK),
+    _stm32("STM32F0", "STM32F0", "m0", 8_000_000, "4K", "0x48000000u", "0x40021014u", "17u", adc.STM32_PINS, adc.STM32F0),
+    _stm32("STM32F1", "STM32F1", "m3", 8_000_000, "4K", "0x40010800u", "0x40021018u", "2u", adc.STM32_PINS, adc.STM32F1,
+           gpio=STM32F1 + F1_CLOCK),
+    _stm32("STM32F3", r"STM32F37[38]", *_F3, adc.STM32_PINS, adc.STM32F37),
+    _stm32("STM32F3", r"STM32F(30[12]|318)(?!\w_?[BCDE])", *_F3, adc.F30_SINGLE_PINS, adc.STM32F30, helpers=adc.F30_HELPERS),
+    _stm32("STM32F3", r"STM32F30[23]\w_?[BC]|STM32F358", *_F3, adc.F30_LARGE_PINS, adc.STM32F30, helpers=adc.F30_HELPERS),
+    _stm32("STM32F3", r"STM32F30[23]\w_?[DE]|STM32F398", *_F3, adc.F30_XL_PINS, adc.STM32F30, helpers=adc.F30_HELPERS),
+    _stm32("STM32F3", "STM32F3", *_F3, adc.F30_DUAL_PINS, adc.STM32F30, helpers=adc.F30_HELPERS),
+    _stm32("STM32F4", "STM32F4", "m4", 16_000_000, "32K", "0x40020000u", "0x40023830u", "0u", adc.STM32_PINS,
+           adc.STM32F4, flash="64K"),
+    _stm32("STM32F7", "STM32F7", "m7", 16_000_000, "64K", "0x40020000u", "0x40023830u", "0u", adc.STM32_PINS,
+           adc.STM32F4, flash="64K"),
+    _stm32("STM32G0", r"STM32G0[3456][01][FGJKY]", "m0plus", 16_000_000, "8K", "0x50000000u", "0x40021034u", "0u",
+           adc.G0_SMALL_PINS, adc.STM32G0),
+    _stm32("STM32G0", "STM32G0", "m0plus", 16_000_000, "8K", "0x50000000u", "0x40021034u", "0u", adc.G0_PINS,
+           adc.STM32G0),
+    _stm32("STM32G4", "STM32G4", "m4", 16_000_000, "16K", "0x48000000u", "0x4002104Cu", "0u", adc.G4_PINS,
+           adc.STM32G4, flash="32K", helpers=adc.DEEP_HELPERS),
+    _stm32("STM32L4", "STM32L4", "m4", 16_000_000, "32K", "0x48000000u", "0x4002104Cu", "0u", adc.L4_PINS,
+           adc.STM32L4, flash="64K", gpio=STM32 + L4_CLOCK, helpers=adc.DEEP_HELPERS),
     Family("nRF52", r"NRF52\d{3}", "m4", 64_000_000, ("0x00000000", "192K"), ("0x20000000", "24K"), NRF52 + NO_CLOCK,
-           notes="P0.09 and P0.10 are NFC pins until UICR.NFCPINS frees them. "),
+           adc.NRF52_PINS, adc.NRF52, notes="P0.09 and P0.10 are NFC pins until UICR.NFCPINS frees them. "),
     Family("LPC17xx", r"LPC17[56]\d", "m3", 4_000_000, ("0x00000000", "32K"), ("0x10000000", "8K"), LPC17 + NO_CLOCK,
+           adc.LPC17_PINS, adc.LPC17,
            head=VECTORS_AT + "        . = 0x2FC; LONG(0xFFFFFFFF)   /* code read protection off */\n",
            vector7="&cm_checksum",
            extra="/* The boot ROM starts the program only when the first eight words add up to zero. */\n"
                  "extern uint32_t cm_checksum;\n"),
     Family("KL25Z", r"MKL25Z", "m0plus", 20_970_000, ("0x00000000", "32K"), ("0x20000000", "3K"), KL25,
+           adc.KL25_PINS, adc.KL25,
            head=VECTORS_AT + "        . = 0x400; LONG(0xFFFFFFFF) LONG(0xFFFFFFFF) LONG(0xFFFFFFFF) LONG(0xFFFFFFFE)"
                              "   /* flash unsecured: other values can lock the chip */\n"),
     Family("SAMD21", r"ATSAMD21", "m0plus", 8_000_000, ("0x00000000", "32K"), ("0x20000000", "4K"), SAMD21,
+           adc.SAMD21_PINS, adc.SAMD21, adc_helpers=adc.SAMD21_HELPERS,
            notes="Links at address 0: an Arduino-style bootloader needs a higher FLASH origin. "),
     Family("RP2040", r"RP2040", "m0plus", 12_000_000, ("0x10000000", "2M"), ("0x20000000", "256K"), RP2,
+           adc.RP2_PINS, adc.RP2,
            (("RESETS", "0x4000C000u"), ("BANK0_RESETS", "(1u << 5 | 1u << 8)"), ("CLOCKS", "0x40008000u"),
             ("IO_BANK", "0x40014000u"), ("PADS", "0x4001C000u"), ("XOSC", "0x40024000u"), ("OUT_SET", "0x14u"),
-            ("OUT_CLR", "0x18u"), ("OE_SET", "0x24u"), ("OE_CLR", "0x28u")),
+            ("OUT_CLR", "0x18u"), ("OE_SET", "0x24u"), ("OE_CLR", "0x28u"), ("ADC_BASE", "0x4004C000u"),
+            ("ADC_CLOCK", "0x60u")),
            head="        KEEP(*(.boot2))\n" + VECTORS_AT, extra="BOOT2", notes=CRYSTAL),
-    Family("RP2350", r"RP235\d", "m33", 12_000_000, ("0x10000000", "2M"), ("0x20000000", "512K"), RP2,
-           (("RESETS", "0x40020000u"), ("BANK0_RESETS", "(1u << 6 | 1u << 9)"), ("CLOCKS", "0x40010000u"),
-            ("IO_BANK", "0x40028000u"), ("PADS", "0x40038000u"), ("XOSC", "0x40048000u"), ("OUT_SET", "0x18u"),
-            ("OUT_CLR", "0x20u"), ("OE_SET", "0x38u"), ("OE_CLR", "0x40u")),
-           head=VECTORS_AT + "        /* image definition the boot ROM looks for: secure Arm program, vectors at ORIGIN */\n"
-                             "        LONG(0xFFFFDED3) LONG(0x10210142) LONG(0x203) LONG(ORIGIN(FLASH))\n"
-                             "        LONG(0x3FF) LONG(0) LONG(0xAB123579)\n", notes=CRYSTAL),
-    Family("EFM32G", r"EFM32G\d", "m3", 14_000_000, ("0x00000000", "16K"), ("0x20000000", "8K"), EFM32G + NO_CLOCK),
+    _rp2350(r"RP235\dB", adc.RP2350B_PINS),
+    _rp2350(r"RP235\d", adc.RP2_PINS),
+    Family("EFM32G", r"EFM32G\d", "m3", 14_000_000, ("0x00000000", "16K"), ("0x20000000", "8K"), EFM32G + NO_CLOCK,
+           adc.EFM32G_PINS, adc.EFM32G),
 )
 
 
@@ -506,7 +510,7 @@ def adapter(part):
         "#include <stdint.h>\n#include <stddef.h>\n" + defines
         + "#define REG(address) (*(volatile uint32_t *)(address))\n"
           "void cm_wait_us(unsigned us);\n",
-        family.gpio, family.adc, BUS, STARTUP, extra + VECTORS.replace("VECTOR7", family.vector7)])
+        family.gpio, adc.code(family.adc_pins, family.adc, family.adc_helpers), BUS, STARTUP, extra + VECTORS.replace("VECTOR7", family.vector7)])
     link = LINKER.format(family=family.name, flash=family.flash[0], flash_size=family.flash[1], ram=family.ram[0],
                          ram_size=family.ram[1], head=family.head)
     if "cm_checksum" in family.vector7:
@@ -515,4 +519,4 @@ def adapter(part):
              "-ffunction-sections", "-Wl,--gc-sections", "-nostartfiles", "--specs=nano.specs"]
     return {"family": family.name, "clock_hz": family.hz, "files": {"board.c": code, "board.ld": link}, "flags": flags,
             "build": "arm-none-eabi-gcc " + " ".join(flags) + " -T board.ld diagnostics.c board.c -o firmware.elf",
-            "max_baud": family.hz // 100, "adc": family.adc is not NO_ADC, "notes": family.notes}
+            "max_baud": family.hz // 100, "adc_pins": frozenset(family.adc_pins), "notes": family.notes}

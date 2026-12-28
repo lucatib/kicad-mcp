@@ -25,24 +25,35 @@ void cm_input_pullup(unsigned pin) { mode(pin, 0, 1); }
 int cm_read(unsigned pin) { return REG(port(pin) + 0x10) >> pin%32u & 1u; }
 static void board_clock(void) { }
 
-int cm_adc(unsigned pin) {           /* 12 bits, PA0-7, PB0-1 and PC0-5 */
-    unsigned bank = pin/32u, bit = pin%32u, channel = bank == 0 ? bit : bank == 1 ? 8u + bit : 10u + bit;
-    if (bank > 2 || bit >= (bank == 0 ? 8u : bank == 1 ? 2u : 6u)) return -1;
+static const uint8_t adc_pins[][2] = {   /* logical pin, channel */
+    {0, 0}, {1, 1}, {2, 2}, {3, 3}, {4, 4}, {5, 5}, {6, 6}, {7, 7}, {32, 8}, {33, 9}, {64, 10}, {65, 11}, {66, 12}, {67, 13}, {68, 14}, {69, 15}};
+static int adc_channel(unsigned pin) {
+    for (unsigned i = 0; i < sizeof adc_pins/sizeof *adc_pins; ++i)
+        if (adc_pins[i][0] == pin) return adc_pins[i][1];
+    return -1;
+}
+static int adc_wait(uint32_t reg, uint32_t mask, uint32_t value) {   /* about 1 ms at most */
+    for (unsigned i = 0; i < 1000; ++i) {
+        if ((REG(reg) & mask) == value) return 0;
+        cm_wait_us(1);
+    }
+    return -1;
+}
+__attribute__((weak)) int cm_adc(unsigned pin) {     /* 0-4095 of the supply, -1 without a channel */
+    int channel = adc_channel(pin);
+    if (channel < 0) return -1;
     mode(pin, 3, 0);
     REG(0x40023844) |= 1u << 8;                       /* ADC1 clock */
     (void)REG(0x40023844);
     REG(0x4001200C) = 0x07FFFFFF;                     /* longest sampling time, for high impedances */
     REG(0x40012010) = 0x3FFFFFFF;
-    REG(0x40012034) = channel;
+    REG(0x40012034) = (uint32_t)channel;
     REG(0x40012008) = 1u;
     cm_wait_us(5);
     REG(0x40012000) = 0;
     REG(0x40012008) = 1u | 1u << 30;
-    for (unsigned i = 0; i < 1000; ++i) {
-        if (REG(0x40012000) & 2u) return (int)(REG(0x4001204C) & 0xFFFu);
-        cm_wait_us(1);
-    }
-    return -1;
+    if (adc_wait(0x40012000, 2u, 2u)) return -1;
+    return (int)(REG(0x4001204C) & 0xFFFu);
 }
 
 #ifndef CM_TICKS

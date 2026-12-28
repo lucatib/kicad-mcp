@@ -119,6 +119,20 @@ def test_second_stage_boot_is_the_source_beside_it(tmp_path):
     assert struct.pack("<63I", *boards.BOOT2[:63]) == code.ljust(252, b"\0")
 
 
+# one part for each cm_adc, and for each set of channels inside a family
+ADC_PARTS = """STM32F030R8Tx STM32F103C8Tx STM32F301C8Tx STM32F303VCTx STM32F302CCTx STM32F303VETx STM32F373CCTx STM32F401RETx STM32F746ZGTx
+STM32G031K8Tx STM32G071RBIx STM32G431RBTx STM32L475VGTx nRF52832-QFxx LPC1768FBD100 MKL25Z128VFM4 ATSAMD21G18A-A RP2040 RP2350A
+RP2350B EFM32G230F128G-E-QFN64""".split()
+
+
+@pytest.mark.parametrize("part", ADC_PARTS)
+def test_adc_compiles_for_the_chip(tmp_path, part):
+    board = boards.adapter(part)
+    main = ("int cm_adc(unsigned);\nvolatile int reading;\nvoid diagnostics_init(void) {}\n"
+            "void diagnostics_tick(void) { reading = cm_adc(reading); }\n")
+    build(tmp_path, dict(board["files"], **{"diagnostics.c": main}), board["flags"])
+
+
 def test_buses_against_simulated_devices(tmp_path):
     (tmp_path / "bus.c").write_text(boards.BUS, newline="\n")
     (tmp_path / "dht.c").write_text(cortex.DHT, newline="\n")
@@ -212,8 +226,9 @@ def test_the_result_says_what_the_board_cannot_do():
         return (net("/POT", ("U1", "2", function), ("RV1", "2", "2")), net("+3V3", ("RV1", "1", "1")),
                 net("GND", ("RV1", "3", "3")))
 
-    assert "returns -1" in made("nRF52840", *pot("P0.02"))["review"]
-    assert "returns -1" not in made("STM32F401RETx", *pot("PA0"))["review"]
+    assert "does not read P0.06" in made("nRF52840", *pot("P0.06"))["review"]
+    assert "does not read" not in made("nRF52840", *pot("P0.02"))["review"]
+    assert "does not read" not in made("STM32F401RETx", *pot("PA0"))["review"]
     uart = [net("/TX", ("U1", "2", "P0[2]"), ("J1", "2", "Pin_2")), net("/RX", ("U1", "3", "P0[3]"), ("J1", "3", "Pin_3")),
             net("GND", ("J1", "1", "Pin_1"))]
     for baud, refused in (("9600", False), ("115200", True)):  # 4 MHz is too slow for 115200 in software
