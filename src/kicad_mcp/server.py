@@ -2494,7 +2494,8 @@ def generate_peripheral_firmware(path: str, reference: str = "U1", target: str =
 def extract_firmware_pinout(source: str) -> dict:
     """Read literal PIN_LED, LED_PIN or STM32CubeMX LED_Pin/LED_GPIO_Port declarations.
 
-    Also the pin macros of the Nordic, NXP, Microchip, Raspberry Pi and Silicon Labs SDKs.
+    Also the pin macros of the Nordic, NXP, Microchip (ASF4, avr-libc, XC8, MCC),
+    Raspberry Pi and Silicon Labs toolchains.
 
     Review assignments and skipped_lines before passing assignments to create_pinout_schematic.
     No preprocessing or execution. Numeric values are GPIO IDs, including for Arduino.
@@ -2528,8 +2529,12 @@ def create_pinout_schematic(
     sheet of a KiCad project, symbols are annotated under that project's
     hierarchy. The file is written directly and does not need KiCad running.
     """
+    index = symbol_index(_project_dir_of(output, project_dir))
+    if mcu_lib_id.startswith("MCU_Microchip_"):    # firmware says PB6 or RB0, the symbol XTAL1/PB6
+        from . import cortex
+        assignments = cortex.resolve(assignments, index.pins(mcu_lib_id), mcu_lib_id)
     return generate_pinout_schematic(
-        symbol_index(_project_dir_of(output, project_dir)), output, mcu_lib_id, assignments,
+        index, output, mcu_lib_id, assignments,
         title=title, mcu_reference=reference, mcu_footprint=footprint,
         connect_power=connect_power, global_nets=global_nets,
     )
@@ -3913,7 +3918,7 @@ def analyze_thermal(board: str, loads: list[dict], ambient_c: float = 25) -> dic
 def generate_firmware_pinout(path: str, reference: str, target: str,
                              overrides: dict[str, str] | None = None, variant: str | None = None,
                              blink_net: str | None = None) -> dict:
-    """Return arduino/esp32/micropython, stm32/zephyr or cortex_m GPIO aliases and bus peers.
+    """Return arduino/esp32/micropython, stm32/zephyr, cortex_m, avr or pic GPIO aliases and bus peers.
     Map ambiguous package pins with overrides e.g. {"12":"GPIO5"}. Zephyr macros assume active high.
     Supply an exact LED net (e.g. /LED) for a standalone Arduino, ESP32 Arduino or MicroPython
     blink program. Only select a GPIO verified safe to drive.

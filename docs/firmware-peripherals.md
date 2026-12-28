@@ -149,6 +149,14 @@ sensors are not inferred from vendor calls.
 | Microchip ASF4 | `PORT_PA17`, `GPIO(GPIO_PORTA, 17)` | `gpio_set_pin_direction` | `gpio_set_pin_pull_mode` |
 | Raspberry Pi Pico | `LED_PIN 25` | `gpio_set_dir` | `gpio_pull_up` |
 | Silicon Labs emlib | `LED_PORT gpioPortA` with `LED_PIN 5` | `GPIO_PinModeSet` | `GPIO_PinModeSet` |
+| Microchip avr-libc | `LED_PIN PB5`, or `LED_PORT PORTB` with `LED_PIN 5` or `PIN5_bm` | `DDRB \|=` | `DDRD &= ~` and `PORTD \|=` |
+| Microchip XC8 | `LED_TRIS TRISBbits.TRISB0`, `LED_PIN RB0` | `LED_TRIS = 0` | `BUTTON_WPU = 1` |
+| Microchip MCC | `LED_LAT LATBbits.LATB0` | `LED_SetDigitalOutput`, `LED_SetHigh`, `LED_Toggle` | `BUTTON_SetPullup` |
+
+`generate_firmware_pinout` writes the same pins back for AVR (`target="avr"`:
+`PORT`, `DDR`, `PIN` register and bit) and for PIC (`target="pic"`: `TRIS`,
+`LAT`, `PORT` bits; a part without `LAT` registers leaves that macro unused).
+There is no board adapter or peripheral code for AVR and PIC.
 
 ### Board adapters
 

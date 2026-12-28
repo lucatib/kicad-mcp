@@ -6,8 +6,8 @@ from .errors import ToolInputError
 
 
 def generate(pins, target, overrides, blink_net=None):
-    if target not in ("arduino", "esp32", "stm32", "micropython", "zephyr", "cortex_m"):
-        raise ToolInputError("Choose arduino, esp32, stm32, micropython, cortex_m or zephyr.")
+    if target not in ("arduino", "esp32", "stm32", "micropython", "zephyr", "cortex_m", "avr", "pic"):
+        raise ToolInputError("Choose arduino, esp32, stm32, micropython, cortex_m, zephyr, avr or pic.")
     if overrides.keys() - {p["pin"] for p in pins}:
         raise ToolInputError("Override refers to an unknown pin.")
     lines, skipped, buses, used = [], [], [], set()
@@ -29,8 +29,23 @@ def generate(pins, target, overrides, blink_net=None):
             continue
         port = re.fullmatch(r"P([A-K])([0-9]|1[0-5])", function)
         gpio = re.fullmatch(r"(?:GPIO_?|IO)([0-9]+)", function)
-        if target == "cortex_m" and cortex.pin(function):
+        label = (cortex.pin(function) or ("",))[0]
+        avr = target == "avr" and not alias[0].isdigit() and re.fullmatch(r"P([A-L])([0-7])", label)
+        pic = target == "pic" and not alias[0].isdigit() and re.fullmatch(r"R([A-K])(\d{1,2})|GP(\d)", label)
+        if target == "cortex_m" and label and not label.startswith("R"):     # R: a PIC port
             code = cortex.define(alias, function, "GPIO")
+        elif avr:
+            bank, bit = avr.groups()
+            code = (f"#define {alias}_PORT PORT{bank}\n#define {alias}_DDR DDR{bank}\n"
+                    f"#define {alias}_INPUT PIN{bank}\n#define {alias}_PIN {bit}")
+        elif pic and pic[3]:
+            code = (f"#define {alias}_TRIS TRISIObits.TRISIO{pic[3]}\n"
+                    f"#define {alias}_PORT GPIObits.GP{pic[3]}")
+        elif pic:
+            bank, bit = pic[1], pic[2]
+            code = (f"#define {alias}_TRIS TRIS{bank}bits.TRIS{bank}{bit}\n"
+                    f"#define {alias}_LAT LAT{bank}bits.LAT{bank}{bit}\n"
+                    f"#define {alias}_PORT PORT{bank}bits.R{bank}{bit}")
         elif target == "stm32" and port:
             code = (f"#define PIN_{alias}_PORT GPIO{port[1]}\n"
                     f"#define PIN_{alias}_MASK GPIO_PIN_{port[2]}")
@@ -93,7 +108,7 @@ def extract(source: str) -> dict:
         assignments[pin] = name
         names[name] = pin
 
-    found = []
+    found, registers = [], set()
     for number, line in enumerate(source.splitlines(), 1):
         if line.lstrip().startswith("#") or ";" in line:
             line = line.split("//", 1)[0]
@@ -105,6 +120,8 @@ def extract(source: str) -> dict:
                 r"(\w+)\s*=\s*([^;#]+);?\s*(?:#.*)?", line)
         if not match:
             continue
+        if cortex.PIC_REGISTER.fullmatch(match[2].strip()):
+            registers.add(number)
         found.append((number, match[1].upper(), cortex.notation(match[2].strip())))
     pairs, beside = cortex.port_pairs(found)
     for physical, name in pairs:
@@ -112,6 +129,10 @@ def extract(source: str) -> dict:
     skipped.extend(beside["unknown"])
     for number, key, value in found:
         if number in beside["read"] or number in beside["unknown"]:
+            continue
+        # A PIC register bit names its signal whatever the macro's suffix: LED_TRIS, LED_LAT, LED.
+        if number in registers:
+            add(value, re.sub(r"^PIN_|_(?:TRIS|LAT|PORT|PIN|WPU|ANS)$", "", key))
             continue
         # CubeMX main.h uses e.g. LD2_Pin and LD2_GPIO_Port.
         if key.endswith("_GPIO_PORT"):

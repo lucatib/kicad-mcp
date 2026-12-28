@@ -12,12 +12,12 @@ def pin(function):
     found = set()
     for name in function.upper().split("/"):
         name = name.strip()
-        alpha = re.fullmatch(r"P(?:T)?([A-Z])(\d{1,2})", name)
+        alpha = re.fullmatch(r"(?:PT?([A-Z])|R([A-HJK]))(\d{1,2})", name)     # PIC writes RB0
         numeric = re.fullmatch(r"(?:PIO|P)(\d{1,2})[._](\d{1,2})", name)
         bracket = re.fullmatch(r"P(\d{1,2})\[(\d{1,2})\]", name)
         single = re.fullmatch(r"(?:GPIO_?|GP|DIO_?)(\d{1,3})", name)
         if alpha:
-            bank, bit = ord(alpha[1])-65, int(alpha[2])
+            bank, bit = ord(alpha[1] or alpha[2])-65, int(alpha[3])
         elif numeric or bracket:
             bank, bit = map(int, (numeric or bracket).groups())
         elif single:
@@ -41,12 +41,26 @@ def literal(value):
     return m[1]
 
 
+# one bit of a PIC register, as XC8 and MPLAB Code Configurator write it
+PIC_REGISTER = re.compile(r"(?:(?:PORT([A-K])bits\.R\1|LAT([A-K])bits\.LAT\2|TRIS([A-K])bits\.TRIS\3|"
+                          r"WPU([A-K])bits\.WPU\4|ANSEL([A-K])bits\.ANS(?:EL)?\5)(\d{1,2})|"
+                          r"(?:GPIObits\.GP|TRISIObits\.TRISIO)(\d))")
+
+
 def notation(value):
     """A vendor's way of writing one pin as this module's: PORT_PA17 -> PA17, (25u) -> 25."""
     if m := re.fullmatch(r"\(\s*(\w+)\s*\)", value):
         value = m[1]
     if m := re.fullmatch(r"(\d+)[uU]?[lL]?", value):
         return m[1]
+    if m := PIC_REGISTER.fullmatch(value):
+        return f"GP{m[7]}" if m[7] else f"R{next(filter(None, m.groups()[:5]))}{m[6]}"
+    if m := re.fullmatch(r"_(?:LAT|R|TRIS)([A-K])(\d{1,2})", value):              # XC16
+        return f"R{m[1]}{m[2]}"
+    if m := re.fullmatch(r"(?:PORT|PIN|DD)([A-L])([0-7])", value):                # avr-libc
+        return f"P{m[1]}{m[2]}"
+    if m := re.fullmatch(r"_BV\(\s*(P[A-L][0-7])\s*\)|\(\s*1[uU]?\s*<<\s*(P[A-L][0-7])\s*\)", value):
+        return m[1] or m[2]
     if m := re.fullmatch(r"NRF_GPIO_PIN_MAP\(\s*(\d+)\s*,\s*(\d+)\s*\)", value):
         if int(m[2]) > 31:
             raise ToolInputError("Nordic GPIO index must be 0 through 31.")
@@ -59,12 +73,12 @@ def notation(value):
     return value
 
 
-PORT_MACRO = re.compile(r"(.+?)_(?:GPIO_PORT|PORT|GPIO)")
+PORT_MACRO = re.compile(r"(.+?)_(?:GPIO_PORT|PORT|GPIO|DDR)")
 PIN_MACRO = re.compile(r"(.+?)_(?:GPIO_PIN|PIN)")
 
 
 def _port(value):
-    m = re.fullmatch(r"(?:gpioPort|(?:GPIO_)?PORT|GPIO|PT)([A-Z])|(?:(?:LPC_)?GPIO|NRF_P)?(\d)", value)
+    m = re.fullmatch(r"(?:gpioPort|(?:GPIO_)?PORT|GPIO|PT|DDR)([A-Z])|(?:(?:LPC_)?GPIO|NRF_P)?(\d)", value)
     return (m[1] or m[2]) if m else None
 
 
@@ -81,6 +95,8 @@ def port_pairs(found):
     pairs, lines = [], {"read": set(), "unknown": set()}
     for number, key, value in found:
         m = PIN_MACRO.fullmatch(key)
+        if mask := re.fullmatch(r"PIN([0-7])_b[mp]", value):    # AVR: a bit of the port beside it
+            value = mask[1]
         if not m or not value.isdigit() or m[1] not in ports:
             continue
         banks = {bank for _, bank in ports[m[1]]}
@@ -103,14 +119,23 @@ def vendor_mode(code, net):
               rf"GPIO_PinWrite\(\s*{two}\b",
               rf"GPIO_Port(?:Toggle|Set|Clear)\(\s*{net}_GPIO\s*,\s*1[uU]?\s*<<\s*{net}_(?:GPIO_)?PIN\b",
               rf"Chip_GPIO_SetPinDIROutput\(\s*\w+\s*,\s*{two}\s*\)")
+    # Microchip: MCC pin functions, XC8 TRIS and avr-libc registers
+    calls = (rf"{net}_(?:SetDigitalOutput|SetHigh|SetLow|Toggle)\s*\(", rf"{net}_TRIS\s*=\s*0\b",
+             rf"(?:{net}_DDR|DDR[A-L])\s*\|=[^;]*\b{net}_PIN\b")
     pulls = (rf"gpio_pull_up\(\s*{one}\s*\)",
              rf"nrf_gpio_cfg_input\(\s*{one}\s*,\s*NRF_GPIO_PIN_PULLUP\s*\)",
              rf"gpio_set_pin_pull_mode\(\s*{one}\s*,\s*GPIO_PULL_UP\s*\)",
              rf"GPIO_PinModeSet\(\s*{two}\s*,\s*gpioModeInputPull(?:Filter)?\s*,\s*1\s*\)",
              rf"GPIO_PinRead\(\s*{two}\s*\)",
              rf"Chip_IOCON_PinMux\(\s*\w+\s*,\s*{two}\s*,\s*IOCON_MODE_PULLUP\b")
-    out = any(re.search(r"\b" + p, code, re.I) for p in drives)
-    pulled = any(re.search(r"\b" + p, code, re.I) for p in pulls)
+    used = re.sub(r"(?m)^[ \t]*#[ \t]*define\b(?:.*\\\n)*.*$", "", code)     # MCC defines all of them per pin
+    avr_in = (rf"(?:{net}_DDR|DDR[A-L])\s*&=\s*~[^;]*\b{net}_PIN\b",
+              rf"(?:{net}_PORT|PORT[A-L])\s*\|=[^;]*\b{net}_PIN\b")
+    out = (any(re.search(r"\b" + p, code, re.I) for p in drives)
+           or any(re.search(r"\b" + p, used, re.I) for p in calls))
+    pulled = (any(re.search(r"\b" + p, code, re.I) for p in pulls)
+              or any(re.search(rf"\b{net}{p}", used, re.I) for p in (r"_SetPullup\s*\(", r"_WPU\s*=\s*1\b"))
+              or all(re.search(r"\b" + p, used, re.I) for p in avr_in))
     if out == pulled:
         return None
     return "OUTPUT" if out else "INPUT_PULLUP"
@@ -118,7 +143,7 @@ def vendor_mode(code, net):
 
 def _style(label):
     """Notations that name a pin the same way: PA5 and PTA5, P1.18 and P1[18], GPIO25 alone."""
-    return "letter" if re.match(r"PT?[A-Z]\d", label) else "port" if re.match(r"P(?:IO)?\d", label) else "number"
+    return "letter" if re.match(r"(?:PT?|R)[A-Z]\d", label) else "port" if re.match(r"P(?:IO)?\d", label) else "number"
 
 
 def resolve(assignments, pins, lib_id=""):
@@ -154,7 +179,7 @@ def detect(data, reference):
                 continue
             function = node["function"].upper()
             parsed = pin(function) or pin(function.removesuffix("_"+node["pin"].upper()))
-            if parsed:
+            if parsed and not parsed[0].startswith("R"):     # a PIC is not a Cortex-M
                 label, bank, bit = parsed
                 key = bank*32+bit
                 if key in labels and labels[key] != label:
