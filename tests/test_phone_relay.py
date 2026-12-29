@@ -5,8 +5,11 @@ import json
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import zipfile
+from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
@@ -133,6 +136,9 @@ def test_a_scan_opens_and_closes_its_relay(tmp_path, monkeypatch):
         def __init__(self, address):
             pass
 
+        def receive(self, on_frame):
+            Fake.on_frame = staticmethod(on_frame)
+
         def failure(self):
             return None
 
@@ -155,3 +161,72 @@ def test_without_the_programs_the_remedy_is_to_install_them(tmp_path, monkeypatc
     with pytest.raises(ToolInputError) as e:
         phone_relay.Relay("127.0.0.1")
     assert "install_phone_relay" in e.value.as_dict()["remedy"]
+
+
+def _ask(port, method, path, body=None, headers=None):
+    c = HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        c.request(method, path, body, headers or {})
+        r = c.getresponse()
+        return r.status, dict(r.getheaders()), r.read()
+    finally:
+        c.close()
+
+
+@pytest.fixture
+def gateway():
+    class MediaMTX(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            self.send_response(201)
+            self.send_header("Location", self.path + "/1")
+            self.end_headers()
+            self.wfile.write(b"answer to " + body)
+
+    behind = HTTPServer(("127.0.0.1", 0), MediaMTX)
+    threading.Thread(target=behind.serve_forever, daemon=True).start()
+    g = phone_relay.Gateway("pcb-secret", behind.server_address[1])
+    yield g
+    g.stop()
+    behind.shutdown()
+    behind.server_close()
+
+
+def test_the_gateway_hands_the_connection_to_mediamtx(gateway):
+    status, headers, body = _ask(gateway.port, "POST", "/pcb-secret/whip", b"offer")
+    assert (status, headers["Location"], body) == (201, "/pcb-secret/whip/1", b"answer to offer")
+
+
+def test_the_gateway_takes_frames_on_the_secret_path_only(gateway, monkeypatch):
+    got = []
+    assert _ask(gateway.port, "POST", "/pcb-secret/frame", b"x")[0] == 503
+    gateway.on_frame = lambda data: got.append(data) or data != b"bad"
+    status, headers, _ = _ask(gateway.port, "POST", "/pcb-secret/frame", b"jpeg")
+    assert status == 204 and headers["Access-Control-Allow-Origin"] == phone_relay.PWA_ORIGIN
+    assert _ask(gateway.port, "OPTIONS", "/pcb-secret/frame")[0] == 204
+    assert _ask(gateway.port, "POST", "/pcb-secret/frame", b"bad")[0] == 400
+    for path in ("/", "/frame", "/pcb-other/frame", "/pcb-other/whip", "/pcb-secret/whipped"):
+        assert _ask(gateway.port, "POST", path, b"x")[0] == 404
+    monkeypatch.setattr(phone_relay, "MAX_FRAME", 3)
+    assert _ask(gateway.port, "POST", "/pcb-secret/frame", b"long")[0] == 413
+    assert got == [b"jpeg", b"bad"]
+
+
+def test_frames_through_the_tunnel_are_a_stream(tmp_path, monkeypatch):
+    cv2 = pytest.importorskip("cv2")
+    import numpy as np
+
+    monkeypatch.setattr(board_scan.notify, "tell", lambda *a: None)
+    s = board_scan.Session(tmp_path, "127.0.0.1", 1935, 60, "ffmpeg", "pwa", "https://x/pcb/whip")
+    jpeg = cv2.imencode(".jpg", np.full((48, 64, 3), 90, np.uint8))[1].tobytes()
+    assert not s.take_jpeg(b"") and not s.take_jpeg(b"not a picture") and s.state == "listening"
+    assert s.take_jpeg(jpeg) and s.take_jpeg(jpeg)
+    out = s.status()
+    assert out["state"] == "streaming" and out["through_tunnel"] and out["dimensions"] == [64, 48]
+    assert s.connection == 1 and s.received == 2
+    with s.lock:
+        s._go_stale("Gone.")
+    assert s.take_jpeg(jpeg) and s.connection == 2 and s.state == "streaming"

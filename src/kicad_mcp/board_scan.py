@@ -134,9 +134,10 @@ def pwa_guide(destination: str = "https://<relay-host>:8889/pcb/whip",
         setup["computer"][0], setup["computer"][1],
         "Without a whip_endpoint, start_board_scan opens the way in by itself: call install_phone_relay once "
         "(MediaMTX and cloudflared, for Windows, macOS and Linux). There is no certificate to make or install. "
-        "It needs the internet to connect; the video itself stays on the local network.",
-        "If the phone connects and no picture comes, allow MediaMTX in this computer's firewall "
-        f"(UDP {phone_relay.ICE_PORT}, private network) and check both are on the same network.",
+        "It needs the internet. On one network the video goes straight to this computer; from another one, or on "
+        "mobile data, it comes through the Cloudflare tunnel, with fewer frames a second.",
+        "If board_scan_status says through_tunnel on the same network, allow MediaMTX in this computer's firewall "
+        f"(UDP {phone_relay.ICE_PORT}, private network) for the direct, faster way.",
     ] if not own_relay else [
         setup["computer"][0], setup["computer"][1],
         "Start a trusted local MediaMTX relay with HTTPS WHIP, CORS for https://lucatib.github.io "
@@ -148,9 +149,9 @@ def pwa_guide(destination: str = "https://<relay-host>:8889/pcb/whip",
     if destination != "https://<relay-host>:8889/pcb/whip":
         camera_url = _pwa_link(destination)
     setup["phone_app"] = [
-        f"Open PWA Camera: {camera_url}",
-        "Press Start streaming with QR and point the phone at the QR code start_board_scan shows: PWA Camera reads the address "
-        "and starts streaming.",
+        f"Scan the QR code start_board_scan shows with the phone's own camera, or open {camera_url}",
+        "Confirm the computer's address and allow the camera: streaming starts by itself.",
+        "With PWA Camera already open, Start with QR reads the same code.",
         *(["The HTTPS certificate must be trusted by the phone."]
           if own_relay else ["Each scan has a new address: scan its QR code again."]),
         "Wait for LIVE on the phone and for board_scan_status to show streaming.",
@@ -393,6 +394,7 @@ class Session:
         self.diagnostics: deque[str] = deque(maxlen=40)
         self.newest = None
         self.newest_at = 0.0
+        self.through_tunnel = False   # frames come from the relay's gateway, not from FFmpeg
         self.connection = 0           # a new publisher connection starts a new one
         self.frames = 0
         self.connected_at = 0.0       # the first frame of this connection, and how many came since
@@ -450,28 +452,43 @@ class Session:
         connected = False
         try:
             for img in read_bmp_frames(proc.stdout):
-                now = time.monotonic()
                 with self.lock:
                     if proc is not self.proc:
                         return
-                    if not connected:
-                        connected = True
-                        self.connection += 1
-                        self.connected_at, self.received = now, 0
-                        self.rate.clear()
-                        self._tell("The phone's picture is arriving." if self.connection == 1 else
-                                   "The stream is back.")
-                        self.state, self.error = "streaming", None
-                    self.newest, self.newest_at = img, now
-                    self.frames += 1
-                    self.received += 1
-                    self.rate.append(now)
-                    if self.burst is not None and self.burst[0] == self.connection:
-                        self.burst[1].append(img)
-                    self.lock.notify_all()
+                    self._take(img, new=not connected, through_tunnel=False)
+                    connected = True
         except ValueError as exc:
             with self.lock:
                 self.error = str(exc)
+
+    def _take(self, img, new: bool, through_tunnel: bool) -> None:
+        """A frame arrived; `new` when it is the first of its connection. Called with the lock held."""
+        now = time.monotonic()
+        if new:
+            self.connection += 1
+            self.connected_at, self.received = now, 0
+            self.rate.clear()
+            self._tell("The phone's picture is arriving." if self.connection == 1 else "The stream is back.")
+            self.state, self.error = "streaming", None
+        self.through_tunnel = through_tunnel
+        self.newest, self.newest_at = img, now
+        self.frames += 1
+        self.received += 1
+        self.rate.append(now)
+        if self.burst is not None and self.burst[0] == self.connection:
+            self.burst[1].append(img)
+        self.lock.notify_all()
+
+    def take_jpeg(self, data: bytes) -> bool:
+        """A frame PWA Camera sent through the tunnel. False if it is not a picture."""
+        cv2, np = _cv()
+        img = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
+        if img is None:
+            return False
+        with self.lock:
+            if not self.stopping and self.state in ("listening", "stale", "streaming"):
+                self._take(img, new=self.state != "streaming" or not self.through_tunnel, through_tunnel=True)
+        return True
 
     def _supervise(self) -> None:
         try:
@@ -496,6 +513,8 @@ class Session:
                     self.error = f"The way in for PWA Camera closed ({failure}). Start another scan."
                     self._tell("The phone's connection to this computer closed: start another scan.")
                     break
+                if self.state == "streaming" and self.through_tunnel and now - self.newest_at <= STALE_S:
+                    continue   # FFmpeg has nothing to read meanwhile
                 exited = self.proc is not None and self.proc.poll() is not None
                 if self.state == "streaming" and (now - self.newest_at > STALE_S or exited):
                     self._go_stale("The stream stopped: no frame for "
@@ -520,9 +539,8 @@ class Session:
     def _listen_failure(self) -> str:
         tail = " ".join(self.diagnostics)
         if self.relay:
-            return ("Waiting for PWA Camera to scan the QR code. If the phone already says connected, allow "
-                    f"MediaMTX in this computer's firewall (UDP {phone_relay.ICE_PORT}) and check both are on "
-                    "the same network.")
+            return ("Waiting for PWA Camera: open the QR code's link on the phone and confirm. On another "
+                    "network the picture takes some ten seconds to find its way through the tunnel.")
         if self.source == "pwa":
             return (f"Waiting for PWA Camera at {self.destination}; check MediaMTX, trusted HTTPS, "
                     f"ICE connectivity and the local RTSP port {self.rtsp_port}. Decoder: " + tail[-300:])
@@ -569,6 +587,7 @@ class Session:
         now = time.monotonic()
         with self.lock:
             out = {"session_id": self.id, "state": self.state, "destination": self.destination, "source": self.source,
+                   "through_tunnel": self.state == "streaming" and self.through_tunnel,
                    "folder": str(self.folder), "expires_in_s": max(0, round(self.deadline - now)),
                    "frames_decoded": self.frames, "last_error": self.error, "events": list(self.events),
                    "accepted": {f: r["file"] for f, r in self.store.active().items()}}
@@ -836,6 +855,8 @@ def start(output_dir: str, local_address: str | None = None, port: int = 1935, d
             folder.mkdir(parents=True)
             session = Session(folder.resolve(), address, int(port), float(duration_s), ffmpeg,
                               source, whip_endpoint, int(rtsp_port), relay)
+            if relay:
+                relay.receive(session.take_jpeg)
         except BaseException:
             if relay:
                 relay.stop()
@@ -862,12 +883,12 @@ def start(output_dir: str, local_address: str | None = None, port: int = 1935, d
         _write_atomic(qr, qr_png(_pwa_link(session.destination)))
         return {"session_id": session.id, "state": session.state, "source": source,
                 "qr_code": str(qr), "qr_code_on_screen": notify.show_picture(qr),
-                "tell_the_operator": f"In PWA Camera ({PWA_URL}) press Start streaming with QR and point the phone at the QR code "
-                                     f"in {qr}. Show them the picture.",
+                "tell_the_operator": f"Scan the QR code in {qr} with the phone's own camera, open the link and "
+                                     "confirm: streaming starts by itself. Show them the picture.",
                 "destination": session.destination, "phone_app_url": PWA_URL,
                 "rtsp_url": f"rtsp://127.0.0.1:{session.rtsp_port}/{session.rtsp_path}", "folder": str(session.folder),
                 "expires_in_s": round(duration_s), "setup": pwa_guide(session.destination, int(rtsp_port), own_relay=relay is None),
-                "next": "Once PWA Camera has scanned the QR code, call board_scan_status until streaming. "
+                "next": "Once the phone has opened the link, call board_scan_status until streaming. "
                         "Stop the PWA publisher separately when finished."}
     return {"session_id": session.id, "state": session.state, "destination": session.destination, "source": source,
             "app": APP, "stream_name": STREAM, "folder": str(session.folder),

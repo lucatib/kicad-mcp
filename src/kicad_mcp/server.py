@@ -1504,7 +1504,8 @@ def start_board_scan(output_dir: str, local_address: str | None = None, port: in
     """Photograph a board live from a phone (local sessions only).
 
     camera_source="pwa" (default): the PWA Camera web page. Opens a temporary HTTPS address to this
-    computer (install_phone_relay once, and the internet; the video stays on the local network); show
+    computer (install_phone_relay once, and the internet). The phone may be on another network or on
+    mobile data: the video then comes through the Cloudflare tunnel, else straight over the LAN. Show
     the operator the QR code in the result. Own MediaMTX: its HTTPS `whip_endpoint` ending in
     /pcb/whip, loopback RTSP on `rtsp_port`.
     camera_source="rtmp": an app (AnyCamera, Larix) publishes to the returned `destination`; FFmpeg

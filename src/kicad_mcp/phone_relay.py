@@ -1,8 +1,13 @@
 """PWA Camera's way to this computer: a MediaMTX relay behind a temporary HTTPS address.
 
-    phone browser -- HTTPS, to agree on the connection --> Cloudflare quick tunnel -> MediaMTX
+    phone browser -- HTTPS, to agree on the connection --> Cloudflare quick tunnel -> Gateway -> MediaMTX
     phone browser -- video, WebRTC over the local network ------------------------> MediaMTX
     MediaMTX -- RTSP on the loopback --> the FFmpeg of board_scan
+
+    on another network (mobile data, a company's Wi-Fi), where that video cannot arrive:
+    phone browser -- JPEG frames, HTTPS --> Cloudflare quick tunnel -> Gateway --> board_scan
+
+A quick tunnel carries HTTP and no UDP, so WebRTC's video cannot go through it: frames can.
 
 A browser gives a page its camera, and lets it reach a receiver, over HTTPS only.
 The tunnel's address has a certificate every phone accepts, so none is made or
@@ -17,6 +22,7 @@ KICAD_MCP_MEDIAMTX or KICAD_MCP_CLOUDFLARED, the newest `install` unpacked, PATH
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import platform
@@ -33,6 +39,8 @@ import time
 import urllib.request
 import zipfile
 from collections import deque
+from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from .errors import ToolInputError
@@ -42,6 +50,8 @@ REPOS = {"mediamtx": "bluenviron/mediamtx", "cloudflared": "cloudflare/cloudflar
 PWA_ORIGIN = "https://lucatib.github.io"
 ICE_PORT = 8189
 START_S = 45.0
+MAX_FRAME = 12 * 1024 * 1024
+MAX_SDP = 256 * 1024
 INSTALL_REMEDY = "Call install_phone_relay to download MediaMTX and cloudflared."
 _ADDRESS = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 
@@ -192,6 +202,103 @@ def config(path: str, address: str, http: int, rtsp: int, ice: int) -> str:
     }, indent=1)
 
 
+class Gateway:
+    """What the tunnel leads to: takes frames at /<path>/frame, hands /<path>/whip to MediaMTX, refuses the rest."""
+
+    def __init__(self, path: str, mediamtx_port: int):
+        self.on_frame: Callable[[bytes], bool] | None = None   # False: not a picture
+        gateway = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+            timeout = 30
+
+            def log_message(self, *args):   # stdout belongs to the MCP client
+                pass
+
+            def _answer(self, status: int, headers=(), body: bytes = b"") -> None:
+                self.send_response(status)
+                for name, value in headers:
+                    self.send_header(name, value)
+                if status != 204:
+                    self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _refuse(self, status: int, headers=()) -> None:
+                self.close_connection = True   # a body may be left unread
+                self._answer(status, headers)
+
+            def _body(self, limit: int) -> bytes | None:
+                try:
+                    size = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    return None
+                if "Transfer-Encoding" in self.headers or not 0 <= size <= limit:
+                    return None
+                data = self.rfile.read(size)
+                return data if len(data) == size else None
+
+            def _handle(self) -> None:
+                if self.path == f"/{path}/frame":
+                    self._frame()
+                elif self.path == f"/{path}/whip" or self.path.startswith(f"/{path}/whip/"):
+                    self._whip()
+                else:
+                    self._refuse(404)
+
+            do_GET = do_POST = do_PATCH = do_DELETE = do_OPTIONS = _handle
+
+            def _frame(self) -> None:
+                cors = [("Access-Control-Allow-Origin", PWA_ORIGIN)]
+                if self.command == "OPTIONS":
+                    return self._answer(204, [*cors, ("Access-Control-Allow-Methods", "POST"),
+                                              ("Access-Control-Allow-Headers", "Content-Type"),
+                                              ("Access-Control-Max-Age", "7200")])
+                if self.command != "POST":
+                    return self._refuse(405, cors)
+                data = self._body(MAX_FRAME)
+                if data is None:
+                    return self._refuse(413, cors)
+                if gateway.on_frame is None:
+                    return self._answer(503, cors)
+                return self._answer(204 if gateway.on_frame(data) else 400, cors)
+
+            def _whip(self) -> None:
+                data = self._body(MAX_SDP)
+                if data is None:
+                    return self._refuse(413)
+                kept = {k: v for k, v in self.headers.items() if k.lower() in (
+                    "origin", "content-type", "if-match", "access-control-request-method",
+                    "access-control-request-headers")}
+                relay = http.client.HTTPConnection("127.0.0.1", mediamtx_port, timeout=20)
+                try:
+                    relay.request(self.command, self.path, data or None, kept)
+                    answer = relay.getresponse()
+                    body = answer.read()
+                except (OSError, http.client.HTTPException):
+                    return self._answer(502)
+                finally:
+                    relay.close()
+                return self._answer(answer.status, [(k, v) for k, v in answer.getheaders() if k.lower() not in (
+                    "content-length", "transfer-encoding", "connection", "date", "server")], body)
+
+        class Server(ThreadingHTTPServer):
+            daemon_threads = True
+
+            def handle_error(self, request, client_address):   # a phone that went away
+                pass
+
+        self.server = Server(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        threading.Thread(target=self.server.serve_forever, name="phone-gateway", daemon=True).start()
+
+    def stop(self) -> None:
+        self.on_frame = None
+        self.server.shutdown()
+        self.server.server_close()
+
+
 class _Program:
     def __init__(self, name: str, args: list[str], cwd: Path):
         self.name, self.lines = name, deque(maxlen=60)
@@ -253,6 +360,7 @@ class Relay:
         self.folder = Path(tempfile.mkdtemp(prefix="kicad-mcp-relay-"))
         self.running: list[_Program] = []
         self._stopping = threading.Lock()
+        self.gateway: Gateway | None = Gateway(self.path, http)
         try:
             settings = self.folder / "mediamtx.yml"
             settings.write_text(config(self.path, address, http, self.rtsp_port, ice), encoding="utf-8")
@@ -262,13 +370,17 @@ class Relay:
             relay = self._run("mediamtx", [programs["mediamtx"], str(settings)])
             self._wait(relay, lambda: relay.said("[WebRTC]"), deadline)
             tunnel = self._run("cloudflared", [programs["cloudflared"], "--config", str(none), "tunnel",
-                                               "--no-autoupdate", "--url", f"http://127.0.0.1:{http}"])
+                                               "--no-autoupdate", "--url", f"http://127.0.0.1:{self.gateway.port}"])
             self._wait(tunnel, lambda: tunnel.address and tunnel.said("Registered tunnel connection"), deadline)
             self._wait(tunnel, lambda: _resolves(tunnel.address.removeprefix("https://")), deadline, 1.0)
         except BaseException:
             self.stop()
             raise
         self.endpoint = f"{tunnel.address}/{self.path}/whip"
+
+    def receive(self, on_frame: Callable[[bytes], bool]) -> None:
+        """Where the frames that come through the tunnel go."""
+        self.gateway.on_frame = on_frame
 
     def _run(self, name: str, args: list[str]) -> _Program:
         program = _Program(name, args, self.folder)
@@ -295,4 +407,7 @@ class Relay:
         with self._stopping:
             while self.running:
                 self.running.pop().stop()
+            if self.gateway:
+                self.gateway.stop()
+                self.gateway = None
             shutil.rmtree(self.folder, ignore_errors=True)

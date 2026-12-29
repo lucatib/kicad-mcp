@@ -29,24 +29,27 @@ review and calibration tools are used with both sources.
 2. `start_board_scan(output_dir="/path/to/boards", camera_source="pwa")`. After some ten
    seconds it returns a QR code (`qr_code`, also a picture in the scan's folder; after
    `enable_dialogs` it opens on the PC's screen).
-3. On the phone open PWA Camera, press **Start streaming with QR** and point it at
-   the code. Wait for `board_scan_status` to report streaming.
+3. Scan the code with the phone's own camera, open the link, confirm the address and
+   allow the camera: streaming starts by itself. (With PWA Camera already open, **Start
+   with QR** reads the same code.) Wait for `board_scan_status` to report streaming.
 4. Use the capture and review tools, then `stop_board_scan`. Each scan has a new
    address: scan its QR code again.
 
 How it works: a browser gives a page the camera, and lets it reach a receiver, only
 over HTTPS. cloudflared opens a [quick tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/),
 a random public HTTPS address leading to MediaMTX on this computer. Phone and
-computer agree on the connection through it; the video then goes straight from one
-to the other over the local network. So both must be on the same network, and the
-computer on the internet. The address also has a random secret path, held by the QR
+computer agree on the connection through it; on one network the video then goes
+straight from one to the other. From another network, or on mobile data, it cannot:
+after some seconds PWA Camera sends JPEG frames through the tunnel instead, up to 5 a
+second, and `board_scan_status` says `through_tunnel`. They pass through Cloudflare
+and use mobile data, up to a few MB a second. Both need the internet. The address also has a random secret path, held by the QR
 code: do not share it while a scan is running. Address and programs go away with the
 scan, also if the server crashes. Cloudflare's terms apply, and it gives no guarantee
 that quick tunnels work.
 
-If the phone says connected and no picture comes, allow MediaMTX in the computer's
-firewall (UDP 8189, private network) and check the network does not keep its devices
-apart, as guest networks do. Without internet use an RTMP app, below.
+If the video goes through the tunnel although both are on the same network, allow
+MediaMTX in the computer's firewall (UDP 8189, private network) and check the network
+does not keep its devices apart, as guest networks do. Without internet use an RTMP app, below.
 
 The PWA requests Full HD, not guaranteed 4K. Codec and camera controls depend on the
 browser. `KICAD_MCP_MEDIAMTX` and `KICAD_MCP_CLOUDFLARED` name programs you installed
@@ -107,7 +110,7 @@ only for the intended local relay. No firewall or TLS settings are changed by MC
    Use your trusted relay address; `rtsp_port` defaults to 8554.
 3. The result has a QR code (`qr_code`, also a picture in the scan's folder; after
    `enable_dialogs` it opens on the PC's screen). On the phone, open PWA Camera,
-   press **Start streaming with QR** and point it at the code: it reads the address
+   press **Start with QR** and point it at the code: it reads the address
    and starts streaming. Wait for
    `board_scan_status` to report streaming.
 4. Use the existing capture/review tools. Stop the scan, then disconnect in
