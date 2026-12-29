@@ -230,3 +230,54 @@ def test_frames_through_the_tunnel_are_a_stream(tmp_path, monkeypatch):
     with s.lock:
         s._go_stale("Gone.")
     assert s.take_jpeg(jpeg) and s.connection == 2 and s.state == "streaming"
+
+
+def test_a_tunnel_of_ones_own(monkeypatch):
+    for name in ("HOST", "TOKEN", "PORT"):
+        monkeypatch.delenv(f"KICAD_MCP_TUNNEL_{name}", raising=False)
+    assert phone_relay.own_tunnel() is None
+    monkeypatch.setenv("KICAD_MCP_TUNNEL_HOST", "PCB.example.com")
+    with pytest.raises(ToolInputError, match="missing"):
+        phone_relay.own_tunnel()
+    monkeypatch.setenv("KICAD_MCP_TUNNEL_TOKEN", "secret")
+    assert phone_relay.own_tunnel() == ("pcb.example.com", "secret", phone_relay.TUNNEL_PORT)
+    for wrong in ("https://pcb.example.com", "pcb.example.com/x", "localhost"):
+        monkeypatch.setenv("KICAD_MCP_TUNNEL_HOST", wrong)
+        with pytest.raises(ToolInputError):
+            phone_relay.own_tunnel()
+
+
+def _relay(tmp_path, monkeypatch, cloudflared):
+    """A relay whose two programs are Python scripts."""
+    real = phone_relay._Program
+
+    def program(name, args, cwd, env=None):
+        code = "print('[WebRTC]', flush=True); import time; time.sleep(60)" if name == "mediamtx" else cloudflared
+        return real(name, [sys.executable, "-c", code, *args[1:]], cwd, env)
+
+    monkeypatch.setattr(phone_relay, "_Program", program)
+    monkeypatch.setattr(phone_relay, "find", lambda name: name)
+    monkeypatch.setattr(phone_relay, "_resolves", lambda host: True)
+    return phone_relay.Relay("127.0.0.1")
+
+
+def test_ones_own_tunnel_gets_its_token_out_of_sight(tmp_path, monkeypatch):
+    port = phone_relay._free_port()
+    for name, value in (("HOST", "pcb.example.com"), ("TOKEN", "secret"), ("PORT", str(port))):
+        monkeypatch.setenv(f"KICAD_MCP_TUNNEL_{name}", value)
+    relay = _relay(tmp_path, monkeypatch, (
+        "import os,sys,time; ok = os.environ['TUNNEL_TOKEN'] == 'secret' and 'secret' not in sys.argv and "
+        "sys.argv[-1] == 'run'; print('Registered tunnel connection' if ok else 'wrong', flush=True); time.sleep(60)"))
+    try:
+        assert relay.endpoint == f"https://pcb.example.com/{relay.path}/whip" and relay.gateway.port == port
+        with pytest.raises(ToolInputError, match="in use"):
+            phone_relay.Gateway("x", 1, port)
+    finally:
+        relay.stop()
+
+
+def test_too_many_quick_tunnels_is_said(tmp_path, monkeypatch):
+    for name in ("HOST", "TOKEN"):
+        monkeypatch.delenv(f"KICAD_MCP_TUNNEL_{name}", raising=False)
+    with pytest.raises(ToolInputError, match="429"):
+        _relay(tmp_path, monkeypatch, "print('quick tunnel provisioning failed with status 429'); raise SystemExit(1)")

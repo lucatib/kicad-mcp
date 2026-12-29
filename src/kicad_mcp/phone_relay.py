@@ -7,7 +7,10 @@
     on another network (mobile data, a company's Wi-Fi), where that video cannot arrive:
     phone browser -- JPEG frames, HTTPS --> Cloudflare quick tunnel -> Gateway --> board_scan
 
-A quick tunnel carries HTTP and no UDP, so WebRTC's video cannot go through it: frames can.
+A tunnel's public address carries HTTP and no UDP, so WebRTC's video cannot go through it: frames can.
+
+With KICAD_MCP_TUNNEL_HOST and KICAD_MCP_TUNNEL_TOKEN the tunnel is the user's own, on their domain, in
+place of a quick one. The path in it is still random for each scan.
 
 A browser gives a page its camera, and lets it reach a receiver, over HTTPS only.
 The tunnel's address has a certificate every phone accepts, so none is made or
@@ -50,6 +53,7 @@ REPOS = {"mediamtx": "bluenviron/mediamtx", "cloudflared": "cloudflare/cloudflar
 PWA_ORIGIN = "https://lucatib.github.io"
 ICE_PORT = 8189
 START_S = 45.0
+TUNNEL_PORT = 8188   # where a tunnel of the user's own leads: its settings name the port
 MAX_FRAME = 12 * 1024 * 1024
 MAX_SDP = 256 * 1024
 INSTALL_REMEDY = "Call install_phone_relay to download MediaMTX and cloudflared."
@@ -58,7 +62,7 @@ _ADDRESS = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
 # Runs a program for as long as this process holds the guard's stdin: when the server ends,
 # however it ends, the pipe closes and the public address goes with it.
 _GUARD = """
-import subprocess, sys, threading
+import os, subprocess, sys, threading
 p = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=sys.stdout, stderr=subprocess.STDOUT,
                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 def watch():
@@ -69,7 +73,7 @@ def watch():
     except subprocess.TimeoutExpired:
         p.kill()
 threading.Thread(target=watch, daemon=True).start()
-sys.exit(p.wait())
+os._exit(p.wait())  # sys.exit would crash on the stdin the thread still reads, over the program's own last words
 """
 
 
@@ -205,7 +209,7 @@ def config(path: str, address: str, http: int, rtsp: int, ice: int) -> str:
 class Gateway:
     """What the tunnel leads to: takes frames at /<path>/frame, hands /<path>/whip to MediaMTX, refuses the rest."""
 
-    def __init__(self, path: str, mediamtx_port: int):
+    def __init__(self, path: str, mediamtx_port: int, port: int = 0):
         self.on_frame: Callable[[bytes], bool] | None = None   # False: not a picture
         gateway = self
 
@@ -285,11 +289,17 @@ class Gateway:
 
         class Server(ThreadingHTTPServer):
             daemon_threads = True
+            allow_reuse_address = sys.platform != "win32"   # there it would share a port in use
 
             def handle_error(self, request, client_address):   # a phone that went away
                 pass
 
-        self.server = Server(("127.0.0.1", 0), Handler)
+        try:
+            self.server = Server(("127.0.0.1", port), Handler)
+        except OSError as exc:
+            raise ToolInputError(f"Port {port} on this computer is in use, and the Cloudflare tunnel leads there.",
+                                 remedy="Stop the other scan or program, or change the port in the tunnel's "
+                                        "settings and in KICAD_MCP_TUNNEL_PORT.") from exc
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, name="phone-gateway", daemon=True).start()
 
@@ -300,10 +310,11 @@ class Gateway:
 
 
 class _Program:
-    def __init__(self, name: str, args: list[str], cwd: Path):
+    def __init__(self, name: str, args: list[str], cwd: Path, env: dict[str, str] | None = None):
         self.name, self.lines = name, deque(maxlen=60)
         self.address = None
         self.proc = subprocess.Popen([sys.executable, "-c", _GUARD, *args], cwd=cwd, stdin=subprocess.PIPE,
+                                     env={**os.environ, **(env or {})},
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.reader = threading.Thread(target=self._read, daemon=True)
@@ -346,6 +357,24 @@ def _resolves(host: str) -> bool:
         return False
 
 
+def own_tunnel() -> tuple[str, str, int] | None:
+    """The user's own tunnel (host, token, local port), or None for a quick one."""
+    host = os.environ.get("KICAD_MCP_TUNNEL_HOST", "").strip().lower()
+    token = os.environ.get("KICAD_MCP_TUNNEL_TOKEN", "").strip()
+    if not host and not token:
+        return None
+    remedy = "See 'Your own Cloudflare tunnel' in docs/undocumented-boards.md, then reconnect this server."
+    if not host or not token:
+        raise ToolInputError("KICAD_MCP_TUNNEL_HOST and KICAD_MCP_TUNNEL_TOKEN go together: one is missing.",
+                             remedy=remedy)
+    if not re.fullmatch(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]{2,}", host):
+        raise ToolInputError("KICAD_MCP_TUNNEL_HOST must be a host name alone, such as pcb.example.com.", remedy=remedy)
+    port = os.environ.get("KICAD_MCP_TUNNEL_PORT", "").strip() or str(TUNNEL_PORT)
+    if not port.isdecimal() or not 1 <= int(port) <= 65535:
+        raise ToolInputError("KICAD_MCP_TUNNEL_PORT must be a TCP port.", remedy=remedy)
+    return host, token, int(port)
+
+
 class Relay:
     """MediaMTX and its tunnel, for one scan."""
 
@@ -354,13 +383,14 @@ class Relay:
         if missing := [name for name, path in programs.items() if path is None]:
             raise ToolInputError(f"{' and '.join(missing)} not installed: PWA Camera reaches this computer "
                                  "through them.", remedy=INSTALL_REMEDY)
+        own = own_tunnel()
         self.path = f"pcb-{secrets.token_hex(16)}"
         self.rtsp_port, http = _free_port(), _free_port()
         ice = _free_port(socket.SOCK_DGRAM, address, ICE_PORT)
         self.folder = Path(tempfile.mkdtemp(prefix="kicad-mcp-relay-"))
         self.running: list[_Program] = []
         self._stopping = threading.Lock()
-        self.gateway: Gateway | None = Gateway(self.path, http)
+        self.gateway: Gateway | None = Gateway(self.path, http, own[2] if own else 0)
         try:
             settings = self.folder / "mediamtx.yml"
             settings.write_text(config(self.path, address, http, self.rtsp_port, ice), encoding="utf-8")
@@ -369,10 +399,15 @@ class Relay:
             deadline = time.monotonic() + START_S
             relay = self._run("mediamtx", [programs["mediamtx"], str(settings)])
             self._wait(relay, lambda: relay.said("[WebRTC]"), deadline)
-            tunnel = self._run("cloudflared", [programs["cloudflared"], "--config", str(none), "tunnel",
-                                               "--no-autoupdate", "--url", f"http://127.0.0.1:{self.gateway.port}"])
+            command = [programs["cloudflared"], "--config", str(none), "tunnel", "--no-autoupdate"]
+            if own:  # the token goes in the environment: a command line shows in the process list
+                tunnel = self._run("cloudflared", [*command, "run"], {"TUNNEL_TOKEN": own[1]})
+                tunnel.address = f"https://{own[0]}"
+            else:
+                tunnel = self._run("cloudflared", [*command, "--url", f"http://127.0.0.1:{self.gateway.port}"])
             self._wait(tunnel, lambda: tunnel.address and tunnel.said("Registered tunnel connection"), deadline)
-            self._wait(tunnel, lambda: _resolves(tunnel.address.removeprefix("https://")), deadline, 1.0)
+            self._wait(tunnel, lambda: _resolves(tunnel.address.removeprefix("https://")), deadline, 1.0,
+                       f"The tunnel is open but its address {tunnel.address} is not in the DNS")
         except BaseException:
             self.stop()
             raise
@@ -382,14 +417,22 @@ class Relay:
         """Where the frames that come through the tunnel go."""
         self.gateway.on_frame = on_frame
 
-    def _run(self, name: str, args: list[str]) -> _Program:
-        program = _Program(name, args, self.folder)
+    def _run(self, name: str, args: list[str], env: dict[str, str] | None = None) -> _Program:
+        program = _Program(name, args, self.folder, env)
         self.running.append(program)
         return program
 
     @staticmethod
-    def _wait(program: _Program, ready, deadline: float, pause: float = 0.1) -> None:
+    def _wait(program: _Program, ready, deadline: float, pause: float = 0.1, late: str = "") -> None:
         while not ready():
+            if not program.alive() and program.reader.join(2) is None and program.said("status 429"):
+                raise ToolInputError("Cloudflare refuses another temporary tunnel for now: too many were asked for (429).",
+                                     remedy="Wait some hours before the next scan, or use a tunnel of your own: see "
+                                            "'Your own Cloudflare tunnel' in docs/undocumented-boards.md.")
+            if late and program.alive() and time.monotonic() > deadline:
+                raise ToolInputError(f"{late}.", remedy="Try once more later; many tries in a row make Cloudflare "
+                                     "refuse. A tunnel of your own avoids both: see 'Your own Cloudflare tunnel' in "
+                                     "docs/undocumented-boards.md.")
             if not program.alive() or time.monotonic() > deadline:
                 raise ToolInputError(f"{program.name} did not start: {' '.join(list(program.lines)[-4:])[-600:]}",
                                      remedy="Check this computer is on the internet and try again, or scan with "
