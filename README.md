@@ -429,14 +429,14 @@ review_board_face(session_id, candidate_id, accept=True)
 install, nothing to type. Scan the QR code, photograph the front and the back, then
 `stop_board_scan(session_id)`. It needs `install_phone_relay` once (Windows, macOS, Linux) and the
 internet. On one network the video goes straight to the computer; from another one, or on mobile
-data, it comes through the Cloudflare tunnel.
+data, it comes through a tunnel (srv.us, or localhost.run), opened with the system's `ssh`: no account.
 
 ```mermaid
 %%{init: {"theme": "base", "flowchart": {"nodeSpacing": 25, "rankSpacing": 30, "padding": 6}, "themeVariables": {"primaryColor": "#1e293b", "primaryTextColor": "#f8fafc", "primaryBorderColor": "#475569", "lineColor": "#94a3b8", "textColor": "#94a3b8", "edgeLabelBackground": "#0f172a", "clusterBkg": "#0f172a", "clusterBorder": "#334155"}}}%%
 flowchart LR
     mcp("kicad-mcp: start_board_scan<br>opens tunnel, shows QR")
     cam("PWA Camera<br>on the phone")
-    tunnel("cloudflared")
+    tunnel("SSH tunnel<br>srv.us")
     relay("MediaMTX")
     mcp -->|"QR code"| cam
     cam -.->|"connection, or video from another network"| tunnel -.-> relay
@@ -446,7 +446,7 @@ flowchart LR
     class mcp,cam ours
     click mcp "https://github.com/lucatib/kicad-mcp#undocumented-boards"
     click cam "https://lucatib.github.io/pwa-camera/"
-    click tunnel "https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/"
+    click tunnel "https://docs.srv.us/"
     click relay "https://mediamtx.org/"
     click ffmpeg "https://ffmpeg.org/"
     click photo "https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md"

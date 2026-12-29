@@ -1505,7 +1505,7 @@ def start_board_scan(output_dir: str, local_address: str | None = None, port: in
 
     camera_source="pwa" (default): the PWA Camera web page. Opens a temporary HTTPS address to this
     computer (install_phone_relay once, and the internet). The phone may be on another network or on
-    mobile data: the video then comes through the Cloudflare tunnel, else straight over the LAN. Show
+    mobile data: the video then comes through a tunnel (srv.us or localhost.run), else straight over the LAN. Show
     the operator the QR code in the result. Own MediaMTX: its HTTPS `whip_endpoint` ending in
     /pcb/whip, loopback RTSP on `rtsp_port`.
     camera_source="rtmp": an app (AnyCamera, Larix) publishes to the returned `destination`; FFmpeg
@@ -3429,13 +3429,13 @@ def install_freerouting(force: bool = False) -> dict:
 @mcp.tool(annotations=INSTALL)
 @tool_result
 def install_phone_relay(force: bool = False) -> dict:
-    """Install MediaMTX and cloudflared, for start_board_scan(camera_source="pwa").
+    """Install MediaMTX, for start_board_scan(camera_source="pwa").
 
-    Downloads their latest releases for this platform (Windows, macOS, Linux) from
-    github.com/bluenviron/mediamtx and github.com/cloudflare/cloudflared, checks each against
-    its published SHA-256 and keeps it in a folder of its own. They run only during a scan: the
-    second gives this computer a temporary public address through Cloudflare (its terms apply),
-    so the phone needs no certificate. Does nothing when the latest are installed, unless `force`.
+    Downloads its latest release for this platform (Windows, macOS, Linux) from
+    github.com/bluenviron/mediamtx, checks it against its published SHA-256 and keeps it in a folder
+    of its own. It runs only during a scan, with a temporary public address opened by the system's
+    ssh through srv.us or localhost.run (free, no account), so the phone needs no certificate. Does
+    nothing when the latest is installed, unless `force`.
     """
     from . import phone_relay  # noqa: PLC0415
     return phone_relay.install(force)

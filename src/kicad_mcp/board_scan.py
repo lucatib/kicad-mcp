@@ -133,9 +133,9 @@ def pwa_guide(destination: str = "https://<relay-host>:8889/pcb/whip",
     setup["computer"] = [
         setup["computer"][0], setup["computer"][1],
         "Without a whip_endpoint, start_board_scan opens the way in by itself: call install_phone_relay once "
-        "(MediaMTX and cloudflared, for Windows, macOS and Linux). There is no certificate to make or install. "
+        "(MediaMTX, for Windows, macOS and Linux). There is no certificate to make or install. "
         "It needs the internet. On one network the video goes straight to this computer; from another one, or on "
-        "mobile data, it comes through the Cloudflare tunnel, with fewer frames a second.",
+        "mobile data, it comes through an SSH tunnel (srv.us or localhost.run), with fewer frames a second.",
         "If board_scan_status says through_tunnel on the same network, allow MediaMTX in this computer's firewall "
         f"(UDP {phone_relay.ICE_PORT}, private network) for the direct, faster way.",
     ] if not own_relay else [

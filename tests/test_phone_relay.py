@@ -17,26 +17,25 @@ from kicad_mcp import board_scan, phone_relay
 from kicad_mcp.errors import ToolInputError
 
 
-@pytest.mark.parametrize("system,machine,mediamtx,cloudflared", [
-    ("win32", "AMD64", "mediamtx_v1.2.3_windows_amd64.zip", "cloudflared-windows-amd64.exe"),
-    ("win32", "ARM64", "mediamtx_v1.2.3_windows_amd64.zip", "cloudflared-windows-amd64.exe"),
-    ("darwin", "arm64", "mediamtx_v1.2.3_darwin_arm64.tar.gz", "cloudflared-darwin-arm64.tgz"),
-    ("darwin", "x86_64", "mediamtx_v1.2.3_darwin_amd64.tar.gz", "cloudflared-darwin-amd64.tgz"),
-    ("linux", "x86_64", "mediamtx_v1.2.3_linux_amd64.tar.gz", "cloudflared-linux-amd64"),
-    ("linux", "aarch64", "mediamtx_v1.2.3_linux_arm64.tar.gz", "cloudflared-linux-arm64"),
+@pytest.mark.parametrize("system,machine,mediamtx", [
+    ("win32", "AMD64", "mediamtx_v1.2.3_windows_amd64.zip"),
+    ("win32", "ARM64", "mediamtx_v1.2.3_windows_amd64.zip"),
+    ("darwin", "arm64", "mediamtx_v1.2.3_darwin_arm64.tar.gz"),
+    ("darwin", "x86_64", "mediamtx_v1.2.3_darwin_amd64.tar.gz"),
+    ("linux", "x86_64", "mediamtx_v1.2.3_linux_amd64.tar.gz"),
+    ("linux", "aarch64", "mediamtx_v1.2.3_linux_arm64.tar.gz"),
 ])
-def test_downloads_for_each_system(monkeypatch, system, machine, mediamtx, cloudflared):
+def test_downloads_for_each_system(monkeypatch, system, machine, mediamtx):
     monkeypatch.setattr(phone_relay.sys, "platform", system)
     monkeypatch.setattr(phone_relay.platform, "machine", lambda: machine)
     assert phone_relay._asset("mediamtx", "v1.2.3") == mediamtx
-    assert phone_relay._asset("cloudflared", "2026.1.0") == cloudflared
 
 
 def test_an_unknown_processor_is_said(monkeypatch):
     monkeypatch.setattr(phone_relay.sys, "platform", "linux")
     monkeypatch.setattr(phone_relay.platform, "machine", lambda: "riscv64")
     with pytest.raises(ToolInputError):
-        phone_relay._asset("cloudflared", "1")
+        phone_relay._asset("mediamtx", "1")
 
 
 def _github(monkeypatch, name, wanted, payload, digest=None):
@@ -74,9 +73,9 @@ def test_install_unpacks_only_the_program(tmp_path, monkeypatch, wanted):
 
 def test_a_wrong_checksum_installs_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("KICAD_MCP_PHONE_RELAY_HOME", str(tmp_path))
-    _github(monkeypatch, "cloudflared", "plain", b"tampered", digest="0" * 64)
+    _github(monkeypatch, "mediamtx", "plain", b"tampered", digest="0" * 64)
     with pytest.raises(ToolInputError, match="SHA-256"):
-        phone_relay._install("cloudflared", False, 5)
+        phone_relay._install("mediamtx", False, 5)
     assert not list(tmp_path.rglob("*"))
 
 
@@ -131,7 +130,7 @@ def test_a_scan_opens_and_closes_its_relay(tmp_path, monkeypatch):
     pytest.importorskip("cv2")
 
     class Fake:
-        endpoint, path, rtsp_port, stops = "https://a-b.trycloudflare.com/pcb-1/whip", "pcb-1", 4321, 0
+        endpoint, path, rtsp_port, stops = "https://a.srv.us/pcb-1/whip", "pcb-1", 4321, 0
 
         def __init__(self, address):
             pass
@@ -232,52 +231,51 @@ def test_frames_through_the_tunnel_are_a_stream(tmp_path, monkeypatch):
     assert s.take_jpeg(jpeg) and s.connection == 2 and s.state == "streaming"
 
 
-def test_a_tunnel_of_ones_own(monkeypatch):
-    for name in ("HOST", "TOKEN", "PORT"):
-        monkeypatch.delenv(f"KICAD_MCP_TUNNEL_{name}", raising=False)
-    assert phone_relay.own_tunnel() is None
-    monkeypatch.setenv("KICAD_MCP_TUNNEL_HOST", "PCB.example.com")
-    with pytest.raises(ToolInputError, match="missing"):
-        phone_relay.own_tunnel()
-    monkeypatch.setenv("KICAD_MCP_TUNNEL_TOKEN", "secret")
-    assert phone_relay.own_tunnel() == ("pcb.example.com", "secret", phone_relay.TUNNEL_PORT)
-    for wrong in ("https://pcb.example.com", "pcb.example.com/x", "localhost"):
-        monkeypatch.setenv("KICAD_MCP_TUNNEL_HOST", wrong)
-        with pytest.raises(ToolInputError):
-            phone_relay.own_tunnel()
+_URL = "print('1: https://" + "a" * 26 + ".srv.us/', flush=True); import time; time.sleep(60)"
 
 
-def _relay(tmp_path, monkeypatch, cloudflared):
-    """A relay whose two programs are Python scripts."""
-    real = phone_relay._Program
+def _relay(tmp_path, monkeypatch, *tunnels):
+    """A relay whose programs are Python scripts: MediaMTX, then a tunnel for each service tried."""
+    real, scripts, asked = phone_relay._Program, list(tunnels), []
 
-    def program(name, args, cwd, env=None):
-        code = "print('[WebRTC]', flush=True); import time; time.sleep(60)" if name == "mediamtx" else cloudflared
-        return real(name, [sys.executable, "-c", code, *args[1:]], cwd, env)
+    def program(name, args, cwd, address=None):
+        asked.append(args)
+        code = "print('[WebRTC]', flush=True); import time; time.sleep(60)" if name == "mediamtx" else scripts.pop(0)
+        return real(name, [sys.executable, "-c", code], cwd, address)
 
+    monkeypatch.setenv("KICAD_MCP_PHONE_RELAY_HOME", str(tmp_path))
     monkeypatch.setattr(phone_relay, "_Program", program)
     monkeypatch.setattr(phone_relay, "find", lambda name: name)
-    monkeypatch.setattr(phone_relay, "_resolves", lambda host: True)
-    return phone_relay.Relay("127.0.0.1")
+    monkeypatch.setattr(phone_relay.shutil, "which", lambda name: name)
+    monkeypatch.setattr(phone_relay.subprocess, "run", lambda *a, **k: None)
+    return phone_relay.Relay("127.0.0.1"), asked
 
 
-def test_ones_own_tunnel_gets_its_token_out_of_sight(tmp_path, monkeypatch):
-    port = phone_relay._free_port()
-    for name, value in (("HOST", "pcb.example.com"), ("TOKEN", "secret"), ("PORT", str(port))):
-        monkeypatch.setenv(f"KICAD_MCP_TUNNEL_{name}", value)
-    relay = _relay(tmp_path, monkeypatch, (
-        "import os,sys,time; ok = os.environ['TUNNEL_TOKEN'] == 'secret' and 'secret' not in sys.argv and "
-        "sys.argv[-1] == 'run'; print('Registered tunnel connection' if ok else 'wrong', flush=True); time.sleep(60)"))
+def test_the_tunnel_gives_the_address(tmp_path, monkeypatch):
+    relay, asked = _relay(tmp_path, monkeypatch, _URL)
     try:
-        assert relay.endpoint == f"https://pcb.example.com/{relay.path}/whip" and relay.gateway.port == port
-        with pytest.raises(ToolInputError, match="in use"):
-            phone_relay.Gateway("x", 1, port)
+        assert relay.endpoint == f"https://{'a' * 26}.srv.us/{relay.path}/whip" and relay.failure() is None
+        assert f"1:127.0.0.1:{relay.gateway.port}" in asked[1] and asked[1][-1] == "nomatch@srv.us"
     finally:
         relay.stop()
 
 
-def test_too_many_quick_tunnels_is_said(tmp_path, monkeypatch):
-    for name in ("HOST", "TOKEN"):
-        monkeypatch.delenv(f"KICAD_MCP_TUNNEL_{name}", raising=False)
-    with pytest.raises(ToolInputError, match="429"):
-        _relay(tmp_path, monkeypatch, "print('quick tunnel provisioning failed with status 429'); raise SystemExit(1)")
+def test_another_service_when_the_first_fails(tmp_path, monkeypatch):
+    relay, asked = _relay(tmp_path, monkeypatch, "print('refused')", _URL.replace("srv.us", "lhr.life"))
+    try:
+        assert relay.endpoint.startswith(f"https://{'a' * 26}.lhr.life/") and len(relay.running) == 2
+        assert "nokey@localhost.run" in asked[2]
+    finally:
+        relay.stop()
+
+
+def test_no_service_says_why(tmp_path, monkeypatch):
+    with pytest.raises(ToolInputError, match="srv.us: refused.*localhost.run: busy"):
+        _relay(tmp_path, monkeypatch, "print('refused')", "print('busy')")
+
+
+def test_addresses_are_told_from_other_links():
+    srv, lhr = (t[3] for t in phone_relay.TUNNELS)
+    assert srv.search("1: https://qp556ma755ktlag5b2xyt334ae.srv.us/, https://me.gh.srv.us/")[0].startswith("qp556")
+    assert not srv.search("see https://docs.srv.us") and not lhr.search("https://admin.localhost.run/")
+    assert lhr.search('"subject":"f6374a07c3cc4a.app.lhr.life"')[0] == "f6374a07c3cc4a.app.lhr.life"

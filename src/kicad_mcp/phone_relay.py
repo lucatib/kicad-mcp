@@ -1,25 +1,23 @@
 """PWA Camera's way to this computer: a MediaMTX relay behind a temporary HTTPS address.
 
-    phone browser -- HTTPS, to agree on the connection --> Cloudflare quick tunnel -> Gateway -> MediaMTX
+    phone browser -- HTTPS, to agree on the connection --> tunnel -> Gateway -> MediaMTX
     phone browser -- video, WebRTC over the local network ------------------------> MediaMTX
     MediaMTX -- RTSP on the loopback --> the FFmpeg of board_scan
 
     on another network (mobile data, a company's Wi-Fi), where that video cannot arrive:
-    phone browser -- JPEG frames, HTTPS --> Cloudflare quick tunnel -> Gateway --> board_scan
+    phone browser -- JPEG frames, HTTPS --> tunnel -> Gateway --> board_scan
 
-A tunnel's public address carries HTTP and no UDP, so WebRTC's video cannot go through it: frames can.
-
-With KICAD_MCP_TUNNEL_HOST and KICAD_MCP_TUNNEL_TOKEN the tunnel is the user's own, on their domain, in
-place of a quick one. The path in it is still random for each scan.
+The tunnel is an SSH port forward to a free service that needs no account (TUNNELS, tried in order). Its
+public address carries HTTP and no UDP, so WebRTC's video cannot go through it: frames can.
 
 A browser gives a page its camera, and lets it reach a receiver, over HTTPS only.
 The tunnel's address has a certificate every phone accepts, so none is made or
 installed. The address and the path in it are random, live as long as the scan,
 and reach the phone in a QR code.
 
-Both programs come from their projects' GitHub releases, for Windows, macOS and
-Linux, checked against the SHA-256 GitHub gives for each file. Found first wins:
-KICAD_MCP_MEDIAMTX or KICAD_MCP_CLOUDFLARED, the newest `install` unpacked, PATH.
+MediaMTX comes from its project's GitHub releases, for Windows, macOS and Linux,
+checked against the SHA-256 GitHub gives for each file. Found first wins:
+KICAD_MCP_MEDIAMTX, the newest `install` unpacked, PATH. ssh is the system's own.
 """
 
 from __future__ import annotations
@@ -49,15 +47,21 @@ from pathlib import Path
 from .errors import ToolInputError
 from .freerouting import _version_key
 
-REPOS = {"mediamtx": "bluenviron/mediamtx", "cloudflared": "cloudflare/cloudflared"}
+REPOS = {"mediamtx": "bluenviron/mediamtx"}
 PWA_ORIGIN = "https://lucatib.github.io"
 ICE_PORT = 8189
 START_S = 45.0
-TUNNEL_PORT = 8188   # where a tunnel of the user's own leads: its settings name the port
 MAX_FRAME = 12 * 1024 * 1024
 MAX_SDP = 256 * 1024
-INSTALL_REMEDY = "Call install_phone_relay to download MediaMTX and cloudflared."
-_ADDRESS = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com")
+TUNNEL_S = 15.0
+# service, remote side of the forward, what follows it, the address it answers with
+TUNNELS = (
+    ("nomatch@srv.us", "1", (), re.compile(r"\b[a-z0-9]{20,}\.srv\.us\b")),
+    ("nokey@localhost.run", "80", ("--", "--output", "json"), re.compile(r"\b[a-z0-9]{10,}(?:\.app)?\.lhr\.life\b")),
+)
+INSTALL_REMEDY = "Call install_phone_relay to download MediaMTX."
+SSH_REMEDY = ("Install the OpenSSH client (Windows: Settings > System > Optional features > OpenSSH Client; "
+              "Debian: apt install openssh-client).")
 
 # Runs a program for as long as this process holds the guard's stdin: when the server ends,
 # however it ends, the pipe closes and the public address goes with it.
@@ -116,13 +120,11 @@ def _asset(name: str, version: str) -> str:
     arch = {"arm64": "arm64", "aarch64": "arm64", "amd64": "amd64", "x86_64": "amd64"}.get(machine)
     system = {"win32": "windows", "darwin": "darwin"}.get(sys.platform, "linux")
     if system == "windows":
-        arch = "amd64"  # neither has an ARM build for Windows, which runs this one
+        arch = "amd64"  # there is no ARM build for Windows, which runs this one
     if arch is None:
         raise ToolInputError(f"There is no {name} download for a {machine} processor.",
                              remedy=f"Install {name} yourself and set KICAD_MCP_{name.upper()} to it.")
-    if name == "mediamtx":
-        return f"mediamtx_{version}_{system}_{arch}.{'zip' if system == 'windows' else 'tar.gz'}"
-    return f"cloudflared-{system}-{arch}" + {"windows": ".exe", "darwin": ".tgz"}.get(system, "")
+    return f"mediamtx_{version}_{system}_{arch}.{'zip' if system == 'windows' else 'tar.gz'}"
 
 
 def _open(url: str, timeout: float, accept: str = "*/*"):
@@ -209,7 +211,7 @@ def config(path: str, address: str, http: int, rtsp: int, ice: int) -> str:
 class Gateway:
     """What the tunnel leads to: takes frames at /<path>/frame, hands /<path>/whip to MediaMTX, refuses the rest."""
 
-    def __init__(self, path: str, mediamtx_port: int, port: int = 0):
+    def __init__(self, path: str, mediamtx_port: int):
         self.on_frame: Callable[[bytes], bool] | None = None   # False: not a picture
         gateway = self
 
@@ -289,17 +291,11 @@ class Gateway:
 
         class Server(ThreadingHTTPServer):
             daemon_threads = True
-            allow_reuse_address = sys.platform != "win32"   # there it would share a port in use
 
             def handle_error(self, request, client_address):   # a phone that went away
                 pass
 
-        try:
-            self.server = Server(("127.0.0.1", port), Handler)
-        except OSError as exc:
-            raise ToolInputError(f"Port {port} on this computer is in use, and the Cloudflare tunnel leads there.",
-                                 remedy="Stop the other scan or program, or change the port in the tunnel's "
-                                        "settings and in KICAD_MCP_TUNNEL_PORT.") from exc
+        self.server = Server(("127.0.0.1", 0), Handler)
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, name="phone-gateway", daemon=True).start()
 
@@ -310,11 +306,10 @@ class Gateway:
 
 
 class _Program:
-    def __init__(self, name: str, args: list[str], cwd: Path, env: dict[str, str] | None = None):
+    def __init__(self, name: str, args: list[str], cwd: Path, address: re.Pattern | None = None):
         self.name, self.lines = name, deque(maxlen=60)
-        self.address = None
+        self.pattern, self.address = address, None
         self.proc = subprocess.Popen([sys.executable, "-c", _GUARD, *args], cwd=cwd, stdin=subprocess.PIPE,
-                                     env={**os.environ, **(env or {})},
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.reader = threading.Thread(target=self._read, daemon=True)
@@ -324,8 +319,8 @@ class _Program:
         for raw in iter(self.proc.stdout.readline, b""):
             line = raw.decode("utf-8", "replace").strip()
             self.lines.append(line[:300])
-            if self.address is None and (m := _ADDRESS.search(line)) and "api." not in m[0]:
-                self.address = m[0]
+            if self.pattern and self.address is None and (m := self.pattern.search(line)):
+                self.address = f"https://{m[0]}"
 
     def alive(self) -> bool:
         return self.proc.poll() is None
@@ -347,97 +342,82 @@ class _Program:
         self.proc.stdout.close()
 
 
-def _resolves(host: str) -> bool:
-    """Is the address in the public DNS yet? Asked over HTTPS, so this network's resolver does not
-    learn, and keep telling the phone, that it does not exist."""
-    try:
-        with _open(f"https://cloudflare-dns.com/dns-query?name={host}&type=A", 5, "application/dns-json") as r:
-            return bool(json.load(r).get("Answer"))
-    except (OSError, ValueError):
-        return False
-
-
-def own_tunnel() -> tuple[str, str, int] | None:
-    """The user's own tunnel (host, token, local port), or None for a quick one."""
-    host = os.environ.get("KICAD_MCP_TUNNEL_HOST", "").strip().lower()
-    token = os.environ.get("KICAD_MCP_TUNNEL_TOKEN", "").strip()
-    if not host and not token:
-        return None
-    remedy = "See 'Your own Cloudflare tunnel' in docs/undocumented-boards.md, then reconnect this server."
-    if not host or not token:
-        raise ToolInputError("KICAD_MCP_TUNNEL_HOST and KICAD_MCP_TUNNEL_TOKEN go together: one is missing.",
-                             remedy=remedy)
-    if not re.fullmatch(r"([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9-]{2,}", host):
-        raise ToolInputError("KICAD_MCP_TUNNEL_HOST must be a host name alone, such as pcb.example.com.", remedy=remedy)
-    port = os.environ.get("KICAD_MCP_TUNNEL_PORT", "").strip() or str(TUNNEL_PORT)
-    if not port.isdecimal() or not 1 <= int(port) <= 65535:
-        raise ToolInputError("KICAD_MCP_TUNNEL_PORT must be a TCP port.", remedy=remedy)
-    return host, token, int(port)
-
-
 class Relay:
     """MediaMTX and its tunnel, for one scan."""
 
     def __init__(self, address: str):
-        programs = {name: find(name) for name in REPOS}
-        if missing := [name for name, path in programs.items() if path is None]:
-            raise ToolInputError(f"{' and '.join(missing)} not installed: PWA Camera reaches this computer "
-                                 "through them.", remedy=INSTALL_REMEDY)
-        own = own_tunnel()
+        mediamtx, ssh, keygen = find("mediamtx"), shutil.which("ssh"), shutil.which("ssh-keygen")
+        if mediamtx is None:
+            raise ToolInputError("MediaMTX is not installed: PWA Camera reaches this computer through it.",
+                                 remedy=INSTALL_REMEDY)
+        if ssh is None or keygen is None:
+            raise ToolInputError("The OpenSSH client is not installed: PWA Camera reaches this computer through it.",
+                                 remedy=SSH_REMEDY)
         self.path = f"pcb-{secrets.token_hex(16)}"
         self.rtsp_port, http = _free_port(), _free_port()
         ice = _free_port(socket.SOCK_DGRAM, address, ICE_PORT)
         self.folder = Path(tempfile.mkdtemp(prefix="kicad-mcp-relay-"))
         self.running: list[_Program] = []
         self._stopping = threading.Lock()
-        self.gateway: Gateway | None = Gateway(self.path, http, own[2] if own else 0)
+        self.gateway: Gateway | None = Gateway(self.path, http)
         try:
             settings = self.folder / "mediamtx.yml"
             settings.write_text(config(self.path, address, http, self.rtsp_port, ice), encoding="utf-8")
-            none = self.folder / "cloudflared.yml"  # a named tunnel's settings would stop a quick one
-            none.write_text("{}\n", encoding="utf-8")
-            deadline = time.monotonic() + START_S
-            relay = self._run("mediamtx", [programs["mediamtx"], str(settings)])
-            self._wait(relay, lambda: relay.said("[WebRTC]"), deadline)
-            command = [programs["cloudflared"], "--config", str(none), "tunnel", "--no-autoupdate"]
-            if own:  # the token goes in the environment: a command line shows in the process list
-                tunnel = self._run("cloudflared", [*command, "run"], {"TUNNEL_TOKEN": own[1]})
-                tunnel.address = f"https://{own[0]}"
-            else:
-                tunnel = self._run("cloudflared", [*command, "--url", f"http://127.0.0.1:{self.gateway.port}"])
-            self._wait(tunnel, lambda: tunnel.address and tunnel.said("Registered tunnel connection"), deadline)
-            self._wait(tunnel, lambda: _resolves(tunnel.address.removeprefix("https://")), deadline, 1.0,
-                       f"The tunnel is open but its address {tunnel.address} is not in the DNS")
+            relay = self._run("mediamtx", [mediamtx, str(settings)])
+            self._wait(relay, lambda: relay.said("[WebRTC]"), time.monotonic() + START_S)
+            address = self._tunnel(ssh, keygen)
         except BaseException:
             self.stop()
             raise
-        self.endpoint = f"{tunnel.address}/{self.path}/whip"
+        self.endpoint = f"{address}/{self.path}/whip"
 
     def receive(self, on_frame: Callable[[bytes], bool]) -> None:
         """Where the frames that come through the tunnel go."""
         self.gateway.on_frame = on_frame
 
-    def _run(self, name: str, args: list[str], env: dict[str, str] | None = None) -> _Program:
-        program = _Program(name, args, self.folder, env)
+    def _run(self, name: str, args: list[str], address: re.Pattern | None = None) -> _Program:
+        program = _Program(name, args, self.folder, address)
         self.running.append(program)
         return program
 
     @staticmethod
-    def _wait(program: _Program, ready, deadline: float, pause: float = 0.1, late: str = "") -> None:
+    def _wait(program: _Program, ready, deadline: float) -> None:
         while not ready():
-            if not program.alive() and program.reader.join(2) is None and program.said("status 429"):
-                raise ToolInputError("Cloudflare refuses another temporary tunnel for now: too many were asked for (429).",
-                                     remedy="Wait some hours before the next scan, or use a tunnel of your own: see "
-                                            "'Your own Cloudflare tunnel' in docs/undocumented-boards.md.")
-            if late and program.alive() and time.monotonic() > deadline:
-                raise ToolInputError(f"{late}.", remedy="Try once more later; many tries in a row make Cloudflare "
-                                     "refuse. A tunnel of your own avoids both: see 'Your own Cloudflare tunnel' in "
-                                     "docs/undocumented-boards.md.")
             if not program.alive() or time.monotonic() > deadline:
                 raise ToolInputError(f"{program.name} did not start: {' '.join(list(program.lines)[-4:])[-600:]}",
-                                     remedy="Check this computer is on the internet and try again, or scan with "
-                                            "camera_source='rtmp', which needs no internet.")
-            time.sleep(pause)
+                                     remedy="Try again, or scan with camera_source='rtmp'.")
+            time.sleep(0.1)
+
+    def _tunnel(self, ssh: str, keygen: str) -> str:
+        """The public address of the first service that gives one."""
+        key = self.folder / "key"   # of this scan only: srv.us derives the address from it
+        subprocess.run([keygen, "-q", "-t", "ed25519", "-N", "", "-C", "scan", "-f", str(key)], check=True,
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=20,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        hosts = install_root() / "known_hosts"   # kept: a service that changes its key is refused
+        hosts.parent.mkdir(parents=True, exist_ok=True)
+        settings = self.folder / "ssh_config"   # a file, as ssh on Windows takes no quotes in -o
+        settings.write_text(
+            f'IdentityFile "{key.as_posix()}"\nUserKnownHostsFile "{hosts.as_posix()}"\n'
+            "IdentitiesOnly yes\nIdentityAgent none\nBatchMode yes\nStrictHostKeyChecking accept-new\n"
+            "ExitOnForwardFailure yes\nConnectTimeout 10\nServerAliveInterval 15\nServerAliveCountMax 3\n",
+            encoding="utf-8")
+        failed = []
+        for service, remote, extra, address in TUNNELS:
+            tunnel = self._run("ssh", [
+                ssh, "-T", "-F", str(settings),
+                "-R", f"{remote}:127.0.0.1:{self.gateway.port}", service, *extra], address)
+            deadline = time.monotonic() + TUNNEL_S
+            while tunnel.address is None and tunnel.alive() and time.monotonic() < deadline:
+                time.sleep(0.1)
+            if tunnel.address and tunnel.alive():
+                return tunnel.address
+            self.running.remove(tunnel)
+            tunnel.stop()
+            failed.append(f"{service.partition('@')[2]}: {(' '.join(list(tunnel.lines)[-3:]) or 'no answer')[-200:]}")
+        raise ToolInputError(f"No tunnel for the phone could be opened. {'; '.join(failed)}",
+                             remedy="Check this computer is on the internet and its network lets SSH out (TCP 22), or "
+                                    "scan with camera_source='rtmp' on the same network.")
 
     def failure(self) -> str | None:
         """What stopped running, or None."""

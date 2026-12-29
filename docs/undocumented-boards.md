@@ -24,8 +24,8 @@ sends the phone's video from its browser: no app, no address to type, no
 certificate to install. The same capture, ranking, preview, light sweep,
 review and calibration tools are used with both sources.
 
-1. Once: `install_phone_relay`. It downloads [MediaMTX](https://mediamtx.org/) and
-   [cloudflared](https://github.com/cloudflare/cloudflared) for Windows, macOS or Linux.
+1. Once: `install_phone_relay`. It downloads [MediaMTX](https://mediamtx.org/) for Windows, macOS
+   or Linux. The tunnel uses the system's `ssh`, which all three have.
 2. `start_board_scan(output_dir="/path/to/boards", camera_source="pwa")`. After some ten
    seconds it returns a QR code (`qr_code`, also a picture in the scan's folder; after
    `enable_dialogs` it opens on the PC's screen).
@@ -36,43 +36,29 @@ review and calibration tools are used with both sources.
    address: scan its QR code again.
 
 How it works: a browser gives a page the camera, and lets it reach a receiver, only
-over HTTPS. cloudflared opens a [quick tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/),
-a random public HTTPS address leading to MediaMTX on this computer. Phone and
+over HTTPS. `ssh` opens a tunnel to [srv.us](https://docs.srv.us/), or to
+[localhost.run](https://localhost.run/docs/) if that does not answer: free services
+that need no account and give this computer a random public HTTPS address. Phone and
 computer agree on the connection through it; on one network the video then goes
 straight from one to the other. From another network, or on mobile data, it cannot:
 after some seconds PWA Camera sends JPEG frames through the tunnel instead, up to 5 a
-second, and `board_scan_status` says `through_tunnel`. They pass through Cloudflare
-and use mobile data, up to a few MB a second. Both need the internet. The address also has a random secret path, held by the QR
-code: do not share it while a scan is running. Address and programs go away with the
-scan, also if the server crashes. Cloudflare's terms apply, and it gives no guarantee
-that quick tunnels work.
+second, and `board_scan_status` says `through_tunnel`. The service could see those
+frames, and they use mobile data, up to a megabyte or so a second; localhost.run is
+too slow for them, and serves one network only. Both devices need the internet, and the
+computer's network must let SSH out (TCP 22). The address also has a random secret path,
+held by the QR code: do not share it while a scan is running. Address and programs go
+away with the scan, also if the server crashes. Neither service gives any guarantee.
 
 If the video goes through the tunnel although both are on the same network, allow
 MediaMTX in the computer's firewall (UDP 8189, private network) and check the network
 does not keep its devices apart, as guest networks do. Without internet use an RTMP app, below.
 
 The PWA requests Full HD, not guaranteed 4K. Codec and camera controls depend on the
-browser. `KICAD_MCP_MEDIAMTX` and `KICAD_MCP_CLOUDFLARED` name programs you installed
-yourself.
-
-#### Your own Cloudflare tunnel
-
-Quick tunnels sometimes do not come up, and Cloudflare refuses many in a row (error 429). A
-tunnel of your own has neither problem. It needs a Cloudflare account and a domain on it.
-
-1. In the Cloudflare dashboard, create a tunnel of type Cloudflared. Skip its install
-   command: copy only the token in it, the long text after `--token` or `install`.
-2. Give the tunnel a public hostname, such as `pcb.example.com`, with service type HTTP
-   and URL `127.0.0.1:8188`. Put no Cloudflare Access login on it: the app could not pass it.
-3. Set `KICAD_MCP_TUNNEL_HOST` (`pcb.example.com`) and `KICAD_MCP_TUNNEL_TOKEN` in the
-   server's environment and reconnect it. `KICAD_MCP_TUNNEL_PORT` changes 8188.
-
-The token opens your tunnel: keep it out of chats and repositories. cloudflared runs only
-during a scan, and each scan still has a new secret path, so a new QR code.
+browser. `KICAD_MCP_MEDIAMTX` names one you installed yourself.
 
 #### Your own relay instead
 
-With a MediaMTX you run yourself nothing goes through Cloudflare, but the phone has to
+With a MediaMTX you run yourself nothing goes through a tunnel, but the phone has to
 trust its HTTPS certificate. Install it on the computer running KiCad MCP. It receives HTTPS WHIP from the browser and exposes the video over
 RTSP to the existing FFmpeg decoder. Start MediaMTX before the scan. Use a
 certificate trusted by the phone, matching the relay hostname or IP. The
