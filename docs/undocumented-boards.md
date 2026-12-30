@@ -120,6 +120,38 @@ only for the intended local relay. No firewall or TLS settings are changed by MC
 If the publisher or relay disconnects, MCP clears stale frames and retries reading
 the same loopback stream until the session expires or stops.
 
+### Close-ups grabbed while the phone moves
+
+`guide_board_face(session_id, face)` photographs a whole face close up with no
+chat turn per shot. The operator moves the phone over the board; the server finds
+each frame on the picture of the whole face (OpenCV, SIFT and a homography) and
+saves it when it is close (at least about twice the whole picture's detail),
+sharp and shows board not yet covered. Nothing is reviewed on the spot: the
+close-ups are read afterwards, together.
+
+The board is split into numbered squares (3 along its short side). PWA Camera
+shows the map with what is covered, outlines the square asked for on the live
+picture and says which way to go: move, closer, slower. **Take** saves the frame
+in front of the camera, **Skip** drops a square. A frame that cannot be placed
+(glare, a very close view) is still saved now and then, when it is mostly board
+and new.
+
+- The picture of the whole face is the newest accepted one showing the whole
+  board; `source` gives another (with `corners` when the board's corners are not
+  certain); with neither, the guide takes it first, so turning the board over and
+  calling it for `back` is enough.
+- The call waits up to `wait_s`, reporting progress; call it again to wait for
+  the rest. `tiles=[5, 7]` covers those squares again.
+- Close-ups go to `guided/<face>-NNN.png`, listed under `guided` in
+  `manifest.json` with where each one lies on the whole picture. They are not
+  revisions of the face. The result has the files, the map and one sheet of all
+  of them.
+- `combine_board_photos(sources=files, onto=reference, detail=2)` makes one
+  detailed picture of the face out of them, for `prepare_board_photos`.
+
+The instructions appear on the phone only with PWA Camera through the scan's own
+relay; with another source the frames are grabbed all the same.
+
 ### Capture and review
 
 To make the tracks stand out, `capture_board_face` with `light_sweep_s` (5 to

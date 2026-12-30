@@ -11,6 +11,7 @@ Errors are returned as data, never raised as protocol errors. A model can act on
 
 from __future__ import annotations
 
+import asyncio
 import faulthandler
 import fnmatch
 import functools
@@ -21,11 +22,12 @@ import re
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from pathlib import Path
 from typing import Any
 
-from mcp.server.mcpserver import Image, MCPServer
+from mcp.server.mcpserver import Context, Image, MCPServer
 from mcp.types import ToolAnnotations
 
 from . import freshness  # first: its snapshot of src/ is the code this process loads
@@ -1559,6 +1561,61 @@ def review_board_face(session_id: str, candidate_id: str, accept: bool,
     markings are readable: a score only ranks a burst."""
     from . import board_scan  # noqa: PLC0415
     return board_scan.review(session_id, candidate_id, accept, scale_points, length_mm, landmarks)
+
+
+@tool_result
+def _start_board_guide(session_id: str, face: str, columns: int | None, rows: int | None, source: str | None,
+                       corners: list[list[float]] | None, tiles: list[int] | None) -> dict:
+    from . import board_scan  # noqa: PLC0415
+    board_scan.start_guide(session_id, face, columns, rows, source, corners, tiles)
+    return {}
+
+
+@tool_result
+def _board_guide_report(session_id: str):
+    from . import board_scan  # noqa: PLC0415
+    out, pictures = board_scan.guide_report(session_id)
+    return [out, *(Image(data=p, format="jpeg") for p in pictures)]
+
+
+@mcp.tool(annotations=ADD)
+async def guide_board_face(session_id: str, face: str, columns: int | None = None, rows: int | None = None,
+                           source: str | None = None, corners: list[list[float]] | None = None,
+                           tiles: list[int] | None = None, wait_s: float = 90, ctx: Context | None = None):
+    """Grab close-ups of one face all the while the phone moves over it, and lead the operator to what is left.
+
+    Use this instead of capture_board_face for tracks and markings close up: nothing waits for a review, every
+    close, sharp view of board not yet covered is saved as it comes (no chat turn per shot), and they are read
+    afterwards, all together. PWA Camera's screen says which way to go and shows what is covered (other sources
+    are grabbed too, without the screen). Tell the operator to move the phone over the board before calling.
+    Coverage is counted on numbered squares of the whole-face picture: the newest accepted one of `face` showing
+    the whole board, or `source` (with `corners`, the board's four corners in its pixels, when they are not
+    certain); with neither, the guide first takes it itself. `columns` and `rows` override the grid, `tiles`
+    covers only those squares again. Waits up to `wait_s` (0 returns at once), reporting progress; called again
+    with only session_id and face it waits for the rest. Pictures go to guided/ in the scan's folder and
+    manifest.json; the result has the files, the board's map and one sheet of all of them."""
+    started = _start_board_guide(session_id, face, columns, rows, source, corners, tiles)
+    if "error" in started:
+        return started
+    from . import board_scan  # noqa: PLC0415
+    end = time.monotonic() + max(0.0, min(float(wait_s), 600.0))
+    reported = None
+    while time.monotonic() < end:
+        try:
+            state = board_scan.guide_state(session_id)
+        except KicadMcpError:
+            break
+        if not state["active"] or state["step"] == "finished" or state["stream"] in ("stopped", "error"):
+            break
+        done = len(state["done"]) + len(state["skipped"])
+        if ctx and (done, state["step"], state["shots"]) != reported:
+            reported = (done, state["step"], state["shots"])
+            # progress must grow with every report: the close-ups count between two squares
+            await ctx.report_progress(done + min(state["shots"], 999) / 1000, state["total"] or None,
+                                      "taking the whole face" if state["step"] == "whole"
+                                      else f"{state['shots']} close-ups, square {state['target']} next")
+        await asyncio.sleep(0.5)
+    return _board_guide_report(session_id)
 
 
 @mcp.tool(annotations=OUTPUT)

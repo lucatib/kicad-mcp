@@ -135,7 +135,7 @@ def test_a_scan_opens_and_closes_its_relay(tmp_path, monkeypatch):
         def __init__(self, address):
             pass
 
-        def receive(self, on_frame):
+        def receive(self, on_frame, on_guide=None):
             Fake.on_frame = staticmethod(on_frame)
 
         def failure(self):

@@ -63,7 +63,7 @@ Tools for each step: [Schematic](#schematics) ([import](#import),
 
 ## Tools
 
-**176 tools in 12 categories.** Each category links to its tools
+**177 tools in 12 categories.** Each category links to its tools
 below. `search_tools` searches them from the client.
 
 | Category | Tools | Groups |
@@ -79,7 +79,7 @@ below. `search_tools` searches them from the client.
 | [Manufacturing and export](#manufacturing-and-export) | 14 | Production package (3), Single exports (7), Assembled boards (4) |
 | [Import](#import) | 7 | CAD files (4), PDFs and pictures (3) |
 | [Firmware](#firmware) | 5 | Pinouts (4), Test programs (1) |
-| [Undocumented boards](#undocumented-boards) | 17 | Phone photographs (6), Board model (11) |
+| [Undocumented boards](#undocumented-boards) | 18 | Phone photographs (7), Board model (11) |
 
 Also four prompts (`new_board`, `design_review`, `prepare_fabrication`,
 `cost_bom`) and four resources (`kicad://status`, `kicad://templates`,
@@ -423,12 +423,16 @@ for checking.
 start_board_scan("C:/boards/can")           # shows a QR code: scan it with PWA Camera
 capture_board_face(session_id, "front")     # the sharpest of 5 fresh frames
 review_board_face(session_id, candidate_id, accept=True)
+guide_board_face(session_id, "front")       # move the phone close over the board: it grabs by itself
 ```
 
 [PWA Camera](https://lucatib.github.io/pwa-camera/) is a web page for iPhone and Android: nothing to
 install, nothing to type. Scan the QR code, photograph the front and the back, then
 `stop_board_scan(session_id)`. It needs `install_phone_relay` once (Windows, macOS, Linux) and the
-internet. On one network the video goes straight to the computer; from another one, or on mobile
+internet. For tracks and markings close up, `guide_board_face` saves every sharp close-up of board
+not yet covered while the phone moves, with no review per shot, and the phone's screen shows which
+way to go next ([more](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md#close-ups-grabbed-while-the-phone-moves)).
+On one network the video goes straight to the computer; from another one, or on mobile
 data, it comes through a tunnel (srv.us, or localhost.run), opened with the system's `ssh`: no account.
 
 ```mermaid
@@ -650,9 +654,9 @@ More: [Firmware](https://github.com/lucatib/kicad-mcp/blob/main/docs/firmware-pe
 
 ### Undocumented boards
 
-17 tools. Go from photographs of a real board to its schematic and board, led step by step.
+18 tools. Go from photographs of a real board to its schematic and board, led step by step.
 
-- **Phone photographs (6):** `board_scan_guide`, `start_board_scan`, `board_scan_status`, `capture_board_face`, `review_board_face`, `stop_board_scan`
+- **Phone photographs (7):** `board_scan_guide`, `start_board_scan`, `board_scan_status`, `capture_board_face`, `review_board_face`, `guide_board_face`, `stop_board_scan`
 - **Board model (11):** `next_board_step`, `combine_board_photos`, `prepare_board_photos`, `trace_board_tracks`, `view_board_photo`, `propose_connections_from_photo`, `update_board_model`, `import_continuity_table`, `check_board_model`, `generate_schematic_from_model`, `generate_board_from_model`
 
 More: [Undocumented boards](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md)

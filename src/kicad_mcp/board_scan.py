@@ -4,6 +4,7 @@
         -> 5 frames a second, lossless BMP on a pipe -> newest frame kept
         -> capture: a fresh burst of 5, ranked by the variance of the Laplacian
         -> operator review -> front-NNN.png / back-NNN.png and manifest.json
+        -> or board_guide grabs close-ups while the phone moves over the board -> guided/<face>-NNN.png
 
 A sharpness score only ranks a burst: glare and silkscreen edges can score well
 while markings stay unreadable, so every candidate is reviewed before it is
@@ -333,9 +334,35 @@ class Store:
             self.data = json.loads(self.manifest.read_text(encoding="utf-8"))
         else:
             self.data = {"schema": SCHEMA, "faces": {f: [] for f in FACES}, "active": {}}
+        self.lock = threading.RLock()   # the guide saves from its own thread
 
     def accept(self, face: str, img, score: float, warnings: list[str], mm_per_px: float | None,
                scale: dict | None = None, landmarks: dict | None = None) -> dict:
+        with self.lock:
+            return self._accept(face, img, score, warnings, mm_per_px, scale, landmarks)
+
+    def guided(self, face: str, img, info: dict) -> dict:
+        """A close-up the guide took: kept beside the faces, never one of their revisions."""
+        cv2, _ = _cv()
+        with self.lock:
+            (self.folder / "guided").mkdir(exist_ok=True)
+            n = 1
+            while (self.folder / (name := f"guided/{face}-{n:03d}.png")).exists():  # never overwrite one
+                n += 1
+            ok, png = cv2.imencode(".png", img)
+            if not ok:
+                raise ToolInputError("The picture could not be encoded as PNG.")
+            _write_atomic(self.folder / name, png.tobytes())
+            row = {"face": face, "file": name,
+                   "captured": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                   "dimensions": [int(img.shape[1]), int(img.shape[0])], **info}
+            data = json.loads(json.dumps(self.data))
+            data.setdefault("guided", []).append(row)
+            _write_atomic(self.manifest, (json.dumps(data, indent=2) + "\n").encode("utf-8"))
+            self.data = data
+            return row
+
+    def _accept(self, face, img, score, warnings, mm_per_px, scale, landmarks) -> dict:
         cv2, _ = _cv()
         revisions = self.data["faces"][face]
         revision = max((r["revision"] for r in revisions), default=0) + 1
@@ -402,6 +429,7 @@ class Session:
         self.rate: deque[float] = deque(maxlen=25)
         self.burst: list | None = None
         self.candidate: dict | None = None
+        self.guide = None             # board_guide.Guide leading the operator, when one does
         self.proc: subprocess.Popen | None = None
         self.stopping = False
         self.listen_since = 0.0
@@ -602,6 +630,9 @@ class Session:
                 out["sample_rate_hz"] = round((len(self.rate) - 1) / span, 2) if span > 0 else None
             if self.diagnostics:
                 out["decoder_log"] = list(self.diagnostics)[-5:]
+            if self.guide:
+                g = self.guide.state()
+                out["guide"] = {k: g[k] for k in ("face", "step", "say", "target", "done", "skipped", "total")}
             return out
 
     def preview(self):
@@ -734,6 +765,94 @@ class Session:
         return {**row, "path": str(self.folder / row["file"]),
                 "calibration": "scaled" if mm_per_px else "missing: pass scale_points and length_mm on a retake"}
 
+    # the guide -------------------------------------------------------------
+    def start_guide(self, face: str, columns: int | None = None, rows: int | None = None,
+                    source: str | None = None, corners=None, tiles: list[int] | None = None) -> None:
+        """Lead the operator over `face`. Nothing given, a guide of this face already running goes on."""
+        from . import board_guide  # noqa: PLC0415
+        if face not in FACES:
+            raise ToolInputError(f"face must be front or back, not {face!r}.")
+        if self.stopping or self.state == "error":
+            raise ToolInputError("This scan is over.", remedy="Start one with start_board_scan.")
+        old = self.guide if self.guide and self.guide.face == face else None
+        if old and columns is None and rows is None and source is None and corners is None and tiles is None:
+            return
+        if old:  # the same grid on the same picture, unless said otherwise
+            columns, rows = columns or old.columns or None, rows or old.rows or None
+        reference = self._reference(face, source, corners, old)
+        store = self.store
+        guide = board_guide.Guide(
+            face, lambda img: store.accept(face, img, sharpness(img), [], None)["file"],
+            lambda img, info: store.guided(face, img, info), reference, columns, rows, tiles)
+        with self.lock:
+            self.guide = guide
+            self._tell("Move the phone over the board, close up" +
+                       (": follow the guide on its screen." if self.relay else "."))
+            self.lock.notify_all()
+        threading.Thread(target=self._lead, args=(guide,), name=f"board-guide-{self.id}", daemon=True).start()
+
+    def _reference(self, face: str, source: str | None, corners, old):
+        """The picture of the whole face the phone is found on; None when the guide has to take it."""
+        from . import board_guide, board_photos  # noqa: PLC0415
+        cv2, np = _cv()
+
+        def read(path: Path):
+            try:
+                data = np.fromfile(path, np.uint8)
+            except OSError:
+                data = None
+            img = cv2.imdecode(data, cv2.IMREAD_COLOR) if data is not None and data.size else None
+            if img is None:
+                raise ToolInputError(f"{path} is not a picture that can be read.")
+            return img
+
+        if source is None and corners is None and old and old.reference:
+            return old.reference
+        accepted = [r["file"] for r in self.store.data["faces"][face]]
+        if source is None and corners is not None and not accepted:
+            raise ToolInputError("corners need a picture: pass source, or accept one of the whole face first.")
+        if source is not None:
+            tries = [(Path(source).expanduser().resolve(), str(Path(source).expanduser().resolve()))]
+        else:  # the newest accepted picture that shows the whole board, not a close-up
+            tries = [(self.folder / name, name) for name in reversed(accepted)]
+        for path, name in tries:
+            img = read(path)
+            quad = board_photos._points(corners, 4, "corners") if corners is not None else board_guide.board_quad(img)
+            if quad is not None:
+                return board_guide.Reference(img, quad, name)
+        if source is not None:
+            raise ToolInputError(f"The board's corners are not certain in {source}.",
+                                 remedy="Pass corners: the board's four corners in that picture's pixels.")
+        return None
+
+    def _lead(self, guide) -> None:
+        seen = -1
+        while True:
+            with self.lock:
+                if self.stopping or self.guide is not guide or guide.finished:
+                    return
+                if self.state != "streaming" or self.frames == seen or self.newest is None:
+                    self.lock.wait(0.5)
+                    continue
+                frame, seen = self.newest, self.frames
+            try:
+                guide.observe(frame, time.monotonic())
+            except Exception as exc:  # noqa: BLE001 - one bad frame must not end the guide
+                guide.error = f"{type(exc).__name__}: {exc}"
+                time.sleep(0.5)
+
+    def phone_guide(self, name: str, body: bytes | None) -> tuple[int, str, bytes]:
+        """What PWA Camera asks through the tunnel: the instruction, the map, "shoot" or "skip"."""
+        guide = self.guide
+        if name == "guide.jpg":
+            picture = guide.map_jpeg() if guide else b""
+            return (200, "image/jpeg", picture) if picture else (404, "text/plain", b"")
+        if body is not None:
+            done = guide is not None and guide.ask(body.decode("ascii", "replace").strip())
+            return (204 if done else 400), "text/plain", b""
+        state = guide.state() if guide else {"active": False}
+        return 200, "application/json", json.dumps(state).encode("utf-8")
+
     def stop(self) -> dict:
         with self.lock:
             if not self.stopping and self.state != "stopped":
@@ -757,6 +876,8 @@ class Session:
             out["shared_landmarks"] = [n for n in active["front"].get("landmarks") or {} if n in back]
         if unscaled:
             out["unscaled"] = unscaled
+        if guided := self.store.data.get("guided"):
+            out["guided"] = [r["file"] for r in guided]
         return out
 
 
@@ -856,7 +977,7 @@ def start(output_dir: str, local_address: str | None = None, port: int = 1935, d
             session = Session(folder.resolve(), address, int(port), float(duration_s), ffmpeg,
                               source, whip_endpoint, int(rtsp_port), relay)
             if relay:
-                relay.receive(session.take_jpeg)
+                relay.receive(session.take_jpeg, session.phone_guide)
         except BaseException:
             if relay:
                 relay.stop()
@@ -927,6 +1048,74 @@ def capture_with_preview(session_id: str, face: str, light_sweep_s: float | None
 def review(session_id: str, candidate_id: str, accept: bool, scale_points=None, length_mm=None,
            landmarks=None) -> dict:
     return _session(session_id).review(candidate_id, accept, scale_points, length_mm, landmarks)
+
+
+def start_guide(session_id: str, face: str, columns: int | None = None, rows: int | None = None,
+                source: str | None = None, corners=None, tiles: list[int] | None = None) -> None:
+    _session(session_id).start_guide(face, columns, rows, source, corners, tiles)
+
+
+def guide_state(session_id: str) -> dict:
+    """Where the guide is, without building the whole report."""
+    s = _session(session_id)
+    out = s.guide.state() if s.guide else {"active": False}
+    return {**out, "stream": s.state}
+
+
+def _contact_sheet(files: list[Path], columns: int = 8) -> bytes:
+    """Every close-up on one picture, named, to read them in one go."""
+    cv2, np = _cv()
+    thumbs = []
+    for path in files[-48:]:
+        img = cv2.imdecode(np.fromfile(path, np.uint8), cv2.IMREAD_REDUCED_COLOR_2)
+        f = 320 / max(img.shape[:2])
+        thumbs.append((path.stem, cv2.resize(img, None, fx=f, fy=f, interpolation=cv2.INTER_AREA)))
+    height, width = (max(t.shape[axis] for _, t in thumbs) for axis in (0, 1))
+    cells = []
+    for name, img in thumbs:
+        cell = np.zeros((height + 4, width + 4, 3), np.uint8)
+        cell[:img.shape[0], :img.shape[1]] = img
+        for colour, thick in (((0, 0, 0), 5), ((255, 255, 255), 1)):
+            cv2.putText(cell, name, (6, height - 8), cv2.FONT_HERSHEY_SIMPLEX, 0.6, colour, thick)
+        cells.append(cell)
+    cells += [np.zeros_like(cells[0])] * (-len(cells) % columns if len(cells) > columns else 0)
+    rows = [np.hstack(cells[i:i + columns]) for i in range(0, len(cells), columns)]
+    return cv2.imencode(".jpg", np.vstack(rows), [cv2.IMWRITE_JPEG_QUALITY, 85])[1].tobytes()
+
+
+def guide_report(session_id: str) -> tuple[dict, list[bytes]]:
+    """The close-ups taken and what is left, with the board's map when there is one."""
+    s = _session(session_id)
+    guide = s.guide
+    if guide is None:
+        raise ToolInputError("No guide is running in this scan.", remedy="Start one with guide_board_face.")
+    g = guide.state()
+    shots = list(guide.shots)
+    out = {"session_id": s.id, "face": guide.face, "finished": guide.finished, "stream": s.state,
+           "shown_on_phone": s.relay is not None,
+           "columns": g["columns"], "rows": g["rows"], "done": g["done"], "skipped": g["skipped"],
+           "remaining": guide.remaining(), "phone_shows": g["say"], "target": g["target"],
+           "files": [str(s.folder / r["file"]) for r in shots],
+           "soft": [r["file"] for r in shots if r["soft"]],
+           "unlocated": [r["file"] for r in shots if not r["located"]]}
+    if guide.reference:
+        out["reference"] = str(s.folder / guide.reference.name)  # an absolute source stays as it is
+    if guide.error:
+        out["last_error"] = guide.error
+    if s.state != "streaming":
+        out["next"] = s.error or "The phone is not streaming: open the QR code's link on it."
+    elif not guide.finished:
+        out["next"] = ("Close-ups are saved as the phone moves; call guide_board_face again to wait for the rest, "
+                       "or read the ones in files now.")
+    else:
+        out["next"] = ("The board is covered. Read the close-ups now (the second picture shows them all), or make one "
+                       "detailed picture: combine_board_photos(sources=files, onto=reference, detail=2). Squares still "
+                       "unreadable: guide_board_face(tiles=[...]). For the other face have the operator turn the board "
+                       "over and call guide_board_face again.")
+    pictures = [guide.picture()] if guide.reference else []
+    if shots:
+        pictures.append(_contact_sheet([s.folder / r["file"] for r in shots]))
+    return out, pictures
 
 
 def stop(session_id: str) -> dict:

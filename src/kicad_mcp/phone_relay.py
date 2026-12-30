@@ -209,10 +209,13 @@ def config(path: str, address: str, http: int, rtsp: int, ice: int) -> str:
 
 
 class Gateway:
-    """What the tunnel leads to: takes frames at /<path>/frame, hands /<path>/whip to MediaMTX, refuses the rest."""
+    """What the tunnel leads to: takes frames at /<path>/frame, answers /<path>/guide, hands /<path>/whip to
+    MediaMTX, refuses the rest."""
 
     def __init__(self, path: str, mediamtx_port: int):
         self.on_frame: Callable[[bytes], bool] | None = None   # False: not a picture
+        # ("guide" or "guide.jpg", the body of a POST) -> status, content type, body
+        self.on_guide: Callable[[str, bytes | None], tuple[int, str, bytes]] | None = None
         gateway = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -246,8 +249,11 @@ class Gateway:
                 return data if len(data) == size else None
 
             def _handle(self) -> None:
+                asked = self.path.partition("?")[0]
                 if self.path == f"/{path}/frame":
                     self._frame()
+                elif asked in (f"/{path}/guide", f"/{path}/guide.jpg"):
+                    self._guide(asked.rpartition("/")[2])
                 elif self.path == f"/{path}/whip" or self.path.startswith(f"/{path}/whip/"):
                     self._whip()
                 else:
@@ -269,6 +275,22 @@ class Gateway:
                 if gateway.on_frame is None:
                     return self._answer(503, cors)
                 return self._answer(204 if gateway.on_frame(data) else 400, cors)
+
+            def _guide(self, name: str) -> None:
+                cors = [("Access-Control-Allow-Origin", PWA_ORIGIN), ("Cache-Control", "no-store")]
+                if self.command == "OPTIONS":
+                    return self._answer(204, [*cors, ("Access-Control-Allow-Methods", "GET, POST"),
+                                              ("Access-Control-Allow-Headers", "Content-Type"),
+                                              ("Access-Control-Max-Age", "7200")])
+                if self.command not in ("GET", "POST"):
+                    return self._refuse(405, cors)
+                data = self._body(64)
+                if data is None:
+                    return self._refuse(413, cors)
+                if gateway.on_guide is None:
+                    return self._answer(503, cors)
+                status, kind, body = gateway.on_guide(name, data if self.command == "POST" else None)
+                return self._answer(status, [*cors, ("Content-Type", kind)], body)
 
             def _whip(self) -> None:
                 data = self._body(MAX_SDP)
@@ -300,7 +322,7 @@ class Gateway:
         threading.Thread(target=self.server.serve_forever, name="phone-gateway", daemon=True).start()
 
     def stop(self) -> None:
-        self.on_frame = None
+        self.on_frame = self.on_guide = None
         self.server.shutdown()
         self.server.server_close()
 
@@ -371,9 +393,10 @@ class Relay:
             raise
         self.endpoint = f"{address}/{self.path}/whip"
 
-    def receive(self, on_frame: Callable[[bytes], bool]) -> None:
-        """Where the frames that come through the tunnel go."""
+    def receive(self, on_frame: Callable[[bytes], bool], on_guide: Callable | None = None) -> None:
+        """Where the frames that come through the tunnel go, and who answers the phone about the guide."""
         self.gateway.on_frame = on_frame
+        self.gateway.on_guide = on_guide
 
     def _run(self, name: str, args: list[str], address: re.Pattern | None = None) -> _Program:
         program = _Program(name, args, self.folder, address)
