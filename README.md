@@ -63,8 +63,9 @@ Tools for each step: [Schematic](#schematics) ([import](#import),
 
 ## Tools
 
-**177 tools in 12 categories.** Each category links to its tools
-below. `search_tools` searches them from the client.
+**177 tools in 12 categories.** Plus a phone app,
+[PWA Camera](https://lucatib.github.io/pwa-camera/), to photograph real boards with them.
+Each category links to its tools below. `search_tools` searches them from the client.
 
 | Category | Tools | Groups |
 |---|---:|---|
@@ -421,9 +422,10 @@ for checking.
 
 ```python
 start_board_scan("C:/boards/can")           # shows a QR code: scan it with PWA Camera
-capture_board_face(session_id, "front")     # the sharpest of 5 fresh frames
+capture_board_face(session_id, "front")     # the whole face: the sharpest of 5 fresh frames
 review_board_face(session_id, candidate_id, accept=True)
-guide_board_face(session_id, "front")       # move the phone close over the board: it grabs by itself
+guide_board_face(session_id, "front", wait_s=20)   # move the phone close over the board: it grabs by itself
+combine_board_photos(files, "front-detail.png", onto=reference, detail=2)   # one detailed picture
 ```
 
 [PWA Camera](https://lucatib.github.io/pwa-camera/) is a web page for iPhone and Android: nothing to
@@ -431,7 +433,9 @@ install, nothing to type. Scan the QR code, photograph the front and the back, t
 `stop_board_scan(session_id)`. It needs `install_phone_relay` once (Windows, macOS, Linux) and the
 internet. For tracks and markings close up, `guide_board_face` saves every sharp close-up of board
 not yet covered while the phone moves, with no review per shot, and the phone's screen shows which
-way to go next ([more](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md#close-ups-grabbed-while-the-phone-moves)).
+way to go next. Hold the phone close (about 8 cm on a 41 x 63 mm board). `combine_board_photos` then
+puts the close-ups on the whole picture; tall parts can come out doubled there
+([more](https://github.com/lucatib/kicad-mcp/blob/main/docs/undocumented-boards.md#close-ups-grabbed-while-the-phone-moves)).
 On one network the video goes straight to the computer; from another one, or on mobile
 data, it comes through a tunnel (srv.us, or localhost.run), opened with the system's `ssh`: no account.
 

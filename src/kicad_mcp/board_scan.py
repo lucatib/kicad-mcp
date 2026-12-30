@@ -95,6 +95,8 @@ def guide(destination: str = f"rtmp://<this computer's LAN address>:1935/{APP}/{
             "them as landmarks, with the same names on both faces.",
             "Flip the board for the back without moving the phone, keeping the same orientation "
             "(e.g. connector to the left), so the faces line up later.",
+            "For close-ups (guide_board_face) then take the phone close and move it over the board: about 8 cm "
+            "on a 41 x 63 mm board.",
         ],
     }
 
@@ -159,7 +161,8 @@ def pwa_guide(destination: str = "https://<relay-host>:8889/pcb/whip",
     ]
     setup["stream_settings"] = [
         "Prefer the rear or macro-capable lens, lock focus and exposure if available.",
-        "The PWA requests Full HD at 30 fps; actual resolution and rate depend on the browser.",
+        "PWA Camera asks for Full HD at 30 fps; its next version, not published yet, asks for 4K by default, "
+        "with Full HD as a choice in Settings. Actual resolution and rate depend on the browser.",
         "The browser negotiates the codec; preview filters do not alter the streamed video.",
     ]
     return setup
@@ -1009,7 +1012,9 @@ def start(output_dir: str, local_address: str | None = None, port: int = 1935, d
                 "destination": session.destination, "phone_app_url": PWA_URL,
                 "rtsp_url": f"rtsp://127.0.0.1:{session.rtsp_port}/{session.rtsp_path}", "folder": str(session.folder),
                 "expires_in_s": round(duration_s), "setup": pwa_guide(session.destination, int(rtsp_port), own_relay=relay is None),
-                "next": "Once the phone has opened the link, call board_scan_status until streaming. "
+                "next": "Once the phone has opened the link, call board_scan_status until streaming; then "
+                        "capture_board_face of the whole face, review_board_face, and guide_board_face for close-ups. "
+                        "If the phone disconnects, the operator opens the same link again: the scan stays alive. "
                         "Stop the PWA publisher separately when finished."}
     return {"session_id": session.id, "state": session.state, "destination": session.destination, "source": source,
             "app": APP, "stream_name": STREAM, "folder": str(session.folder),
@@ -1105,13 +1110,13 @@ def guide_report(session_id: str) -> tuple[dict, list[bytes]]:
     if s.state != "streaming":
         out["next"] = s.error or "The phone is not streaming: open the QR code's link on it."
     elif not guide.finished:
-        out["next"] = ("Close-ups are saved as the phone moves; call guide_board_face again to wait for the rest, "
-                       "or read the ones in files now.")
+        out["next"] = ("Close-ups are saved as the phone moves; answer the operator, then call guide_board_face "
+                       "again with a short wait_s for the rest, or read the ones in files now.")
     else:
         out["next"] = ("The board is covered. Read the close-ups now (the second picture shows them all), or make one "
-                       "detailed picture: combine_board_photos(sources=files, onto=reference, detail=2). Squares still "
-                       "unreadable: guide_board_face(tiles=[...]). For the other face have the operator turn the board "
-                       "over and call guide_board_face again.")
+                       "detailed picture: combine_board_photos(sources=files, output=..., onto=reference, detail=2), "
+                       "where tall parts can come out doubled. Squares still unreadable: guide_board_face(tiles=[...]). "
+                       "For the other face have the operator turn the board over and call guide_board_face again.")
     pictures = [guide.picture()] if guide.reference else []
     if shots:
         pictures.append(_contact_sheet([s.folder / r["file"] for r in shots]))

@@ -90,8 +90,11 @@ mcp = MCPServer(
         "To finish a routed board: add_teardrops, tune_length. To see what changed between "
         "two revisions (files or git revisions) use diff_revisions. "
         "New projects start with create_project. "
-        "To photograph a real board from a phone, show board_scan_guide, then start_board_scan, "
-        "capture_board_face and review_board_face for each face, and stop_board_scan. "
+        "To photograph a real board from a phone, show board_scan_guide, then start_board_scan (the operator opens "
+        "its link or scans the QR code). For each face: capture_board_face of the whole face, review_board_face to "
+        "accept it, then, for tracks and markings, guide_board_face (first tell the operator to hold the phone "
+        "close; pass a short wait_s and call it again, so that you can still answer them), then "
+        "combine_board_photos with sources the close-ups, onto the whole picture, detail=2. Then stop_board_scan. "
         "To reverse engineer a board without documentation, square its photos with prepare_board_photos, then call "
         "next_board_step until it says draw: it leads, asking for one thing at a time; then generate_schematic_from_model and "
         "generate_board_from_model. By hand: record parts and connections with "
@@ -1487,15 +1490,20 @@ def simulate_spice(schematic: str, analysis_command: str | None = None, probes: 
 @tool_result
 def board_scan_guide(camera_source: str = "pwa") -> dict:
     """How to photograph a board live from a phone: what to install on the computer and the phone, the stream
-    settings, and how to light and frame the board for the sharpest, most readable pictures. Show it to the
-    operator before start_board_scan."""
+    settings, how to light and frame the board for the sharpest, most readable pictures, and the order of the
+    tools (`steps`). Show it to the operator before start_board_scan."""
     from . import board_scan  # noqa: PLC0415
     if camera_source not in ("rtmp", "pwa"):
         raise ToolInputError("camera_source must be rtmp or pwa.")
     setup = board_scan.pwa_guide() if camera_source == "pwa" else board_scan.guide()
     return {**setup, "ffmpeg": board_scan.find_ffmpeg(),
-            "steps": ["start_board_scan", "board_scan_status (until streaming)", "capture_board_face (light_sweep_s to show the tracks)",
-                      "review_board_face (accept, with scale)", "the other face", "stop_board_scan"]}
+            "steps": ["start_board_scan (the operator opens its link or scans the QR code)",
+                      "board_scan_status (until streaming)",
+                      "capture_board_face of the whole face (light_sweep_s to show the tracks)",
+                      "review_board_face (accept, with scale)",
+                      "tell the operator to hold the phone close, then guide_board_face (short wait_s, call again)",
+                      "combine_board_photos(sources=files, output=..., onto=reference, detail=2)",
+                      "the other face the same way", "stop_board_scan"]}
 
 
 @mcp.tool(annotations=ADD_WEB)
@@ -1514,6 +1522,9 @@ def start_board_scan(output_dir: str, local_address: str | None = None, port: in
     listens on `local_address` (default: the LAN address) and `port`. Unencrypted: trusted network only.
     Pictures go to a new board-scan-<time> folder in `output_dir`. Returns at once, listening; `setup`
     says what to install and how. Ends after `duration_s` or stop_board_scan. Changes no design.
+    Then, once streaming, for each face: capture_board_face of the whole face, review_board_face,
+    guide_board_face for close-ups, combine_board_photos. If the phone disconnects, the scan stays alive:
+    the operator opens the same link again.
     """
     from . import board_scan  # noqa: PLC0415
     out = board_scan.start(output_dir, local_address, port, duration_s, camera_source, whip_endpoint, rtsp_port)
@@ -1541,7 +1552,8 @@ def capture_board_face(session_id: str, face: str, light_sweep_s: float | None =
     (clipped_highlights, dark, motion) and a reduced preview. To make the tracks stand out, pass
     `light_sweep_s` (5 to 40): for that long the operator moves a low lamp once round the board, phone and
     board still, and the frames become one picture lit best everywhere; tell them before calling. Nothing
-    is saved until review_board_face accepts it; a new capture replaces the previous candidate."""
+    is saved until review_board_face accepts it; a new capture replaces the previous candidate.
+    Take the whole face with it; for close-ups of an accepted face use guide_board_face."""
     from . import board_scan  # noqa: PLC0415
     out, jpeg = board_scan.capture_with_preview(session_id, face, light_sweep_s)
     return [out, Image(data=jpeg, format="jpeg")]
@@ -1558,7 +1570,8 @@ def review_board_face(session_id: str, candidate_id: str, accept: bool,
     mm_per_px. `landmarks` {name: [x, y]} are points visible on both faces (mounting holes, through-hole
     pins), with the same name on each, to line the faces up later. Scale and landmarks are kept in the
     manifest; a wrong value leaves the candidate to review again. Accept only when the smallest
-    markings are readable: a score only ranks a burst."""
+    markings are readable: a score only ranks a burst. With the whole face accepted, guide_board_face
+    takes its close-ups."""
     from . import board_scan  # noqa: PLC0415
     return board_scan.review(session_id, candidate_id, accept, scale_points, length_mm, landmarks)
 
@@ -1584,16 +1597,23 @@ async def guide_board_face(session_id: str, face: str, columns: int | None = Non
                            tiles: list[int] | None = None, wait_s: float = 90, ctx: Context | None = None):
     """Grab close-ups of one face all the while the phone moves over it, and lead the operator to what is left.
 
-    Use this instead of capture_board_face for tracks and markings close up: nothing waits for a review, every
-    close, sharp view of board not yet covered is saved as it comes (no chat turn per shot), and they are read
-    afterwards, all together. PWA Camera's screen says which way to go and shows what is covered (other sources
-    are grabbed too, without the screen). Tell the operator to move the phone over the board before calling.
+    Use this instead of capture_board_face for tracks and markings close up, after the whole face is
+    captured and accepted: nothing waits for a review, every close, sharp view of board not yet covered is saved
+    as it comes (no chat turn per shot), squares advance by themselves, and the close-ups are read afterwards,
+    all together. PWA Camera's screen says which way to go and shows what is covered (other sources are grabbed
+    too, without the screen).
+    BEFORE calling, tell the operator to hold the phone close (about 8 cm on a 41 x 63 mm board) and move it over
+    the board. Pass a short `wait_s` (about 20) and call again with only session_id and face until `finished`: a
+    long wait leaves you unable to answer an operator who talks while on the phone. If the phone disconnects,
+    the scan and its close-ups stay: the operator opens the same link again.
     Coverage is counted on numbered squares of the whole-face picture: the newest accepted one of `face` showing
     the whole board, or `source` (with `corners`, the board's four corners in its pixels, when they are not
-    certain); with neither, the guide first takes it itself. `columns` and `rows` override the grid, `tiles`
-    covers only those squares again. Waits up to `wait_s` (0 returns at once), reporting progress; called again
-    with only session_id and face it waits for the rest. Pictures go to guided/ in the scan's folder and
-    manifest.json; the result has the files, the board's map and one sheet of all of them."""
+    certain); with neither, the guide first takes it itself. The grid has 4 squares along the short side (4
+    columns x 6 rows on a 41 x 63 mm board); `columns` and `rows` override it (larger squares accept shots from
+    further away), `tiles` covers only those squares again. Waits up to `wait_s` (0 returns at once), reporting
+    progress. Pictures go to guided/ in the scan's folder and manifest.json; the result has the files, the
+    board's map and one sheet of all of them. Then combine_board_photos(sources=files, output=...,
+    onto=reference, detail=2)."""
     started = _start_board_guide(session_id, face, columns, rows, source, corners, tiles)
     if "error" in started:
         return started
@@ -1642,8 +1662,10 @@ def combine_board_photos(sources: list[str], output: str, overwrite: bool = Fals
     from the pictures where its detail stands out best and nothing is burnt out. `output` is the .png to
     write. `left_out` lists pictures that do not match. With `onto`, a picture of the whole face, `sources` may
     be close-ups of its pieces and pictures tilted up to 30 degrees (they show the board beside tall parts);
-    `detail` 2 to 4 enlarges the result to hold what the close-ups show. Then prepare_board_photos. While a phone streams,
-    capture_board_face with light_sweep_s does it at once.
+    `detail` 2 to 4 enlarges the result to hold what the close-ups show. After guide_board_face: `sources` its
+    files, `onto` its reference, `detail` 2. The pictures are laid on the plane of the board, so tall parts
+    (electrolytics, crystals, connectors) can come out doubled: read those on the close-ups themselves.
+    Then prepare_board_photos. While a phone streams, capture_board_face with light_sweep_s does it at once.
     """
     from . import board_light  # noqa: PLC0415
     out, picture = board_light.combine(sources, output, overwrite, onto, detail)

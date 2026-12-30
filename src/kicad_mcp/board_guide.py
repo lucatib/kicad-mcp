@@ -80,9 +80,10 @@ def _sharp(gray) -> float:
 
 
 def grid_for(width: float, height: float) -> tuple[int, int]:
-    """(columns, rows) making squares about a third of the board's short side across."""
-    long = min(MAX_GRID, max(1, round(3 * max(width, height) / max(1.0, min(width, height)) / 1.5)))
-    return (3, long) if height >= width else (long, 3)
+    """(columns, rows): four about square squares across the board's short side. A close-up counts when a
+    square fills MIN_FILL of the frame, so larger squares let shots from too far cover the whole board."""
+    long = min(MAX_GRID, max(4, round(4 * max(width, height) / max(1.0, min(width, height)))))
+    return (4, long) if height >= width else (long, 4)
 
 
 def _features(gray, side: int, count: int):

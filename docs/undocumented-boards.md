@@ -32,8 +32,12 @@ review and calibration tools are used with both sources.
 3. Scan the code with the phone's own camera, open the link, confirm the address and
    allow the camera: streaming starts by itself. (With PWA Camera already open, **Start
    with QR** reads the same code.) Wait for `board_scan_status` to report streaming.
-4. Use the capture and review tools, then `stop_board_scan`. Each scan has a new
-   address: scan its QR code again.
+4. For each face: `capture_board_face` of the whole face, `review_board_face` to
+   accept it, [`guide_board_face`](#close-ups-grabbed-while-the-phone-moves) for the
+   close-ups, `combine_board_photos` to put them together. Then `stop_board_scan`.
+
+If the phone disconnects, the scan stays alive: open the same link again. Each new
+scan has a new address: scan its QR code.
 
 How it works: a browser gives a page the camera, and lets it reach a receiver, only
 over HTTPS. `ssh` opens a tunnel to [srv.us](https://docs.srv.us/), or to
@@ -53,8 +57,10 @@ If the video goes through the tunnel although both are on the same network, allo
 MediaMTX in the computer's firewall (UDP 8189, private network) and check the network
 does not keep its devices apart, as guest networks do. Without internet use an RTMP app, below.
 
-The PWA requests Full HD, not guaranteed 4K. Codec and camera controls depend on the
-browser. `KICAD_MCP_MEDIAMTX` names one you installed yourself.
+PWA Camera asks for Full HD. Its next version, not published yet, asks for 4K by
+default, with Full HD as a choice in Settings. Resolution, codec and camera controls
+depend on the phone's browser. `KICAD_MCP_MEDIAMTX` names a MediaMTX you installed
+yourself.
 
 #### Your own relay instead
 
@@ -123,15 +129,20 @@ the same loopback stream until the session expires or stops.
 ### Close-ups grabbed while the phone moves
 
 `guide_board_face(session_id, face)` photographs a whole face close up with no
-chat turn per shot. The operator moves the phone over the board; the server finds
+chat turn per shot. Capture and accept the [whole face](#capture-and-review) first,
+and tell the operator before the call to hold the phone close (about 8 cm on a
+41 x 63 mm board). The operator moves the phone over the board; the server finds
 each frame on the picture of the whole face (OpenCV, SIFT and a homography) and
 saves it when it is close (at least about twice the whole picture's detail),
 sharp and shows board not yet covered. Nothing is reviewed on the spot: the
 close-ups are read afterwards, together.
 
-The board is split into numbered squares (3 along its short side). PWA Camera
+The board is split into numbered squares, 4 along its short side (4 x 6 on a
+41 x 63 mm board). A shot counts when a square nearly fills the picture, so larger
+squares (`columns`, `rows`) let shots from further away cover the board. PWA Camera
 shows the map with what is covered, outlines the square asked for on the live
-picture and says which way to go: move, closer, slower. **Take** saves the frame
+picture and says which way to go: move, closer, slower; the next version shows this
+as a one-line guide. **Take**, which the next version no longer has, saves the frame
 in front of the camera, **Skip** drops a square. A frame that cannot be placed
 (glare, a very close view) is still saved now and then, when it is mostly board
 and new.
@@ -141,13 +152,18 @@ and new.
   certain); with neither, the guide takes it first, so turning the board over and
   calling it for `back` is enough.
 - The call waits up to `wait_s`, reporting progress; call it again to wait for
-  the rest. `tiles=[5, 7]` covers those squares again.
+  the rest. Use short waits (about 20 s): during a long one the assistant cannot
+  answer an operator who talks to it. `tiles=[5, 7]` covers those squares again.
+- If the phone disconnects, the scan and its close-ups stay: open the same link
+  again.
 - Close-ups go to `guided/<face>-NNN.png`, listed under `guided` in
   `manifest.json` with where each one lies on the whole picture. They are not
   revisions of the face. The result has the files, the map and one sheet of all
   of them.
-- `combine_board_photos(sources=files, onto=reference, detail=2)` makes one
-  detailed picture of the face out of them, for `prepare_board_photos`.
+- `combine_board_photos(sources=files, output=..., onto=reference, detail=2)`
+  makes one detailed picture of the face out of them, for `prepare_board_photos`.
+  It lays them on the plane of the board, so tall parts (electrolytics, crystals,
+  connectors) can come out doubled: read those on the close-ups.
 
 The instructions appear on the phone only with PWA Camera through the scan's own
 relay; with another source the frames are grabbed all the same.

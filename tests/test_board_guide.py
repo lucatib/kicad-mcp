@@ -47,7 +47,7 @@ def view(cx: float, cy: float, zoom: float, blur: float = 0.0):
 
 
 WHOLE = dict(cx=0.5, cy=0.5, zoom=0.36)
-CLOSE = 1.0      # 2.8 times the whole picture's detail
+CLOSE = 1.2      # 3.3 times the whole picture's detail
 
 
 class Run:
@@ -75,19 +75,26 @@ class Run:
 
 
 def test_the_grid_follows_the_shape_of_the_board():
-    assert board_guide.grid_for(800, 1240) == (3, 3)
-    assert board_guide.grid_for(1240, 800) == (3, 3)
-    assert board_guide.grid_for(500, 2000) == (3, 8)
+    assert board_guide.grid_for(410, 630) == (4, 6)      # a 41 x 63 mm board
+    assert board_guide.grid_for(630, 410) == (6, 4)
+    assert board_guide.grid_for(800, 800) == (4, 4)
+    assert board_guide.grid_for(500, 2000) == (4, 8)
+
+
+def test_a_view_of_half_the_board_covers_nothing():
+    run = Run()
+    state = run.see(view(0.2, 0.15, 0.95), times=12)         # over square 1, 47 % of the board's width wide
+    assert not run.saved and state["say"] == "closer"
 
 
 def test_close_ups_are_grabbed_while_the_phone_sweeps_until_the_board_is_covered():
     run = Run()
-    for cy in (0.17, 0.5, 0.83):
+    for cy in (0.12, 0.37, 0.63, 0.88):
         for cx in (0.17, 0.5, 0.83):
             run.see(view(cx, cy, CLOSE), times=3)
     state = run.guide.state()
-    assert state["step"] == "finished" and sorted(state["done"]) == list(range(1, 10))
-    assert 4 <= len(run.saved) <= 9                              # one squares covers neighbours too
+    assert state["step"] == "finished" and sorted(state["done"]) == list(range(1, 25))
+    assert 6 <= len(run.saved) <= 12                             # one close-up covers several squares
     assert all(s["located"] and not s["soft"] and s["tiles"] for s in run.saved)
 
 
@@ -141,10 +148,10 @@ def test_without_a_picture_of_the_whole_face_the_guide_takes_it_first():
     assert run.see(view(0.5, 0.5, 0.15))["say"] == "closer"
     assert not run.wholes
     state = run.see(view(**WHOLE), times=6)
-    assert len(run.wholes) == 1 and state["step"] == "tiles" and state["total"] == 9
+    assert len(run.wholes) == 1 and state["step"] == "tiles" and state["total"] == 24
 
 
-@pytest.mark.parametrize("kwargs", [{"columns": 0}, {"rows": 9}, {"tiles": [10]}, {"tiles": []}])
+@pytest.mark.parametrize("kwargs", [{"columns": 0}, {"rows": 9}, {"tiles": [25]}, {"tiles": []}])
 def test_wrong_grids_are_refused(kwargs):
     with pytest.raises(ToolInputError):
         Run(**kwargs)
