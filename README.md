@@ -63,7 +63,7 @@ Tools for each step: [Schematic](#schematics) ([import](#import),
 
 ## Tools
 
-**177 tools in 12 categories.** Plus a phone app,
+**178 tools in 12 categories.** Plus a phone app,
 [PWA Camera](https://github.com/lucatib/pwa-camera), to photograph real boards with them.
 Each category links to its tools below. `search_tools` searches them from the client.
 
@@ -78,7 +78,7 @@ Each category links to its tools below. `search_tools` searches them from the cl
 | [Board checks and analysis](#board-checks-and-analysis) | 20 | Rules and review (9), Signals and power (7), Thermal and mechanical (4) |
 | [Parts and cost](#parts-and-cost) | 7 | Find parts (4), BOM cost (3) |
 | [Manufacturing and export](#manufacturing-and-export) | 14 | Production package (3), Single exports (7), Assembled boards (4) |
-| [Import](#import) | 7 | CAD files (4), PDFs and pictures (3) |
+| [Import](#import) | 8 | CAD files (5), PDFs and pictures (3) |
 | [Firmware](#firmware) | 5 | Pinouts (4), Test programs (1) |
 | [Undocumented boards](#undocumented-boards) | 18 | Phone photographs (7), Board model (11) |
 
@@ -320,6 +320,19 @@ import_altium("C:/old/inverter")            # .PrjPcb, .SchDoc and .PcbDoc
 
 Schematic and board come out linked, with designators unchanged. What the Altium files
 disagree on is listed in `source_disagreements`, not silently fixed.
+
+**Eagle, EasyEDA, PADS and Allegro boards**
+
+> Convert this Eagle board to KiCad and check that no connection was lost.
+
+```python
+import_board("C:/old/driver.brd")           # also EasyEDA .json or .epro, PADS .asc, Allegro .brd
+```
+
+KiCad's own readers convert the board. For Eagle 6 and later, EasyEDA Standard and PADS, the pads
+each net joins are compared with the source: `aligned` says whether they all match. Allegro and
+EasyEDA Pro are not tested on real boards yet:
+[reports and samples are welcome](https://github.com/lucatib/kicad-mcp/issues/new).
 
 **A schematic that exists only as a PDF or a picture**
 
@@ -641,9 +654,9 @@ More: [Checks, parts and manufacturing](https://github.com/lucatib/kicad-mcp/blo
 
 ### Import
 
-7 tools. Bring in Altium, OrCAD, Eagle, Multisim, PDF and picture schematics.
+8 tools. Bring in Altium, OrCAD, Eagle and Multisim designs, Eagle, EasyEDA, PADS and Allegro boards, and PDF or picture schematics.
 
-- **CAD files (4):** `import_altium`, `import_orcad`, `import_eagle`, `import_multisim`
+- **CAD files (5):** `import_altium`, `import_orcad`, `import_eagle`, `import_multisim`, `import_board`
 - **PDFs and pictures (3):** `import_pdf`, `import_image`, `import_pdf_image`
 
 More: [Importing designs](https://github.com/lucatib/kicad-mcp/blob/main/docs/importing.md), [Altium 3D import](https://github.com/lucatib/kicad-mcp/blob/main/docs/altium-3d.md)

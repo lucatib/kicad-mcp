@@ -91,7 +91,28 @@ open (from Eagle 6 the file is XML, and KiCad imports it itself: File > Import
 Non-KiCad Project). Sheets, parts with their gates as units, supply symbols,
 wires, junctions and labels are converted, and KiCad's netlist is compared with
 the pins and pads Eagle stores for each net. Eagle's package name is kept in an
-`Eagle_Package` field; boards and footprints are not converted.
+`Eagle_Package` field; footprints are not converted. For the board use `import_board`.
+
+## Eagle, EasyEDA, PADS and Allegro boards
+
+`import_board` converts a board with KiCad's own readers, run in a process of their own, into a
+project folder with the board, its DRC report and `import_report.json`. The schematic is not converted, and design rules and net classes are KiCad's defaults:
+set them before trusting the DRC.
+
+| Source | File | Nets compared with the source | Tested |
+|---|---|---|---|
+| Eagle 6 and later | `.brd` (XML) | yes | small test board |
+| Eagle 5 and earlier | `.brd` (binary) | no | no: depends on KiCad's reader |
+| EasyEDA Standard | `.json` | yes | small test board |
+| EasyEDA Pro | `.epro`, `.zip` | no | no |
+| PADS | ASCII `.asc` | yes | small test board |
+| Allegro | `.brd`, Fabmaster export | no | no |
+
+KiCad's readers can leave something out without saying so: a PADS part whose decal they
+do not understand arrives without pads. That is why `aligned` compares the pads each net joins
+with those written in the source, and `issues` lists parts without pads. `aligned: null` means nothing
+was compared: check the board by eye. A real board in one of these formats, attached to an issue or
+added as a test in a pull request, is the best help.
 
 ## Multisim
 
