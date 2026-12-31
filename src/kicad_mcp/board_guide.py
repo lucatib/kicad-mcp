@@ -398,7 +398,9 @@ class Guide:
             return
         blurred = False
         new = int((cells & ~self._covered).sum())
-        if scale >= 0.95 * need and new >= max(1, min(4, round(int(cells.sum()) / 4))):
+        left = (self._owner == self.target) & ~self._covered
+        ends = bool(left.any() and cells[left].all())   # all that the square asked for still lacks, however little
+        if scale >= 0.95 * need and (ends or new >= max(1, min(4, round(int(cells.sum()) / 4)))):
             sharp, ratio = self._detail(gray, seen, view)
             if self._since is None:
                 self._since = now

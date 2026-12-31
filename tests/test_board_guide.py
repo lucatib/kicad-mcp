@@ -104,6 +104,16 @@ def test_the_same_view_is_not_saved_twice():
     assert len(run.saved) == 1
 
 
+def test_the_last_few_cells_of_a_square_are_still_grabbed():
+    """Three cells left are too few new ones for a close-up elsewhere, but without them the square never ends."""
+    run = Run(tiles=[1])
+    left = np.flatnonzero(run.guide._owner == 1)[:3]
+    run.guide._covered[:] = True
+    run.guide._covered[left] = False
+    state = run.see(view(0.17, 0.17, CLOSE), times=4)
+    assert len(run.saved) == 1 and state["step"] == "finished"
+
+
 def test_a_blurred_view_waits_and_is_marked_soft():
     run = Run()
     state = run.see(view(0.17, 0.17, CLOSE, blur=3), times=4)
