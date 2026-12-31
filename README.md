@@ -64,7 +64,7 @@ Tools for each step: [Schematic](#schematics) ([import](#import),
 ## Tools
 
 **177 tools in 12 categories.** Plus a phone app,
-[PWA Camera](https://lucatib.github.io/pwa-camera/), to photograph real boards with them.
+[PWA Camera](https://github.com/lucatib/pwa-camera), to photograph real boards with them.
 Each category links to its tools below. `search_tools` searches them from the client.
 
 | Category | Tools | Groups |
@@ -428,7 +428,7 @@ guide_board_face(session_id, "front", wait_s=20)   # move the phone close over t
 combine_board_photos(files, "front-detail.png", onto=reference, detail=2)   # one detailed picture
 ```
 
-[PWA Camera](https://lucatib.github.io/pwa-camera/) is a web page for iPhone and Android: nothing to
+[PWA Camera](https://github.com/lucatib/pwa-camera) is a web page for iPhone and Android: nothing to
 install, nothing to type. Scan the QR code, photograph the front and the back, then
 `stop_board_scan(session_id)`. It needs `install_phone_relay` once (Windows, macOS, Linux) and the
 internet. For tracks and markings close up, `guide_board_face` saves every sharp close-up of board
@@ -453,7 +453,7 @@ flowchart LR
     classDef ours fill:#1e3a8a,stroke:#3b82f6,color:#eff6ff,stroke-width:2px
     class mcp,cam ours
     click mcp "https://github.com/lucatib/kicad-mcp#undocumented-boards"
-    click cam "https://lucatib.github.io/pwa-camera/"
+    click cam "https://github.com/lucatib/pwa-camera"
     click tunnel "https://docs.srv.us/"
     click relay "https://mediamtx.org/"
     click ffmpeg "https://ffmpeg.org/"
