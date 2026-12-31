@@ -429,7 +429,8 @@ combine_board_photos(files, "front-detail.png", onto=reference, detail=2)   # on
 ```
 
 [PWA Camera](https://github.com/lucatib/pwa-camera) is a web page for iPhone and Android: nothing to
-install, nothing to type. Scan the QR code, photograph the front and the back, then
+install, nothing to type ([example: launch the camera](https://lucatib.github.io/pwa-camera/), on a phone).
+Scan the QR code, photograph the front and the back, then
 `stop_board_scan(session_id)`. It needs `install_phone_relay` once (Windows, macOS, Linux) and the
 internet. For tracks and markings close up, `guide_board_face` saves every sharp close-up of board
 not yet covered while the phone moves, with no review per shot, and the phone's screen shows which
