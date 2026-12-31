@@ -364,8 +364,8 @@ class SheetWriter:
         value = part.value or name
         node.append(_text_node("Value", part.value_at, frame, "", value) if part.value_at
                     else make("property", "Value", value, make("at", *anchor, 0), hidden))
-        for field in ("Footprint", "Datasheet"):
-            node.append(make("property", field, "", make("at", *anchor, 0), hidden))
+        for field, text in (("Footprint", part.footprint), ("Datasheet", "")):
+            node.append(make("property", field, text, make("at", *anchor, 0), hidden))
         for field, text, shown in part.fields:
             node.append(_text_node(field, shown, frame, "", text) if shown
                         else make("property", field, text, make("at", *anchor, 0), hidden))

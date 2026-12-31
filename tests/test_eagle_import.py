@@ -111,9 +111,6 @@ def test_a_file_cut_inside_its_records_is_refused(tmp_path):
 
 
 def test_other_sch_files_are_sent_elsewhere(tmp_path):
-    with pytest.raises(ToolInputError) as e:
-        importer.convert(None, saved(tmp_path, b'<?xml version="1.0"?><!DOCTYPE eagle><eagle version="6.4">'), mode="new")
-    assert "KiCad" in e.value.remedy
     with pytest.raises(ToolInputError, match="not an Eagle"):
         importer.convert(None, saved(tmp_path, b"EESchema Schematic File Version 4\n" * 4), mode="new")
 

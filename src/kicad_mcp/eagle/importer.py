@@ -1,4 +1,4 @@
-"""import_eagle: an Eagle binary schematic (.sch, Eagle 3 to 5) to a KiCad project, checked against Eagle's own nets.
+"""import_eagle: an Eagle schematic (.sch, binary or XML) and its board to one KiCad project, checked against Eagle's nets.
 
 Eagle stores for every net the pins it joins, and for every device which pad each pin goes to: a netlist that
 does not depend on the drawing. After writing the project, KiCad's netlist of it is compared with that one.
@@ -6,18 +6,21 @@ does not depend on the drawing. After writing the project, KiCad's netlist of it
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections import defaultdict
 from pathlib import Path
 
-from ..errors import ToolInputError
+from .. import board_import
+from ..errors import KicadMcpError, ToolInputError
 from ..pdf import netnames, target
-from ..pdf.project import out_dir, place
+from ..pdf.project import out_dir, place, write_project
 from ..pdf.reader import Page, Stroke, Text
 from ..pdf.recognise import Circuit, NetName, Part, Pin
-from ..pdf.to_kicad import UNIT
-from . import binary
+from ..pdf.to_kicad import UNIT, designators, kicad_ref
+from . import binary, xml
+from . import board as eagle_board
 
 GRID = 1.27
 TOL = 0.02 * GRID
@@ -29,32 +32,89 @@ P = tuple[float, float]
 
 
 def convert(install, source: str | Path, output_dir: str | Path | None = None, project_name: str | None = None,
-            overwrite: bool = False, mode: str = "auto", project: str | None = None) -> dict:
+            overwrite: bool = False, mode: str = "auto", project: str | None = None,
+            board: str | Path | bool | None = None) -> dict:
     src = Path(source).expanduser()
     if not src.is_file() or src.suffix.lower() != ".sch":
         raise ToolInputError(f"No Eagle schematic at {src}.", remedy="Pass the path of a .sch file.")
-    if not binary.is_binary(src):
-        with src.open("rb") as fh:
-            head = fh.read(400)
-        if b"<eagle" in head:
-            raise ToolInputError(f"{src.name} is an Eagle XML schematic (Eagle 6 or later).",
-                                 remedy="KiCad opens it itself: File > Import Non-KiCad Project > EAGLE Project.")
+    reader = binary if binary.is_binary(src) else xml if xml.is_xml(src) else None
+    if reader is None:
         raise ToolInputError(f"{src.name} is not an Eagle schematic: other programs use .sch too.",
                              remedy="If a PDF of the schematic exists, use import_pdf.")
     target.check(mode, project)
+    brd = _board_file(src, board, adding=mode == "add" or bool(project))
     if mode == "new":
         out_dir(src, output_dir, project_name, overwrite)
-    design = binary.read(src)
+    design = reader.read(src)
     circuits, expected = to_circuits(design)
-    return place(install, circuits, source=src, mode=mode, project=project, output_dir=output_dir,
-                 project_name=project_name, overwrite=overwrite, net_scope="global", skipped=[], expected=expected,
+    words = dict(source=src, overwrite=overwrite, net_scope="global", skipped=[], expected=expected,
                  extra={"eagle_version": design.version, "reader_warnings": design.warnings,
-                        "limits": ["Footprints are not converted: Eagle's package name is in the Eagle_Package field.",
-                                   "Buses are kept as drawing only: in Eagle too, nets connect by name.",
+                        "limits": ["Buses are kept as drawing only: in Eagle too, nets connect by name.",
                                    "Rotated or mirrored parts get a library symbol of their own, drawn as they stand."]},
                  origin="an Eagle schematic",
                  check_note="KiCad's netlist of the written files against the nets, pins and pads stored in the "
                             "Eagle file.")
+    no_footprints = "Footprints are not converted: Eagle's package name is in the Eagle_Package field."
+    if brd is None:
+        words["extra"]["limits"].insert(0, no_footprints)
+        return place(install, circuits, mode=mode, project=project, output_dir=output_dir, project_name=project_name, **words)
+
+    name, out = out_dir(src, output_dir, project_name, overwrite)
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        made = eagle_board.convert(install, brd, out, name)
+    except KicadMcpError as exc:
+        if board is not None:                    # asked for, not just found there
+            raise
+        words["extra"]["limits"].insert(0, no_footprints)
+        words["extra"]["board"] = {"source": str(brd), "error": str(exc), "aligned": False}
+        return write_project(install, circuits, out=out, name=name, **words)
+    now = _designators_now(design, circuits)
+    on_board = {board_import.eagle_designator(name): ref for name, ref in now.items()}
+    footprints = {on_board.get(ref, ref): fp for ref, fp in made.pop("footprint_of").items()}
+    refs = designators(circuits)[0]
+    for part in (p for c in circuits for p in c.parts):
+        part.footprint = footprints.get(kicad_ref(refs[id(part)])[0], "")
+    report = write_project(install, circuits, out=out, name=name, **words)
+    unpackaged = {now[p.name] for p in design.parts if p.name in now and not _package(design, p)}
+    pcb = Path(made["board"])
+    linked = eagle_board.link(install, pcb, Path(report["schematic"]), on_board, unpackaged)
+    report["board"] = {**made, "aligned": linked.pop("aligned") and made["aligned"] is not False,
+                       "source_check": {k: made[k] for k in ("aligned", "check", "net_differences") if k in made},
+                       "schematic_check": linked, "drc": board_import.drc(install, pcb)}
+    for key in ("check", "net_differences"):
+        report["board"].pop(key, None)
+    report["schematic_aligned"] = report["aligned"]
+    report["aligned"] = report["aligned"] and report["board"]["aligned"]
+    Path(report["report_file"]).write_text(json.dumps({k: v for k, v in report.items() if k != "report_file"}, indent=2,
+                                                      ensure_ascii=False), encoding="utf-8")
+    return report
+
+
+def _board_file(src: Path, board: str | Path | bool | None, adding: bool) -> Path | None:
+    """The board to bring in: the one given, or the one beside the schematic; none when adding sheets to a project."""
+    if isinstance(board, (str, Path)):
+        brd = Path(board).expanduser()
+        if not brd.is_file():
+            raise ToolInputError(f"No Eagle board at {brd}.", remedy="Pass the .brd file, or board=False.")
+        if adding:
+            raise ToolInputError("A board comes with a project of its own, not into an existing one.",
+                                 remedy="Pass mode='new', or board=False.")
+        return brd
+    return None if adding or board is False else eagle_board.beside(src)
+
+
+def _package(design: binary.Schematic, part: binary.PartRec) -> int:
+    variants = design.libraries[part.library - 1].devices[part.device - 1].variants
+    return variants[part.variant - 1].package if 0 < part.variant <= len(variants) else 0
+
+
+def _designators_now(design: binary.Schematic, circuits: list[Circuit]) -> dict[str, str]:
+    """Eagle's designator -> the one the written schematic has."""
+    refs = designators(circuits)[0]
+    final = {kicad_ref(p.ref)[0]: kicad_ref(refs[id(p)])[0] for c in circuits for p in c.parts}
+    first = _references(design, [])
+    return {p.name: final[kicad_ref(first[id(p)])[0]] for p in design.parts if kicad_ref(first[id(p)])[0] in final}
 
 
 class _Place:

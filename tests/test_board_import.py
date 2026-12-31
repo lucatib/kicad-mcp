@@ -122,6 +122,13 @@ def test_the_nets_are_read_from_the_source_itself(tmp_path, kind):
     assert board_import.source_netlist(saved(tmp_path, kind), kind.upper()) == NETS
 
 
+def test_an_eagle_part_without_a_number_is_found_again(tmp_path):
+    path = tmp_path / "b.brd"
+    path.write_text(EAGLE.replace('"R2"', '"LED"'), encoding="utf-8")
+    assert board_import.source_netlist(path, "EAGLE")["SIG"] == {("R1", "2"), ("LED0", "1")}
+    assert board_import.eagle_designator("5") == "UNK5" and board_import.eagle_designator("1A") == "UNK1A0"
+
+
 def test_short_easyeda_rows_are_filled_for_kicad(tmp_path):
     """KiCad's reader reads past the end of a short row, and crashed on it one time in two."""
     src = saved(tmp_path, "easyeda")

@@ -86,17 +86,29 @@ DRC beside it.
 
 ## Eagle
 
-`import_eagle` reads the binary `.sch` of Eagle 3 to 5, which KiCad cannot
-open (from Eagle 6 the file is XML, and KiCad imports it itself: File > Import
-Non-KiCad Project). Sheets, parts with their gates as units, supply symbols,
-wires, junctions and labels are converted, and KiCad's netlist is compared with
-the pins and pads Eagle stores for each net. Eagle's package name is kept in an
-`Eagle_Package` field; footprints are not converted. For the board use `import_board`.
+`import_eagle` reads the `.sch` of Eagle, both the binary one of versions 3 to 5
+and the XML one from version 6. Sheets, parts with their gates as units, supply
+symbols, wires, junctions and labels are converted, and KiCad's netlist is compared
+with the pins and pads Eagle stores for each net.
+
+A `.brd` of the same name beside the schematic comes along (`board=` names another,
+`board=False` leaves it out), and the result is one project:
+
+- KiCad's own reader converts the board. Its footprints are linked to the symbols by
+  designator and saved in `<name>.pretty`.
+- The pads each net joins are compared twice, with the `.brd` (Eagle 6 and later) and with the schematic;
+  then the board takes the schematic's net names, and KiCad's parity check runs.
+- `aligned` is true only when all of it agrees. `board` in the report lists parts that are
+  only on one side, pads and pins that differ, and values that were not the same.
+
+A board found beside the schematic that KiCad cannot read is reported, and the schematic is converted
+without it. Not converted: Eagle's modules (hierarchical blocks) and its design rules. The XML reader and
+the link to the board are tested on a small project written for the purpose, not yet on real ones.
 
 ## Eagle, EasyEDA, PADS and Allegro boards
 
 `import_board` converts a board with KiCad's own readers, run in a process of their own, into a
-project folder with the board, its DRC report and `import_report.json`. The schematic is not converted, and design rules and net classes are KiCad's defaults:
+project folder with the board, its DRC report and `import_report.json`. It is for boards without a schematic (an Eagle board that has one goes to `import_eagle`). Design rules and net classes are KiCad's defaults:
 set them before trusting the DRC.
 
 | Source | File | Nets compared with the source | Tested |

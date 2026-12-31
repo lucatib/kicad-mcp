@@ -321,12 +321,22 @@ import_altium("C:/old/inverter")            # .PrjPcb, .SchDoc and .PcbDoc
 Schematic and board come out linked, with designators unchanged. What the Altium files
 disagree on is listed in `source_disagreements`, not silently fixed.
 
-**Eagle, EasyEDA, PADS and Allegro boards**
+**An Eagle project**
 
-> Convert this Eagle board to KiCad and check that no connection was lost.
+> Convert this Eagle design to KiCad, schematic and board together.
 
 ```python
-import_board("C:/old/driver.brd")           # also EasyEDA .json or .epro, PADS .asc, Allegro .brd
+import_eagle("C:/old/driver.sch")           # takes driver.brd beside it
+```
+
+The footprints come out linked to their symbols, and the nets of schematic and board are compared.
+
+**A board without its schematic: Eagle, EasyEDA, PADS or Allegro**
+
+> Convert this board to KiCad and check that no connection was lost.
+
+```python
+import_board("C:/old/panel.brd")            # also EasyEDA .json or .epro, PADS .asc, Allegro .brd
 ```
 
 KiCad's own readers convert the board. For Eagle 6 and later, EasyEDA Standard and PADS, the pads

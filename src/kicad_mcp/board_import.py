@@ -39,17 +39,36 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
         raise ToolInputError(f"No board at {src}.", remedy=ACCEPTED)
     src = src.resolve()
     name, out = out_dir(src, output_dir, project_name, overwrite)
+    report, _ = convert_board(install, src, out, name, timeout=timeout)
+    project = out / f"{name}.kicad_pro"
+    template = template_root(install) / "kicad.kicad_pro"
+    data = json.loads(template.read_text(encoding="utf-8")) if template.is_file() else {}
+    data.setdefault("meta", {}).update(filename=project.name)
+    project.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    report["project"] = str(project)
+    report["drc"] = drc(install, Path(report["board"]))
+    report["limits"].insert(0, "Only the board is converted: there is no schematic, so KiCad's schematic parity cannot be checked.")
+    report["report"] = str(out / "import_report.json")
+    Path(report["report"]).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+    return report
+
+
+def drc(install, board: Path) -> dict:
+    found = cli.pcb_drc(install, board, output=board.with_suffix(".drc.json"), limit=0)
+    return {k: found[k] for k in ("violation_count", "counts_by_type", "unconnected_count", "report_file", "note") if k in found}
+
+
+def convert_board(install, src: Path, out: Path, name: str, library: bool = False, timeout: int = 600) -> tuple[dict, dict]:
+    """`src` as <name>.kicad_pcb in `out`, compared with the nets of the source: the report on it, and what KiCad read.
+
+    With `library`, its footprints are also saved in <name>.pretty there."""
     with tempfile.TemporaryDirectory(prefix="kicad-mcp-", ignore_cleanup_errors=True) as tmp:
         made = Path(tmp) / f"{name}.kicad_pcb"
-        read = _run(install, _whole_rows(src, Path(tmp) / "source"), made, Path(tmp) / "result.json", timeout)
+        read = _run(install, _whole_rows(src, Path(tmp) / "source"), made, Path(tmp) / "result.json", timeout,
+                    out / f"{name}.pretty" if library else None)
         out.mkdir(parents=True, exist_ok=True)
         board = out / made.name
         shutil.copyfile(made, board)
-        project = out / f"{name}.kicad_pro"
-        template = template_root(install) / "kicad.kicad_pro"
-        data = json.loads(template.read_text(encoding="utf-8")) if template.is_file() else {}
-        data.setdefault("meta", {}).update(filename=project.name)
-        project.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
     program = PROGRAMS[read["format"]]
     parts = read["footprints"]
@@ -59,7 +78,7 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
             if net:
                 found.setdefault(net, set()).add((part["ref"], pad))
     report = {
-        "source": str(src), "source_format": program, "board": str(board), "project": str(project),
+        "source": str(src), "source_format": program, "board": str(board),
         "components": len(parts), "nets": len(found),
         **{k: read[k] for k in ("copper_layers", "tracks", "vias", "zones", "outline_closed", "size_mm")},
     }
@@ -76,18 +95,12 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
     if not read["outline_closed"]:
         issues.append("The board outline is missing or not closed.")
     report["issues"] = issues
-    drc = cli.pcb_drc(install, board, output=out / f"{name}.drc.json", limit=0)
-    report["drc"] = {k: drc[k] for k in ("violation_count", "counts_by_type", "unconnected_count", "report_file", "note")
-                     if k in drc}
-    report["limits"] = ["Only the board is converted: there is no schematic, so KiCad's schematic parity cannot be checked.",
-                        "Design rules and net classes are KiCad's defaults, not the source's: set them before trusting the DRC.",
+    report["limits"] = ["Design rules and net classes are KiCad's defaults, not the source's: set them before trusting the DRC.",
                         "Copper fills may be out of date: run fill_zones, then run_drc."]
     if read["format"] in ("ALLEGRO", "FABMASTER", "EASYEDAPRO"):
         report["limits"].append(f"kicad-mcp's own tests have no {program} board: look the result over with more care, "
                                 "and report what is wrong.")
-    report["report"] = str(out / "import_report.json")
-    Path(report["report"]).write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
-    return report
+    return report, read
 
 
 def _whole_rows(src: Path, folder: Path) -> Path:
@@ -111,9 +124,10 @@ def _whole_rows(src: Path, folder: Path) -> Path:
     return copy
 
 
-def _run(install, src: Path, made: Path, answer: Path, timeout: int) -> dict:
+def _run(install, src: Path, made: Path, answer: Path, timeout: int, library: Path | None = None) -> dict:
     try:
-        proc = subprocess.run([str(install.python_path), "-I", str(WORKER), str(src), str(made), str(answer)],
+        proc = subprocess.run([str(install.python_path), "-I", str(WORKER), str(src), str(made), str(answer),
+                               *([str(library)] if library else [])],
                               capture_output=True, text=True, errors="replace", timeout=timeout, check=False,
                               stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except subprocess.TimeoutExpired as exc:
@@ -147,9 +161,16 @@ def source_netlist(src: Path, kind: str) -> Netlist | None:
         return None                          # the binary Eagle of before version 6, or a variant we do not know
 
 
+def eagle_designator(name: str) -> str:
+    """What KiCad's reader calls an Eagle part: LED becomes LED0, 5 becomes UNK5 and 1A UNK1A0."""
+    if name[:1].isdigit():
+        name = "UNK" + name
+    return name if name[-1:].isdigit() else name + "0"
+
+
 def _eagle(data: bytes) -> Netlist:
     signals = ET.fromstring(data).findall("./drawing/board/signals/signal")
-    return {s.get("name"): {(c.get("element"), c.get("pad")) for c in s.findall("contactref")} for s in signals}
+    return {s.get("name"): {(eagle_designator(c.get("element")), c.get("pad")) for c in s.findall("contactref")} for s in signals}
 
 
 def _pads(data: bytes) -> Netlist:
