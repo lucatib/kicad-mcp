@@ -35,6 +35,7 @@ from . import access, checkpoints, firmware, readback
 from . import cli as kcli
 from .altium import importer as _altium_importer
 from . import board_import as _board_import
+from . import easyeda as _easyeda_importer
 from .eagle import importer as _eagle_importer
 from .multisim import importer as _multisim_importer
 from .orcad import importer as _orcad_importer
@@ -84,7 +85,7 @@ mcp = MCPServer(
         "For real parts, stock and prices use search_parts, assign_lcsc_parts and "
         "price_bom; a part missing from KiCad's libraries comes in whole (symbol, "
         "footprint, 3D) with import_lcsc_part, and read_datasheet reads a part's "
-        "datasheet (text, search, pages as pictures). Altium and OrCAD Capture designs convert with import_altium and import_orcad, Eagle schematics with their board with import_eagle, NI Multisim ones with import_multisim; boards without a schematic (Eagle, EasyEDA, PADS, Allegro) with import_board; a schematic that exists only as a PDF (from any CAD program) with import_pdf, and one that exists only as a picture or scanned PDF with import_image or import_pdf_image. "
+        "datasheet (text, search, pages as pictures). Altium and OrCAD Capture designs convert with import_altium and import_orcad, Eagle and EasyEDA schematics with their board with import_eagle and import_easyeda, NI Multisim ones with import_multisim; boards without a schematic (Eagle, EasyEDA, PADS, Allegro) with import_board; a schematic that exists only as a PDF (from any CAD program) with import_pdf, and one that exists only as a picture or scanned PDF with import_image or import_pdf_image. "
         "To tidy a drawn schematic sheet: schematic_audit, then redraw_nets or move_symbols. "
         "To re-place its parts: auto_layout_schematic mode='rails' (supplies up, ground down, also by hand), "
         "with blocks, one per function, on a large sheet. Draw supplies and grounds as power symbols, not labels. "
@@ -199,7 +200,7 @@ def tool_result(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs) -> dict:
         result = invoke(*args, **kwargs)
-        if fn.__name__ in {"import_altium", "import_orcad", "import_eagle", "import_multisim", "import_board", "import_pdf", "import_image", "import_pdf_image"}:
+        if fn.__name__ in {"import_altium", "import_orcad", "import_eagle", "import_easyeda", "import_multisim", "import_board", "import_pdf", "import_image", "import_pdf_image"}:
             return import_policy(result)
         if tool_writes.get() is None:       # the outer call: what was said meanwhile goes out with it
             body = next((r for r in result if isinstance(r, dict)), None) if isinstance(result, (list, tuple)) else result
@@ -2080,6 +2081,38 @@ def import_eagle(source: str, output_dir: str | None = None, project_name: str |
 
 @mcp.tool(annotations=EDIT)
 @tool_result
+def import_easyeda(source: str, output_dir: str | None = None, project_name: str | None = None,
+                   overwrite: bool = False, mode: str = "auto", project: str | None = None,
+                   board: str | bool | None = None) -> dict:
+    """Convert an EasyEDA Standard schematic (.json) and its board into one linked KiCad project, and check it. Works with KiCad closed.
+
+    `source` is the schematic as EasyEDA exports it (File > Export >
+    EasyEDA), one sheet or a whole project. Every sheet becomes a sheet;
+    parts keep designators, values, pin numbers and names, their package and
+    LCSC number in fields, sub-parts (U1.1, U1.2) become units, net flags
+    power symbols, net labels and ports labels.
+
+    `board`: the board's .json; by default the one in the same folder that
+    holds the schematic's parts, False for none. Its footprints are linked to
+    the symbols, take their names and go to a project library, and its nets
+    are compared with the schematic's. EasyEDA stores no netlist in a
+    schematic: its nets are read from the drawing, and the board, which has
+    them, is the independent check. `aligned` is true when all agree;
+    `schematic_aligned` and `board` say it apart. A board without its
+    schematic goes to import_board. EasyEDA Pro schematics are not read.
+
+    The project goes to `output_dir` (default `<name>_kicad` beside the
+    file), which must be empty unless `overwrite`; the full report is
+    `import_report.json` there. `mode` and `project` add the sheets to an
+    existing project instead, without the board, as in import_pdf ('auto':
+    a single sheet without a board goes to the project open in KiCad).
+    """
+    return _easyeda_importer.convert(install(), source, output_dir=output_dir, project_name=project_name,
+                                     overwrite=overwrite, mode=mode, project=project, board=board)
+
+
+@mcp.tool(annotations=EDIT)
+@tool_result
 def import_board(source: str, output_dir: str | None = None, project_name: str | None = None,
                  overwrite: bool = False) -> dict:
     """Convert an Eagle, EasyEDA, PADS or Allegro board into a KiCad project, and check it. Works with KiCad closed.
@@ -2094,9 +2127,9 @@ def import_board(source: str, output_dir: str | None = None, project_name: str |
     match, false with `net_differences`, null where the source cannot be
     read (Allegro, EasyEDA Pro, older Eagle): then check it by eye. `issues`
     lists parts without pads and an open outline; `drc` counts violations.
-    Only the board is converted, not its schematic: for an Eagle board that
-    has its .sch use import_eagle, for Altium import_altium, for OrCAD
-    Layout import_orcad.
+    Only the board is converted, not its schematic: for an Eagle or
+    EasyEDA Standard board that has its schematic use import_eagle or
+    import_easyeda, for Altium import_altium, for OrCAD Layout import_orcad.
 
     The project goes to `output_dir` (default `<name>_kicad` beside the
     file), which must be empty unless `overwrite`; the full report is

@@ -154,7 +154,7 @@ def test_a_board_does_not_go_into_an_existing_project(tmp_path):
     src = saved(tmp_path)
     with pytest.raises(ToolInputError, match="project of its own"):
         importer._board_file(src, src.with_suffix(".brd"), adding=True)
-    with pytest.raises(ToolInputError, match="No Eagle board"):
+    with pytest.raises(ToolInputError, match="No board"):
         importer._board_file(src, tmp_path / "other.brd", adding=False)
     assert importer._board_file(src, None, adding=True) is None
     assert importer._board_file(src, False, adding=False) is None

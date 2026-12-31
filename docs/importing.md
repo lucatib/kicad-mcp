@@ -1,6 +1,6 @@
 # Importing designs
 
-Schematic PDFs and pictures, OrCAD, Eagle, Multisim, and adding to an existing project. For Altium 3D models see [Altium 3D import](altium-3d.md).
+Schematic PDFs and pictures, OrCAD, Eagle, EasyEDA, Multisim, and adding to an existing project. For Altium 3D models see [Altium 3D import](altium-3d.md).
 
 ## Schematic PDFs
 
@@ -47,7 +47,7 @@ says which way each page was read. OCR'd values and names deserve a check.
 
 ## Importing into an existing project
 
-`import_pdf`, `import_image`, `import_pdf_image`, `import_eagle` and `import_multisim` take `mode`: `new` makes a
+`import_pdf`, `import_image`, `import_pdf_image`, `import_eagle`, `import_easyeda` and `import_multisim` take `mode`: `new` makes a
 new project, `add` adds each page as a new sheet under the root of an existing
 project (`project`, or the one open in KiCad), and `auto` (default) adds a
 single page to the project open in KiCad and makes a new project otherwise.
@@ -105,10 +105,26 @@ A board found beside the schematic that KiCad cannot read is reported, and the s
 without it. Not converted: Eagle's modules (hierarchical blocks) and its design rules. The XML reader and
 the link to the board are tested on a small project written for the purpose, not yet on real ones.
 
+## EasyEDA
+
+`import_easyeda` reads the schematic `.json` of EasyEDA Standard (File > Export > EasyEDA), a single sheet
+or a project of several, and joins its board to it as `import_eagle` does. The board is the `.json` in the same folder that
+holds the same parts; `board=` names it, `board=False` leaves it out. If two boards fit equally well, none is
+taken: name it.
+
+EasyEDA stores no netlist in a schematic, so the nets are read from the drawing by its rules: wires join
+where one ends on another or at a junction, and equal names are one net on every sheet. `schematic_aligned`
+therefore says that the writing is faithful to that reading. The board holds the nets EasyEDA itself wrote, so
+the comparison with it is the independent check: without a board, look the nets over.
+
+Parts keep their package and LCSC number in fields, and sub-parts (`U1.1`, `U1.2`) become units. Not converted:
+design rules, and schematics of EasyEDA Pro (for these use `import_board` for the board and `import_pdf` on
+a printed schematic). Tested on a small project written for the purpose, not yet on real ones.
+
 ## Eagle, EasyEDA, PADS and Allegro boards
 
 `import_board` converts a board with KiCad's own readers, run in a process of their own, into a
-project folder with the board, its DRC report and `import_report.json`. It is for boards without a schematic (an Eagle board that has one goes to `import_eagle`). Design rules and net classes are KiCad's defaults:
+project folder with the board, its DRC report and `import_report.json`. It is for boards without a schematic (an Eagle or EasyEDA Standard board that has one goes to `import_eagle` or `import_easyeda`). Design rules and net classes are KiCad's defaults:
 set them before trusting the DRC.
 
 | Source | File | Nets compared with the source | Tested |

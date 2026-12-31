@@ -186,6 +186,11 @@ def _pads(data: bytes) -> Netlist:
     return nets
 
 
+def easyeda_designators(board: dict) -> set[str]:
+    return {r[10] for shape in board["shape"] if shape.startswith("LIB~")
+            for r in (piece.split("~") for piece in shape.split("#@$")) if r[0] == "TEXT" and r[1] == "P"}
+
+
 def _easyeda(data: bytes) -> Netlist:
     nets: Netlist = {}
     for shape in json.loads(data)["shape"]:

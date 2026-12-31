@@ -1,28 +1,84 @@
-"""The Eagle board of a schematic, linked to it: one KiCad project with both.
+"""A schematic read from Eagle or EasyEDA and its board, linked: one KiCad project with both.
 
 KiCad's reader converts the board (board_import) and leaves its footprints without a word on the symbols they belong
-to. Eagle keeps the two files' designators alike, so those join them; the nets are then compared by the pads they
+to. Those programs keep the two files' designators alike, so those join them; the nets are then compared by the pads they
 join, and the board takes the schematic's names.
 """
 
 from __future__ import annotations
 
+import json
 import re
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from .. import board_import, cli
-from ..altium import board as bd
-from ..altium import verify
+from . import board_import, cli
+from .altium import board as bd
+from .altium import verify
+from .errors import KicadMcpError, ToolInputError
+from .pdf.project import out_dir, write_project
+from .pdf.recognise import Circuit
+from .pdf.to_kicad import designators, kicad_ref
 
 CAP = 50
 
 
-def beside(schematic: Path) -> Path | None:
-    """The board Eagle keeps with a schematic: the same name, ending in .brd."""
-    return next((f for f in sorted(schematic.parent.iterdir())
-                 if f.is_file() and f.suffix.lower() == ".brd" and f.stem.lower() == schematic.stem.lower()), None)
+def asked_for(board: str | Path | bool | None, adding: bool) -> Path | None:
+    """The board the caller names; it needs a project of its own."""
+    if not isinstance(board, (str, Path)):
+        return None
+    path = Path(board).expanduser()
+    if not path.is_file():
+        raise ToolInputError(f"No board at {path}.", remedy="Pass the board's file, or board=False.")
+    if adding:
+        raise ToolInputError("A board comes with a project of its own, not into an existing one.",
+                             remedy="Pass mode='new', or board=False.")
+    return path
+
+
+def final_designators(circuits: list[Circuit], given: dict[str, str]) -> dict[str, str]:
+    """The source's designator -> the one the written schematic has; `given` are those its parts were made with."""
+    refs = designators(circuits)[0]
+    final: dict[str, set[str]] = {}
+    for part in (p for c in circuits for p in c.parts):
+        final.setdefault(kicad_ref(part.ref)[0], set()).add(kicad_ref(refs[id(part)])[0])
+    # a designator several parts share (U?) tells nothing about which is which
+    return {name: min(final[base]) for name, ref in given.items() if len(final.get(base := kicad_ref(ref)[0], ())) == 1}
+
+
+def write(install, circuits: list[Circuit], board: Path, asked: bool, on_board: dict[str, str], padless: set[str], *,
+          source: Path, output_dir, project_name: str | None, overwrite: bool, extra: dict, no_footprints: str, **words) -> dict:
+    """The project of `circuits` with `board` linked to it: write_project's report, with the board's under "board".
+
+    `on_board`: the converted board's designators -> the schematic's. A board that was only found beside the
+    schematic (not `asked`) and cannot be converted is reported, and the schematic is written without it."""
+    name, out = out_dir(source, output_dir, project_name, overwrite)
+    words = dict(source=source, out=out, name=name, overwrite=overwrite, extra=extra, **words)
+    out.mkdir(parents=True, exist_ok=True)
+    try:
+        made = convert(install, board, out, name)
+    except KicadMcpError as exc:
+        if asked:
+            raise
+        extra["limits"].insert(0, no_footprints)
+        extra["board"] = {"source": str(board), "error": str(exc), "aligned": False}
+        return write_project(install, circuits, **words)
+    footprints = {on_board.get(ref, ref): fp for ref, fp in made.pop("footprint_of").items()}
+    refs = designators(circuits)[0]
+    for part in (p for c in circuits for p in c.parts):
+        part.footprint = footprints.get(kicad_ref(refs[id(part)])[0], "")
+    report = write_project(install, circuits, **words)
+    pcb = Path(made["board"])
+    linked = link(install, pcb, Path(report["schematic"]), on_board, padless)
+    source_check = {k: made.pop(k) for k in ("aligned", "check", "net_differences") if k in made}
+    report["board"] = {**made, "aligned": linked.pop("aligned") and source_check["aligned"] is not False,
+                       "source_check": source_check, "schematic_check": linked, "drc": board_import.drc(install, pcb)}
+    report["schematic_aligned"] = report["aligned"]
+    report["aligned"] = report["aligned"] and report["board"]["aligned"]
+    Path(report["report_file"]).write_text(json.dumps({k: v for k, v in report.items() if k != "report_file"}, indent=2,
+                                                      ensure_ascii=False), encoding="utf-8")
+    return report
 
 
 def components(install, root_sch: Path) -> dict[str, dict]:
@@ -74,7 +130,7 @@ def link_footprints(text: str, refs: dict[str, str], symbols: dict[str, dict]) -
 def link(install, pcb: Path, root_sch: Path, refs: dict[str, str], padless: set[str]) -> dict:
     """Join the converted board `pcb` to the schematic, in place, and check the two against each other.
 
-    `refs`: the designators on the converted board -> the schematic's; `padless` the parts Eagle has no package for.
+    `refs`: the designators on the converted board -> the schematic's; `padless` the parts the source has no package for.
     """
     symbols = components(install, root_sch)
     text, values = link_footprints(pcb.read_text(encoding="utf-8"), refs, symbols)

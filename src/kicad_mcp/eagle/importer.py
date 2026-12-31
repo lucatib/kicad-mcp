@@ -6,21 +6,19 @@ does not depend on the drawing. After writing the project, KiCad's netlist of it
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from collections import defaultdict
 from pathlib import Path
 
-from .. import board_import
-from ..errors import KicadMcpError, ToolInputError
+from .. import board_import, board_link
+from ..errors import ToolInputError
 from ..pdf import netnames, target
-from ..pdf.project import out_dir, place, write_project
+from ..pdf.project import out_dir, place
 from ..pdf.reader import Page, Stroke, Text
 from ..pdf.recognise import Circuit, NetName, Part, Pin
-from ..pdf.to_kicad import UNIT, designators, kicad_ref
+from ..pdf.to_kicad import UNIT
 from . import binary, xml
-from . import board as eagle_board
 
 GRID = 1.27
 TOL = 0.02 * GRID
@@ -47,7 +45,8 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
         out_dir(src, output_dir, project_name, overwrite)
     design = reader.read(src)
     circuits, expected = to_circuits(design)
-    words = dict(source=src, overwrite=overwrite, net_scope="global", skipped=[], expected=expected,
+    words = dict(source=src, output_dir=output_dir, project_name=project_name, overwrite=overwrite, net_scope="global",
+                 skipped=[], expected=expected,
                  extra={"eagle_version": design.version, "reader_warnings": design.warnings,
                         "limits": ["Buses are kept as drawing only: in Eagle too, nets connect by name.",
                                    "Rotated or mirrored parts get a library symbol of their own, drawn as they stand."]},
@@ -57,64 +56,26 @@ def convert(install, source: str | Path, output_dir: str | Path | None = None, p
     no_footprints = "Footprints are not converted: Eagle's package name is in the Eagle_Package field."
     if brd is None:
         words["extra"]["limits"].insert(0, no_footprints)
-        return place(install, circuits, mode=mode, project=project, output_dir=output_dir, project_name=project_name, **words)
-
-    name, out = out_dir(src, output_dir, project_name, overwrite)
-    out.mkdir(parents=True, exist_ok=True)
-    try:
-        made = eagle_board.convert(install, brd, out, name)
-    except KicadMcpError as exc:
-        if board is not None:                    # asked for, not just found there
-            raise
-        words["extra"]["limits"].insert(0, no_footprints)
-        words["extra"]["board"] = {"source": str(brd), "error": str(exc), "aligned": False}
-        return write_project(install, circuits, out=out, name=name, **words)
-    now = _designators_now(design, circuits)
-    on_board = {board_import.eagle_designator(name): ref for name, ref in now.items()}
-    footprints = {on_board.get(ref, ref): fp for ref, fp in made.pop("footprint_of").items()}
-    refs = designators(circuits)[0]
-    for part in (p for c in circuits for p in c.parts):
-        part.footprint = footprints.get(kicad_ref(refs[id(part)])[0], "")
-    report = write_project(install, circuits, out=out, name=name, **words)
-    unpackaged = {now[p.name] for p in design.parts if p.name in now and not _package(design, p)}
-    pcb = Path(made["board"])
-    linked = eagle_board.link(install, pcb, Path(report["schematic"]), on_board, unpackaged)
-    report["board"] = {**made, "aligned": linked.pop("aligned") and made["aligned"] is not False,
-                       "source_check": {k: made[k] for k in ("aligned", "check", "net_differences") if k in made},
-                       "schematic_check": linked, "drc": board_import.drc(install, pcb)}
-    for key in ("check", "net_differences"):
-        report["board"].pop(key, None)
-    report["schematic_aligned"] = report["aligned"]
-    report["aligned"] = report["aligned"] and report["board"]["aligned"]
-    Path(report["report_file"]).write_text(json.dumps({k: v for k, v in report.items() if k != "report_file"}, indent=2,
-                                                      ensure_ascii=False), encoding="utf-8")
-    return report
+        return place(install, circuits, mode=mode, project=project, **words)
+    first = _references(design, [])
+    now = board_link.final_designators(circuits, {p.name: first[id(p)] for p in design.parts})
+    return board_link.write(install, circuits, brd, asked=board is not None,
+                            on_board={board_import.eagle_designator(name): ref for name, ref in now.items()},
+                            padless={now[p.name] for p in design.parts if p.name in now and not _package(design, p)},
+                            no_footprints=no_footprints, **words)
 
 
 def _board_file(src: Path, board: str | Path | bool | None, adding: bool) -> Path | None:
-    """The board to bring in: the one given, or the one beside the schematic; none when adding sheets to a project."""
-    if isinstance(board, (str, Path)):
-        brd = Path(board).expanduser()
-        if not brd.is_file():
-            raise ToolInputError(f"No Eagle board at {brd}.", remedy="Pass the .brd file, or board=False.")
-        if adding:
-            raise ToolInputError("A board comes with a project of its own, not into an existing one.",
-                                 remedy="Pass mode='new', or board=False.")
+    """The board to bring in: the one given, or the .brd of the same name; none when adding sheets to a project."""
+    if (brd := board_link.asked_for(board, adding)) or adding or board is False:
         return brd
-    return None if adding or board is False else eagle_board.beside(src)
+    return next((f for f in sorted(src.parent.iterdir())
+                 if f.is_file() and f.suffix.lower() == ".brd" and f.stem.lower() == src.stem.lower()), None)
 
 
 def _package(design: binary.Schematic, part: binary.PartRec) -> int:
     variants = design.libraries[part.library - 1].devices[part.device - 1].variants
     return variants[part.variant - 1].package if 0 < part.variant <= len(variants) else 0
-
-
-def _designators_now(design: binary.Schematic, circuits: list[Circuit]) -> dict[str, str]:
-    """Eagle's designator -> the one the written schematic has."""
-    refs = designators(circuits)[0]
-    final = {kicad_ref(p.ref)[0]: kicad_ref(refs[id(p)])[0] for c in circuits for p in c.parts}
-    first = _references(design, [])
-    return {p.name: final[kicad_ref(first[id(p)])[0]] for p in design.parts if kicad_ref(first[id(p)])[0] in final}
 
 
 class _Place:
