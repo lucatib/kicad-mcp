@@ -66,7 +66,12 @@ line, parts to a supply upright above them with the supply pin on top, parts to
 ground upright below with ground at the foot, decoupling upright on its own.
 A part whose pins do not allow it keeps its angle. Each stage is wired again,
 names stay where stages meet, and frames are redrawn round the same parts (no
-stage joins two frames). Neighbouring pins of a part on one supply share a symbol.
+stage joins two frames). Neighbouring pins of a part on one supply share a symbol,
+which stands clear of the names beside it. Parts read left to right: a mirror that
+only turned the signal round is undone. A regulator keeps its output capacitors, and
+connectors that only pass signals on to each other face each other, wired.
+The result's `legibility` lists any text or part still on top of another and any part
+drawn backwards, as `schematic_audit` does.
 `columns` and `spacing_mm` do not apply. `change_symbols` draws parts with other library
 symbols and lays the sheet out the same way. Sheets with buses or sub-sheets are refused.
 

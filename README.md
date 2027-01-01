@@ -63,14 +63,14 @@ Tools for each step: [Schematic](#schematics) ([import](#import),
 
 ## Tools
 
-**179 tools in 12 categories.** Plus a phone app,
+**181 tools in 12 categories.** Plus a phone app,
 [PWA Camera](https://github.com/lucatib/pwa-camera), to photograph real boards with them.
 Each category links to its tools below. `search_tools` searches them from the client.
 
 | Category | Tools | Groups |
 |---|---:|---|
 | [Projects and environment](#projects-and-environment) | 16 | Environment (6), Projects (4), Checkpoints and revisions (6) |
-| [Schematics](#schematics) | 32 | Read and ask (9), Edit (13), Tidy the drawing (6), Circuit catalog (4) |
+| [Schematics](#schematics) | 34 | Read and ask (9), Edit (15), Tidy the drawing (6), Circuit catalog (4) |
 | [Circuit checks and simulation](#circuit-checks-and-simulation) | 8 | Rules and connections (5), Calculate and simulate (3) |
 | [Symbol and footprint libraries](#symbol-and-footprint-libraries) | 9 | Symbols (4), Footprints (3), Datasheets (2) |
 | [Boards](#boards) | 25 | Read (13), Outline, rules and graphics (6), Placement (4), Test points (2) |
@@ -147,6 +147,23 @@ After review, `add_catalog_block` adds a sheet to an existing project.
 Use `net_map` to connect selected ports to global labels. Other nets get unique
 names. Drafts use generic symbols. Check the returned net comparison, assign
 footprints and review ERC before layout.
+
+**Draw a circuit**
+
+> Draw a 5 V regulator with its capacitors and a power LED, in two blocks.
+
+```python
+draw_circuit("amp.kicad_sch", [
+    {"lib_id": "Regulator_Linear:L7805", "assignments": {"IN": "+12V", "GND": "GND", "OUT": "+5V"}, "block": "Power supply"},
+    {"lib_id": "Device:C", "value": "100nF", "assignments": {"1": "+5V", "2": "GND"}, "block": "Power supply"},
+    {"lib_id": "Device:R", "value": "1k", "assignments": {"1": "+5V", "2": "LED_A"}, "block": "Power LED"},
+    {"lib_id": "Device:LED", "assignments": {"A": "LED_A", "K": "GND"}, "block": "Power LED"},
+], notes=[{"text": "Green, 3 mA", "block": "Power LED"}])
+```
+
+One call places, connects and lays out every part, on larger paper if needed. The result counts
+what would be hard to read: texts or parts on top of each other, parts drawn right to left.
+`schematic_audit` gives the same list for any sheet, with KiCad's own picture of it.
 
 **Make a schematic readable**
 
@@ -585,10 +602,10 @@ More: [Working on a design](https://github.com/lucatib/kicad-mcp/blob/main/docs/
 
 ### Schematics
 
-32 tools. Read, edit and tidy schematics and reuse circuits across projects.
+34 tools. Read, edit and tidy schematics and reuse circuits across projects.
 
 - **Read and ask (9):** `open_schematic`, `list_schematic_symbols`, `schematic_netlist`, `schematic_pin_map`, `find_parts`, `circuit_around`, `list_variants`, `explain_circuit`, `identify_circuit_blocks`
-- **Edit (13):** `add_symbol_to_schematic`, `change_symbols`, `add_hierarchical_sheet`, `annotate_schematic`, `label_pins`, `rename_labels`, `set_symbol_fields`, `mark_pins_unused`, `rewire_power_symbol`, `add_decoupling_capacitors`, `remove_symbols`, `disconnect_pins`, `edit_notes`
+- **Edit (15):** `draw_circuit`, `add_symbol_to_schematic`, `change_symbols`, `add_hierarchical_sheet`, `annotate_schematic`, `label_pins`, `rename_labels`, `set_symbol_fields`, `mark_pins_unused`, `rewire_power_symbol`, `add_decoupling_capacitors`, `remove_symbols`, `disconnect_pins`, `edit_notes`, `set_title_block`
 - **Tidy the drawing (6):** `schematic_audit`, `redraw_nets`, `move_symbols`, `move_symbol_fields`, `route_nets`, `auto_layout_schematic`
 - **Circuit catalog (4):** `catalog_circuits`, `search_circuit_catalog`, `reuse_circuit_block`, `add_catalog_block`
 

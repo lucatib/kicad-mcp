@@ -46,8 +46,8 @@ class Move:
             raise ToolInputError(f"Move of {ref}: give exactly one of 'to' and 'by'.",
                                  remedy="'to' is the new symbol origin, 'by' an offset, both [x, y] in mm.")
         mirror = d.get("mirror")
-        if mirror not in (None, "x", "y"):
-            raise ToolInputError(f"Move of {ref}: mirror must be 'x', 'y' or null.")
+        if mirror not in (None, "x", "y", "none"):
+            raise ToolInputError(f"Move of {ref}: mirror must be 'x', 'y', 'none' (not mirrored) or null (as it is).")
         angle = d.get("angle")
         if angle is not None and int(angle) % 360 not in ANGLES:
             raise ToolInputError(f"Move of {ref}: angle must be 0, 90, 180 or 270.")
@@ -85,7 +85,7 @@ def _new_placement(old: PlacedSymbol, moves: list[Move]) -> PlacedSymbol:
     x, y = (move.to if move.to is not None else (old.x + move.by[0], old.y + move.by[1]))
     return replace(old, x=_snap(x), y=_snap(y),
                    angle=move.angle if move.angle is not None else old.angle,
-                   mirror=move.mirror if move.mirror is not None else old.mirror)
+                   mirror=old.mirror if move.mirror is None else None if move.mirror == "none" else move.mirror)
 
 
 def _unit_of(symbol) -> int:
@@ -375,6 +375,8 @@ def apply_moves(editor, index, geom: SheetGeometry, plan: Plan, moves: list[Move
             symbol.insert(symbol.index(sexpr.child(symbol, "at")) + 1, sexpr.make("mirror", sexpr.Sym(new.mirror)))
         elif new.mirror and mirror is not None:
             mirror[1] = sexpr.Sym(new.mirror)
+        elif mirror is not None:
+            symbol.remove(mirror)
     for node in plan.carried:
         kind = str(node[0])
         if kind == "wire":
@@ -430,16 +432,24 @@ def _drop_stale_junction(editor, geom: SheetGeometry, point: Point) -> None:
 
 
 def _prune_dangling(editor, index, net_before: dict, point: Point) -> None:
-    """Take back a run left hanging at `point`, wire by wire, up to where something else connects."""
+    """Take back a run left hanging at `point`, up to where something else connects, even midway along a wire."""
     while point is not None:
         geom = tidy.SheetGeometry.load(editor, index, net_before)
         at = [w for w in geom.wires if w.touches(point)]
-        held = (any(p == point for p, _ in geom.pins.values()) or point in geom.power_points
-                or any(lab.at == point for lab in geom.labels)
-                or any(_key(sexpr.values(j, "at")) == point for j in sexpr.children(editor.tree, "junction")))
-        if held or len(at) != 1 or point not in (at[0].a, at[0].b):
+        joints = {p for p, _ in geom.pins.values()} | geom.power_points | set(geom.flag_pins) | geom.junctions
+        joints |= {lab.at for lab in geom.labels}
+        if point in joints or len(at) != 1 or point not in (at[0].a, at[0].b):
             return
         wire = at[0]
+        joints |= {e for w in geom.wires if w is not wire for e in (w.a, w.b)}
+        midway = [p for p in joints if wire.interior(p)]
+        if midway:
+            stop = min(midway, key=lambda p: abs(p[0] - point[0]) + abs(p[1] - point[1]))
+            for xy in sexpr.children(sexpr.child(wire.node, "pts"), "xy"):
+                if _key(xy[1:3]) == point:
+                    xy[1], xy[2] = stop
+            _drop_stale_junction(editor, tidy.SheetGeometry.load(editor, index, net_before), stop)
+            return
         editor.tree[:] = [n for n in editor.tree if n is not wire.node]
         point = wire.b if wire.a == point else wire.a
 
@@ -462,8 +472,7 @@ def _reconnect(editor, index, plan: Plan, net_before: dict, geom_before: SheetGe
                 builder.add_power_symbol(index, found[0], at, e, value=found[1], level_value=True)
                 editor._merge(builder)
                 out["power_symbols_added"] += 1
-                if cut.removed:
-                    _prune_dangling(editor, index, net_before, cut.island_point)
+                _prune_dangling(editor, index, net_before, cut.island_point)
                 continue
         geom = tidy.SheetGeometry.load(editor, index, net_before)
         _drop_stale_junction(editor, geom, cut.island_point)
@@ -471,8 +480,7 @@ def _reconnect(editor, index, plan: Plan, net_before: dict, geom_before: SheetGe
         edges, arms, obj = _join(editor, index, geom, cut, q, d)
         if edges is None:
             _fallback_label(editor, index, net_before, geom_before, net, q, d, cut, out)
-            if cut.removed:
-                _prune_dangling(editor, index, net_before, cut.island_point)
+            _prune_dangling(editor, index, net_before, cut.island_point)
             continue
         runs, _ = segments(edges) if edges else ([], [])
         degree = dict(arms)
@@ -483,6 +491,7 @@ def _reconnect(editor, index, plan: Plan, net_before: dict, geom_before: SheetGe
         joints = sorted(c for c in {c for e in edges for c in e} if degree[c] >= 3 and c not in existing)
         wiring._apply(editor, obj, runs, joints, None)
         out["added_wires"] += len(runs)
+        _prune_dangling(editor, index, net_before, cut.island_point)
 
 
 def _join(editor, index, geom: SheetGeometry, cut: Cut, q: Point, d):
@@ -672,6 +681,23 @@ def _fallback_label(editor, index, net_before: dict, geom_before: SheetGeometry,
     out["fallbacks"].append({"net": net, "pin": list(cut.pin), "kind": kind})
 
 
+def _alike(editor, index, moves: list[Move]) -> list[list[Move]]:
+    """The moves grouped by offset: only parts shifted by the same one, unturned, move as one piece."""
+    embedded = _embedded_definitions(editor.tree)
+    groups: dict[object, list[Move]] = {}
+    for k, move in enumerate(moves):
+        offsets = set()
+        for symbol in sexpr.children(editor.tree, "symbol"):
+            if _reference(symbol) != move.reference or move.unit not in (None, _unit_of(symbol)):
+                continue
+            if old := _placed_unit(index, embedded, symbol):
+                new = _new_placement(old, [move])
+                turned = (new.angle % 360, new.mirror) != (old.angle % 360, old.mirror)
+                offsets.add(k if turned else (round(new.x - old.x, 2), round(new.y - old.y, 2)))
+        groups.setdefault(offsets.pop() if len(offsets) == 1 else k, []).append(move)
+    return list(groups.values())
+
+
 def move_and_verify(install, index, path, moves: list[dict], dry_run: bool = False,
                     pictures: bool = False) -> dict:
     """Plan, apply, rejoin, then prove with kicad-cli (wiring.verify_and_write)."""
@@ -682,16 +708,38 @@ def move_and_verify(install, index, path, moves: list[dict], dry_run: bool = Fal
     net_before = wiring._netlist_of_text(install, original)
     geom_before = tidy.SheetGeometry.load(editor, index, net_before)
     specs = [Move.from_dict(m) for m in moves]
-    plan = plan_moves(editor, index, geom_before, specs)
-    out = apply_moves(editor, index, geom_before, plan, specs)
-    out.update({"schematic": str(path), "added_wires": 0, "fallbacks": [], "power_symbols_added": 0,
-                "audit_before": tidy.audit(geom_before)["totals"]})
-    _reconnect(editor, index, plan, net_before, geom_before, out)
+    out = {"moved": [], "carried": 0, "removed_wires": 0, "schematic": str(path), "added_wires": 0, "fallbacks": [],
+           "power_symbols_added": 0, "audit_before": tidy.audit(geom_before)["totals"]}
+    touched: list[Point] = []
+
+    def step(group: list[Move]) -> None:
+        geom = tidy.SheetGeometry.load(editor, index, net_before)
+        plan = plan_moves(editor, index, geom, group)
+        done = apply_moves(editor, index, geom, plan, group)
+        out["moved"] += done["moved"]
+        out["carried"] += done["carried"]
+        out["removed_wires"] += done["removed_wires"]
+        _reconnect(editor, index, plan, net_before, geom, out)
+        touched.extend([*plan.moved_pins.values(), *plan.new_pins.values()])
+
+    # Parts that move alike take the wiring between them along; the others go one after the
+    # other, each rejoining the rest. One whose spot is still taken waits for the part there.
+    waiting = _alike(editor, index, specs)
+    while waiting:
+        left = []
+        for group in waiting:
+            try:
+                step(group)
+            except ToolInputError:
+                left.append(group)
+        if len(left) == len(waiting):  # two swapping places, or a move that is refused: all at once
+            step([m for group in left for m in group])
+            break
+        waiting = left
     geom_after = tidy.SheetGeometry.load(editor, index, net_before)
     out["audit_after"] = tidy.audit(geom_after)["totals"]
     if pictures:
-        pts = list(plan.moved_pins.values()) + list(plan.new_pins.values())
-        x0, y0, x1, y1 = _bounds(pts)
+        x0, y0, x1, y1 = _bounds(touched)
         box = (x0 - 15, y0 - 15, x1 + 15, y1 + 15)
         out["pictures"] = tuple(
             tidy_view.sheet_image(g, e, index, box, tidy_view.marks(tidy.audit(g, region=box)))

@@ -10,8 +10,12 @@ which stand alone. In a stage
   supply pin on top; one to ground stands upright below it, ground at the foot;
 - a part between supply and ground (decoupling) stands upright on its own.
 
-A supply or ground is drawn as a power symbol on each pin, never as a label;
-PWR_FLAGs stand together, each on a symbol of its own.
+A supply or ground is drawn as a power symbol on each pin, never as a label,
+standing clear of the names beside it; PWR_FLAGs stand together, each on a
+symbol of its own. A regulator keeps its output capacitor; two connectors that
+carry the same signals straight across face each other, wired.
+
+Parts read left to right: a mirror that only turned the signal round is undone.
 
 It is a preference: a part whose pins cannot face up and down keeps its angle.
 
@@ -35,12 +39,21 @@ import uuid
 from collections import defaultdict, deque
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
+from itertools import permutations
 from pathlib import Path
 
+from . import legibility, sexpr, tidy, wiring
 from . import moves as moves_mod
-from . import sexpr, tidy, wiring
 from .circuit import _POWER, natural_key
-from .editor import SchematicEditor, _bounds, _embedded_definitions, _local_points, _placed_unit, _reference
+from .editor import (
+    SchematicEditor,
+    _bounds,
+    _embedded_definitions,
+    _intersects,
+    _local_points,
+    _placed_unit,
+    _reference,
+)
 from .errors import ToolInputError
 from .explain import _GROUND, _last, volts
 from .generator import GRID, PlacedSymbol, _stock_power
@@ -50,6 +63,8 @@ HUB_PINS = 12       # an IC this large is a stage of its own, joined to the othe
 BUSY_NET = 8        # a net on more pins than this ties no stage together
 CHAR = wiring.TEXT_WIDTH
 SYMBOL = 2.54       # length of a power symbol, before its name
+REACH = 40.64       # how far out of a pin a wire to come is kept clear
+SIDEWAYS = 7.62     # wire worth drawing to have a supply stand upright instead of lying down
 FLAG_UP, FLAG_DOWN = 7.62, 7.62  # room above and below the point where a flag meets its supply
 LEAD = 5.08         # from a part to the upright ones beside it
 CLEAR = 5.08        # between stages, and from a frame to its parts
@@ -118,7 +133,7 @@ class Item:
     role: str = "main"                   # main, up, down, decoupling, hub
     signal: str | None = None            # the signal net of an upright part
     home: tuple[float, float] = (0.0, 0.0)  # where it was drawn, which says whose frame it is in
-    power: dict[str, str] = field(default_factory=dict)  # pin number -> name of the power symbol on it
+    power: dict[str, tuple[str, str]] = field(default_factory=dict)  # pin number -> power symbol on it: name, library id
     at: PlacedSymbol | None = None       # where it goes
     box: Box = (0.0, 0.0, 0.0, 0.0)      # what it takes there, fields and names included
 
@@ -130,6 +145,8 @@ class Stage:
     box: Box = (0.0, 0.0, 0.0, 0.0)
     inside: set[str] = field(default_factory=set)  # signal nets drawn as wires in this stage
     notes: list = field(default_factory=list)      # texts that go under it
+    wired: set[str] = field(default_factory=set)   # those of them that get a wire: not a global name, which stays on its pins
+    pair: tuple = ()                               # two connectors face to face: each one's mirror, and how much lower the second is
 
 
 def _classify(item: Item, power_nets) -> None:
@@ -149,12 +166,23 @@ def _classify(item: Item, power_nets) -> None:
 
 def _turned(old: PlacedSymbol, pin, way: tuple[int, int]) -> PlacedSymbol:
     """The part turned so that `pin` points `way`, at the origin; at its own angle if it cannot."""
+    old = replace(old, x=0.0, y=0.0, mirror=None)
     for angle in (old.angle % 360, 0, 90, 180, 270):
-        new = replace(old, x=0.0, y=0.0, angle=float(angle))
+        new = replace(old, angle=float(angle))
         dx, dy = new.pin_outward(pin)
         if (round(dx), round(dy)) == way:
             return new
-    return replace(old, x=0.0, y=0.0)
+    return old
+
+
+def _facing(old: PlacedSymbol) -> PlacedSymbol:
+    """A part of more pins at the origin, its signal left to right: not mirrored, if that leaves up and down alone."""
+    def heights(placed):
+        return [round(placed.pin_point(p)[1], 2) for p in placed.pins]
+
+    here = replace(old, x=0.0, y=0.0)
+    same = [c for c in (replace(here, mirror=None), here, replace(here, mirror="y")) if heights(c) == heights(here)]
+    return max(same, key=lambda c: legibility.part_flow(c) >= 0)
 
 
 def _upright(item: Item, power_nets) -> PlacedSymbol:
@@ -176,20 +204,46 @@ def _fields(node) -> list:
     return sorted(props, key=lambda p: p[1] != "Reference")
 
 
-def _field_spots(node, placed: PlacedSymbol, body: Box) -> list[tuple[list, tuple[float, float]]]:
-    """Fields of a two-pin part, level: right of an upright one, above and below one lying down."""
-    props = _fields(node)
-    if round(placed.pin_outward(placed.pins[0])[0]) == 0:  # upright
-        y = (body[1] + body[3]) / 2 - 1.27 * (len(props) - 1)
-        return [(p, (body[2] + 1.27, y + 2.54 * k)) for k, p in enumerate(props)]
-    spots = [(p, (body[0], body[1] - 1.905)) for p in props[:1]]
-    return spots + [(p, (body[0], body[3] + 1.905 + 2.54 * k)) for k, p in enumerate(props[1:])]
+def _field_spots(item: Item, placed: PlacedSymbol, body: Box, busy: list[Box]) -> list[tuple[list, tuple, Box]]:
+    """Where the left end of each field goes, all level, and the room it takes.
+
+    On a two-pin part: right of an upright one, above and below one lying down. On
+    another: together where nothing of `busy` is, above it, beside it or below it.
+    """
+    props = _fields(item.node)
+    if not props:
+        return []
+    wide = [legibility.text_width(str(p[2]), legibility._size(p)) for p in props]
+
+    def at(x, y):
+        return [(p, (x, y + 2.54 * k), (x, y + 2.54 * k - 0.8, x + w, y + 2.54 * k + 0.8))
+                for k, (p, w) in enumerate(zip(props, wide))]
+
+    middle = (body[1] + body[3]) / 2 - 1.27 * (len(props) - 1)
+    if len(placed.pins) == 2 and item.role != "hub":
+        if round(placed.pin_outward(placed.pins[0])[0]) == 0:  # upright
+            return at(body[2] + 1.27, middle)
+        below = at(body[0], body[3] + 1.905 - 2.54)[1:]
+        return [(props[0], (body[0], body[1] - 1.905),
+                 (body[0], body[1] - 2.705, body[0] + wide[0], body[1] - 1.105)), *below]
+    tops = [placed.pin_point(p)[0] for p in placed.pins if round(placed.pin_outward(p)[1]) < 0]
+    above, foot = body[1] - 1.27 - 2.54 * (len(props) - 1), body[3] + 1.27
+    spots = [(body[0], above, -1), (body[2] + 1.27, middle, 0), (body[0], foot, 1)]
+    if tops:
+        spots = [spots[1], spots[0], (max(tops) + 1.27, above, -1), spots[2]]
+    for far in range(24):
+        for x, y, way in spots:
+            found = at(x, y + way * far * GRID)
+            whole = _grown(_join(*(box for _, _, box in found)), 0.3, 0.3)
+            if (way or not far) and not any(_intersects(whole, b) for b in busy):
+                return found
+    return at(*spots[0][:2])
 
 
-def _write_fields(item: Item, body: Box) -> None:
+def _write_fields(item: Item, spots) -> None:
     turned = round(item.at.angle) % 180 == 90
     way = wiring.drawn_way(item.at, upright=turned)
-    for prop, (x, y) in _field_spots(item.node, item.at, body):
+    for prop, (x, y), _ in spots:
         moves_mod._set_at(prop, (round(x, 4), round(y, 4)), 90 if turned else 0)
         effects = sexpr.child(prop, "effects")
         if effects is None:
@@ -224,30 +278,117 @@ def _grown(box: Box, x: float, y: float) -> Box:
     return (box[0] - abs(x), box[1] - abs(y), box[2] + abs(x), box[3] + abs(y))
 
 
-def _extent(embedded, item: Item, placed: PlacedSymbol, inside: set[str]) -> Box:
-    """The part with its fields and the names on its pins; `inside` nets get a wire, not a name."""
+@dataclass
+class Lead:
+    """The power symbol of one pin, or of neighbouring pins on one supply, and the wire out to it."""
+    name: str
+    lib_id: str
+    pins: list[tuple[float, float]]      # the pins it feeds, wired to each other in this order
+    root: tuple[float, float]            # the one its wire leaves from
+    at: tuple[float, float]
+    way: tuple[int, int]
+    boxes: list[Box]
+
+
+def _power_boxes(embedded, lib_id: str, name: str, at, way) -> list[Box]:
+    """What a power symbol with its pin at `at` takes: the drawing, and its name past the tip."""
+    tip = SYMBOL
+    if definition := embedded.get(lib_id):
+        tip = max((abs(y) for _, y in _local_points(definition, 1, False)), default=SYMBOL)
+    x, y = at
+    dx, dy = way
+    long = legibility.text_width(name)
+    shape = _grown(_bounds([at, (x + dx * tip, y + dy * tip)]), dy * 1.27, dx * 1.27)
+    if dx:
+        middle = x + dx * (tip + 1.27 + len(name) * 0.5)
+        return [shape, (middle - long / 2, y - 0.8, middle + long / 2, y + 0.8)]
+    middle = y + dy * (tip + 1.27)
+    return [_join(shape, (x, middle, x, middle)), (x - long / 2, middle - 0.8, x + long / 2, middle + 0.8)]
+
+
+def _around(embedded, item: Item, placed: PlacedSymbol, inside: set[str]) -> tuple[Box, list[Box], list[Lead]]:
+    """The part's body, the names and wires to come on its pins, and its power symbols, clear of all those.
+
+    A ground hangs down and a supply stands up even on a side pin, at the end of a
+    wire past the names beside it; it lies down where that would take a long one.
+    """
     body = _body(embedded, item, placed)
-    boxes = [body]
+    names, lines = [], []
+    runs: dict[tuple, list] = defaultdict(list)
     for pin in placed.pins:
         x, y = placed.pin_point(pin)
         dx, dy = (round(v) for v in placed.pin_outward(pin))
+        lines.append(_bounds([(x, y), (x - dx * pin.length, y - dy * pin.length)]))
         net = item.nets.get(pin.number)
-        if name := item.power.get(pin.number):
-            long = len(name) * CHAR
-            tip = SYMBOL + 1.27 + (long if dx else 1.27)
-            half = 1.27 if dx else long / 2
-            boxes.append(_grown(_bounds([(x, y), (x + dx * tip, y + dy * tip)]), dy * half, dx * half))
-            continue
-        room = 0.0 if not net or net in inside else len(_last(net)) * CHAR + 1.27
-        boxes.append(_bounds([(x, y), (x + dx * room, y + dy * room)]))
-    if len(placed.pins) == 2 and item.role != "hub":
-        for prop, (x, y) in _field_spots(item.node, placed, body):
-            boxes.append((x, y - 1.27, x + len(str(prop[2])) * CHAR, y + 1.27))
-    else:  # it keeps its angle, and its fields their places
-        dx, dy = placed.x - item.old.x, placed.y - item.old.y
-        for prop in _fields(item.node):
-            boxes.append(_shift(wiring.field_box(item.old, prop), dx, dy))
-    return _join(*boxes)
+        if drawn := item.power.get(pin.number):
+            runs[(*drawn, dx, dy, round(x if dx else y, 2))].append((x, y))
+        elif net in inside:
+            names.append(_grown(_bounds([(x, y), (x + dx * REACH, y + dy * REACH)]), dy * 0.3, dx * 0.3))
+        elif net:
+            long = legibility.text_width(_last(net)) + (0.6 if net.startswith("/") else 3.2)  # a global name has an outline
+            names.append((min(x, x + dx * long), y - 1.8, max(x, x + dx * long), y) if dx else
+                         (x - 1.8, min(y, y + dy * long), x, max(y, y + dy * long)))
+        else:
+            names.append(_grown((x, y, x, y), 0.7, 0.7))
+    todo = []
+    for (name, lib_id, dx, dy, _), points in runs.items():
+        points = sorted(set(points), key=lambda p: p[1] if dx else p[0])
+        part: list = []
+        for p in points:  # pins 2.54 mm apart share one symbol; farther ones have their own
+            if part and abs(p[0] - part[-1][0]) + abs(p[1] - part[-1][1]) > 2.55:
+                todo.append((name, lib_id, (dx, dy), part))
+                part = []
+            part.append(p)
+        todo.append((name, lib_id, (dx, dy), part))
+    # Which goes first decides which has room to stand: with few of them, the best of every order.
+    fixed = [body, *lines, *names]
+    orders = permutations(todo) if len(todo) < 5 else [todo, todo[::-1]]
+    leads = min((_leads(embedded, order, body, lines, fixed) for order in orders), key=lambda found: found[0])[1]
+    return body, [*lines, *names], leads
+
+
+def _leads(embedded, todo, body: Box, lines: list[Box], fixed: list[Box]) -> tuple[float, list[Lead]]:
+    """The power symbols placed one after the other, each the cheapest way, and what they cost."""
+    pending = [_power_boxes(embedded, lib_id, name, pins[len(pins) // 2], out) + [_bounds(pins)]
+               for name, lib_id, out, pins in todo]
+    leads, total = [], 0.0
+    for k, (name, lib_id, out, pins) in enumerate(todo):
+        upright = (0, 1) if rail(name) == "down" else (0, -1)
+        busy = fixed + [b for lead in leads for b in lead.boxes] + [b for boxes in pending[k + 1:] for b in boxes]
+        best = None
+        for way in {upright, out} if out[0] else {out}:
+            root = pins[len(pins) // 2] if way == out else pins[-1] if way[1] > 0 else pins[0]
+            for n in range(25):
+                at = (round(root[0] + out[0] * n * GRID, 4), round(root[1] + out[1] * n * GRID, 4))
+                boxes = _power_boxes(embedded, lib_id, name, at, way)
+                wires = [_bounds(pins)] if len(pins) > 1 else []
+                if n:
+                    wires.append(_bounds([root, at]))
+                # A wire may touch the names beside the pin it leaves; the symbol stays clear of everything.
+                if any(_intersects(_grown(b, 0.2, 0.2), o) for b in boxes for o in busy if o not in lines or not (
+                        way == out and n == 0)) or any(
+                        _intersects(w, o) for w in wires[-1:] if n for o in busy if o != body and o not in lines):
+                    continue
+                cost = n * GRID + (SIDEWAYS if way[0] else 0.0)
+                if best is None or cost < best[0]:
+                    best = (cost, Lead(name, lib_id, pins, root, at, way, boxes + wires))
+                break
+        if best is None:
+            root = pins[len(pins) // 2]
+            best = (1000.0, Lead(name, lib_id, pins, root, root, out, pending[k]))
+        total += best[0]
+        leads.append(best[1])
+    return total, leads
+
+
+def _extent(embedded, item: Item, placed: PlacedSymbol, inside: set[str]) -> Box:
+    """The part with its fields, power symbols and the names on its pins; `inside` nets get a wire, not a name."""
+    body, near, leads = _around(embedded, item, placed, inside)
+    drawn = [b for lead in leads for b in lead.boxes]
+    wired = [_grown((*placed.pin_point(p), *placed.pin_point(p)), 0.0, 0.0) for p in placed.pins]
+    names = [b for b in near if max(b[2] - b[0], b[3] - b[1]) < REACH]
+    fields = [box for _, _, box in _field_spots(item, placed, body, near + drawn)]
+    return _join(body, *drawn, *wired, *names, *fields)
 
 
 # --- stages ----------------------------------------------------------------
@@ -295,7 +436,87 @@ def stages(items: list[Item], power_nets=(), group=lambda item: None) -> list[St
                 pins = sum(1 for n in item.nets.values() if n == net)
                 uses[net] += 1 if item.role == "hub" else pins
         stage.inside = {n for n, k in uses.items() if k > 1 and count[n] <= BUSY_NET}
+        stage.wired = {n for n in stage.inside if n.startswith("/")}
+    return _pair_connectors(_keep_outputs(out), items, power_nets)
+
+
+def _keep_outputs(out: list[Stage]) -> list[Stage]:
+    """A regulator's output capacitors stand by it; without blocks to say whose they are, the two largest."""
+    for stage in out:
+        for item in stage.items:
+            if item.role == "hub" or len(item.old.pins) < 3:
+                continue
+            feeds = {item.nets.get(p.number) for p in item.old.pins
+                     if p.electrical_type == "power_out" or p.name.upper() in ("VOUT", "VO", "OUT")} - {None}
+            caps = [s for s in out if len(s.items) == 1 and s.items[0].role == "decoupling" and s.frame == stage.frame
+                    and re.match(r"C\d", s.items[0].old.reference) and feeds & set(s.items[0].nets.values())]
+            caps.sort(key=lambda s: (-_farads(_value(s.items[0].node)), natural_key(s.items[0].old.reference)))
+            for cap in caps[:None if stage.frame is not None else 2]:
+                stage.items.append(cap.items[0])
+                out = [s for s in out if s is not cap]
     return out
+
+
+def _farads(value: str | None) -> float:
+    m = re.match(r"\s*(\d+(?:[.,]\d+)?)\s*([pnuµm]?)", value or "")
+    return float(m[1].replace(",", ".")) * {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "m": 1e-3}.get(m[2], 1.0) if m else 0.0
+
+
+def _straight(a: Item, b: Item, nets: set[str]):
+    """How connector `b` can face `a`, to its right, with most of `nets` straight across:
+    (the nets, each one's mirror, how much lower `b` is), or None."""
+    best = None
+    for turned in ((None, None), ("y", None), (None, "y"), ("y", "y")):
+        sides = []
+        for item, mirror, way in ((a, turned[0], 1), (b, turned[1], -1)):
+            placed = replace(item.old, x=0.0, y=0.0, mirror=mirror)
+            sides.append({item.nets[p.number]: placed.pin_point(p)[1] for p in placed.pins
+                          if item.nets.get(p.number) in nets and round(placed.pin_outward(p)[0]) == way})
+        for lower in {round(sides[0][n] - sides[1][n], 4) for n in sides[0].keys() & sides[1].keys()}:
+            level = {n for n in sides[0].keys() & sides[1].keys() if abs(sides[0][n] - sides[1][n] - lower) < 0.01}
+            score = (len(level), -sum(m is not None for m in turned), -abs(lower))
+            if len(level) > 1 and (best is None or score > best[0]):
+                best = (score, level, turned, lower)
+    return best and best[1:]
+
+
+def _pair_connectors(out: list[Stage], items: list[Item], power_nets) -> list[Stage]:
+    """Connectors that only pass signals on to each other stand face to face, those signals wired."""
+    def lone(stage):
+        return len(stage.items) == 1 and CONNECTOR.match(stage.items[0].old.reference) and stage.items[0].role == "hub"
+
+    used = {n for i in items if not CONNECTOR.match(i.old.reference) and len(i.old.pins) > 2 for n in i.nets.values()}
+    found = []
+    for k, one in enumerate(out):
+        for other in out[k + 1:]:
+            if not lone(one) or not lone(other) or one.frame != other.frame:
+                continue
+            a, b = one.items[0], other.items[0]
+            nets = {n for n in a.nets.values() if n and n.startswith("/") and rail(n, power_nets) is None and n not in used
+                    and all(list(i.nets.values()).count(n) == 1 for i in (a, b))}
+            if way := _straight(a, b, nets):
+                found.append((-len(way[0]), k, one, other, way))
+    for _, _, one, other, (nets, turned, lower) in sorted(found, key=lambda f: f[:2]):
+        if all(any(s is o for o in out) and not s.pair for s in (one, other)):
+            one.items.append(other.items[0])
+            one.inside = one.wired = nets
+            one.pair = (*turned, lower)
+            out = [s for s in out if s is not other]
+    return out
+
+
+def _leftmost(item: Item):
+    """The pin of a two-pin part in series that goes on the left: where the signal comes in."""
+    first, second = item.old.pins
+    if second.name == "A" or _heads(item.nets.get(second.number)) < 0 or _heads(item.nets.get(first.number)) > 0:
+        return second
+    return first
+
+
+def _heads(net: str | None) -> int:
+    """-1 for a net named as an input, 1 as an output."""
+    words = re.split(r"[_\-/. ]", _last(net or "").upper())
+    return -1 if "IN" in words or "INPUT" in words else 1 if "OUT" in words or "OUTPUT" in words else 0
 
 
 def _distances(mains: list[Item], start: Item, inside: set[str]) -> dict[int, int]:
@@ -354,18 +575,35 @@ def _beside(embedded, host: Item | None, upright: list[Item], inside, power_nets
     return upright
 
 
+def _face(embedded, stage: Stage) -> None:
+    """Two connectors, their wired pins level, room between them for the names."""
+    a, b = stage.items
+    mirror_a, mirror_b, lower = stage.pair
+    a.at = replace(a.old, x=0.0, y=0.0, mirror=mirror_a)
+    b.at = replace(b.old, x=0.0, y=lower, mirror=mirror_b)
+    for item in (a, b):
+        item.box = _extent(embedded, item, item.at, stage.inside)
+    tips = [max(a.at.pin_point(p)[0] for p in a.at.pins), min(b.at.pin_point(p)[0] for p in b.at.pins)]
+    room = max(legibility.text_width(_last(n)) for n in stage.inside) + LEAD
+    _move_item(b, _up_to_grid(max(a.box[2] + LEAD - b.box[0], tips[0] + room - tips[1])), 0.0)
+    stage.box = _join(a.box, b.box)
+
+
 def arrange(embedded, stage: Stage, power_nets=()) -> None:
     """Give every part of the stage its place, the stage's corner anywhere."""
     items = stage.items
-    inside = stage.inside
+    inside, wired = stage.inside, stage.wired
     mains = [i for i in items if i.role in ("main", "hub")]
     uprights = [i for i in items if i.role in ("up", "down")]
     for item in items:
         if item.role == "decoupling":
             item.at = _upright(item, power_nets)
-            item.box = _extent(embedded, item, item.at, inside)
+            item.box = _extent(embedded, item, item.at, wired)
+    if stage.pair:
+        _face(embedded, stage)
+        return
     if not mains:
-        _beside(embedded, None, uprights, inside, power_nets)
+        _beside(embedded, None, uprights, wired, power_nets)
         stage.box = _join(*(i.box for i in items))
         return
 
@@ -381,11 +619,10 @@ def arrange(embedded, stage: Stage, power_nets=()) -> None:
         hosted[id(host)].append(item)
 
     def settle(item: Item) -> list[Item]:
-        return [item, *_beside(embedded, item, hosted[id(item)], inside, power_nets)]
+        return [item, *_beside(embedded, item, hosted[id(item)], wired, power_nets)]
 
-    anchor.at = _turned(anchor.old, anchor.old.pins[0], (-1, 0)) if len(anchor.old.pins) == 2 else \
-        replace(anchor.old, x=0.0, y=0.0)
-    anchor.box = _extent(embedded, anchor, anchor.at, inside)
+    anchor.at = _turned(anchor.old, _leftmost(anchor), (-1, 0)) if len(anchor.old.pins) == 2 else _facing(anchor.old)
+    anchor.box = _extent(embedded, anchor, anchor.at, wired)
     middle = _join(*(i.box for i in settle(anchor)))
     edges = {-1: middle, 1: middle}
     side_of = {id(anchor): 0}
@@ -400,9 +637,15 @@ def arrange(embedded, stage: Stage, power_nets=()) -> None:
                      for pin in near.at.pins
                      if near.nets.get(pin.number) in inside and near.nets[pin.number] in item.nets.values()]
             near, pin, net = min(links, key=lambda k: (k[0].at.pin_point(k[1])[1], natural_key(k[1].number)))
-            side = side_of[id(near)] or (-1 if near.at.pin_outward(pin)[0] < -0.5 else 1)
+            side = side_of[id(near)] or round(near.at.pin_outward(pin)[0])
+            if not side:  # a pin up or down: an input comes from the left, and so does what feeds a part without a way through
+                heads = [h for n in item.nets.values() if n != net and (h := _heads(n))]
+                side = heads[0] if heads else 1 if legibility.part_flow(near.at) or columns[-1] else -1
             side_of[id(item)] = side
-            columns[side].append((near.at.pin_point(pin)[1], natural_key(item.old.reference), item, net))
+            level, way = near.at.pin_point(pin)[1], round(near.at.pin_outward(pin)[1])
+            if way:  # level with the wire to the upright parts on that pin, for one straight run
+                level = _grid(near.box[3]) + GRID if way > 0 else _grid(near.box[1]) - GRID
+            columns[side].append((level, natural_key(item.old.reference), item, net))
         for side, column in columns.items():
             if not column:
                 continue
@@ -411,8 +654,8 @@ def arrange(embedded, stage: Stage, power_nets=()) -> None:
             for wanted, _, item, net in column:
                 own = next(p for p in item.old.pins if item.nets.get(p.number) == net)
                 turned = _turned(item.old, own, (-side, 0)) if len(item.old.pins) == 2 else \
-                    replace(item.old, x=0.0, y=0.0)
-                _put(embedded, item, turned, own, (0.0, wanted), inside)
+                    _facing(item.old)
+                _put(embedded, item, turned, own, (0.0, wanted), wired)
                 group = settle(item)
                 box = _join(*(i.box for i in group))
                 down = 0.0 if floor is None else max(0.0, _up_to_grid(floor + 2.54 - box[1]))
@@ -429,6 +672,10 @@ def arrange(embedded, stage: Stage, power_nets=()) -> None:
                 for i in group:
                     _move_item(i, dx, -lift)
             edges[side] = _join(*(i.box for g in groups for i in g))
+    edge = _join(*(i.box for i in items if i.role != "decoupling"))
+    for cap in (i for i in items if i.role == "decoupling"):  # the regulator's own, in line after it
+        _move_item(cap, _up_to_grid(edge[2] + LEAD - cap.box[0]), 0.0)
+        edge = _join(edge, cap.box)
     stage.box = _join(*(i.box for i in items))
 
 
@@ -487,10 +734,15 @@ def detach(editor, index, geom: tidy.SheetGeometry, netlist: dict) -> tuple[dict
             return any(w.touches(p) for w in wires)
 
         pins = {p: way for p, way in geom.pins.values() if on(p)}
-        if not pins:
-            continue
         symbols = [s for p, nodes in power.items() if on(p) for s in nodes]
         labels = [lab for lab in geom.labels if on(lab.at)]
+        if not pins:  # no part on it: a flag wired to its own supply symbol or label, or something to leave alone
+            own = [s for p, nodes in flags.items() if on(p) for s in nodes]
+            if own and (symbols or labels) and all(lab.kind == "label" for lab in labels):
+                flagged.update({_value(s): str(sexpr.value(s, "lib_id")) for s in symbols} or {labels[0].text: None})
+                gone |= {id(n) for n in own + symbols} | {id(w.node) for w in wires} | {id(lab.node) for lab in labels}
+                gone |= {id(j) for p, j in junctions.items() if on(p)}
+            continue
         gone |= {id(w.node) for w in wires} | {id(s) for s in symbols} | {id(lab.node) for lab in labels}
         gone |= {id(j) for p, j in junctions.items() if on(p)}
         texts: dict = {}
@@ -942,7 +1194,7 @@ def _place_blocks(editor, everything: list[Stage], titles: list[str], found,
     used: dict[int, set] = defaultdict(set)
     for stage in everything:
         for item in stage.items:
-            used[stage.frame] |= {_last(n) for n in item.nets.values() if n} | set(item.power.values())
+            used[stage.frame] |= {_last(n) for n in item.nets.values() if n} | {name for name, _ in item.power.values()}
     blocks = sorted(used)
     with_flags = max(blocks, key=lambda k: (len(used[k] & flags.keys()), -k)) if flags else None
 
@@ -1006,7 +1258,7 @@ def _items(editor, index, geom, homes) -> list[Item]:
     named = {}
     for symbol in sexpr.children(editor.tree, "symbol"):
         if (_reference(symbol) or "").startswith("#PWR") and (on := _placed_unit(index, embedded, symbol)):
-            named.update({tidy._key(on.pin_point(p)): _value(symbol) for p in on.pins})
+            named.update({tidy._key(on.pin_point(p)): (_value(symbol), on.lib_id) for p in on.pins})
     for symbol in sexpr.children(editor.tree, "symbol"):
         placed = _placed_unit(index, embedded, symbol)
         if (_reference(symbol) or "#").startswith("#") or placed is None or not placed.pins:
@@ -1014,7 +1266,7 @@ def _items(editor, index, geom, homes) -> list[Item]:
         nets = {p.number: geom.pin_nets.get((placed.reference, p.number)) for p in placed.pins}
         item = Item(symbol, placed, {k: None if (n or "").startswith("unconnected-") else n for k, n in nets.items()},
                     home=homes.get(placed.reference, (placed.x, placed.y)),
-                    power={p.number: name for p in placed.pins if (name := named.get(tidy._key(placed.pin_point(p))))})
+                    power={p.number: drawn for p in placed.pins if (drawn := named.get(tidy._key(placed.pin_point(p))))})
         _classify(item, geom.power_nets)
         out.append(item)
     return sorted(out, key=lambda i: (natural_key(i.old.reference), i.old.unit))
@@ -1084,66 +1336,29 @@ def _place(editor, everything: list[Stage], found, extra=(0.0, 0.0)) -> tuple[st
     return None, (_grid(x0 + spots[-1][0]), _grid(y0 + spots[-1][1]))
 
 
-def _level_power_symbols(editor, index, items: list[Item]) -> None:
-    """A supply symbol on an upright part points up and a ground symbol down, however the part was drawn."""
-    ways = {tidy._key(i.at.pin_point(p)): i.at.pin_outward(p) for i in items
-            if i.role in ("up", "down", "decoupling") for p in i.at.pins if round(i.at.pin_outward(p)[0]) == 0}
+def _draw_around(editor, index, everything: list[Stage]) -> None:
+    """Every part's fields and power symbols, where `_around` and `_field_spots` left room for them."""
     embedded = _embedded_definitions(editor.tree)
+    on: dict[tuple, list] = defaultdict(list)
     for symbol in sexpr.children(editor.tree, "symbol"):
-        if not (_reference(symbol) or "").startswith("#PWR"):
-            continue
-        old = _placed_unit(index, embedded, symbol)
-        if old is None or not old.pins or tidy._key(old.pin_point(old.pins[0])) not in ways:
-            continue
-        # Turned by where its pin says the drawing lies: not every ground is drawn pointing down at angle 0.
-        dx, dy = ways[tidy._key(old.pin_point(old.pins[0]))]
-        new = replace(old, angle=(math.degrees(math.atan2(-dy, dx)) - old.pins[0].angle) % 360)
-        moves_mod._set_at(symbol, (new.x, new.y), int(round(new.angle)) % 360)
-        body = _bounds([new.to_canvas(x, y) for x, y in _local_points(embedded[new.lib_id], 1, False)])
-        for prop in sexpr.children(symbol, "property"):
-            if prop[1] == "Value":  # just past the tip
-                y = body[1] - 1.27 if new.y - body[1] > body[3] - new.y else body[3] + 1.27
-                # A field turns with its symbol: 90 on a symbol lying on its side reads level.
-                moves_mod._set_at(prop, (new.x, round(y, 4)), 90 if round(new.angle) % 180 == 90 else 0)
-                effects = sexpr.child(prop, "effects")  # and centred under or over the tip
-                if effects is not None:
-                    effects[:] = [n for n in effects
-                                  if not (isinstance(n, list) and n and n[0] == sexpr.sym("justify"))]
-
-
-def _share_power_symbols(editor, index, items: list[Item]) -> None:
-    """Neighbouring pins of a part on one supply get one symbol and a wire, not names on top of each other."""
-    embedded = _embedded_definitions(editor.tree)
-    symbols = {}
-    for symbol in sexpr.children(editor.tree, "symbol"):
-        if (_reference(symbol) or "").startswith("#PWR") and (on := _placed_unit(index, embedded, symbol)) and on.pins:
-            symbols[tidy._key(on.pin_point(on.pins[0]))] = symbol
+        if (_reference(symbol) or "").startswith("#PWR") and (old := _placed_unit(index, embedded, symbol)) and old.pins:
+            on[tidy._key(old.pin_point(old.pins[0]))].append(symbol)
     builder = editor._builder()
     gone: set[int] = set()
-    for item in items:
-        if len(item.old.pins) <= 2:
-            continue
-        rows: dict[tuple, dict] = defaultdict(dict)
-        for pin in item.at.pins:
-            if name := item.power.get(pin.number):
-                x, y = item.at.pin_point(pin)
-                dx, dy = (round(v) for v in item.at.pin_outward(pin))
-                rows[name, dx, dy, round(x if dx else y, 2)][round(y if dx else x, 2)] = (x, y)
-        for row in rows.values():
-            runs: list[list] = []
-            last = None
-            for across in sorted(row):
-                if last is None or across - last > 2.55:
-                    runs.append([])
-                runs[-1].append(row[across])
-                last = across
-            for run in runs:
-                for a, b in zip(run, run[1:]):
+    for stage in everything:
+        for item in stage.items:
+            body, near, leads = _around(embedded, item, item.at, stage.wired)
+            _write_fields(item, _field_spots(item, item.at, body, near + [b for lead in leads for b in lead.boxes]))
+            for lead in leads:
+                gone |= {id(s) for p in lead.pins for s in on[tidy._key(p)]}
+                builder.add_power_symbol(index, lead.lib_id, lead.at, lead.way, value=lead.name, level_value=True)
+                for a, b in zip(lead.pins, lead.pins[1:]):
                     builder.add_wire(a, b)
-                for p in run[1:-1]:
-                    builder.add_junction(p)
-                keep = len(run) // 2  # in the middle, farthest from another supply's name beside the run
-                gone |= {id(symbols[tidy._key(p)]) for k, p in enumerate(run) if k != keep and tidy._key(p) in symbols}
+                builder.add_wire(lead.root, lead.at)
+                for p in lead.pins:
+                    arms = sum(q is not p and abs(q[0] - p[0]) + abs(q[1] - p[1]) < 2.55 for q in lead.pins)
+                    if arms + (p == lead.root) > 1:
+                        builder.add_junction(p)
     editor.tree[:] = [n for n in editor.tree if id(n) not in gone]
     editor._merge(builder)
 
@@ -1176,22 +1391,23 @@ def _wire(editor, index, everything: list[Stage]) -> tuple[int, list[str]]:
     return len(result["routed"]), kept
 
 
-def layout_and_verify(install, index, path, dry_run: bool = False, swap=None, blocks=None) -> dict:
+def layout_and_verify(install, index, path, dry_run: bool = False, swap=None, blocks=None, feed: bool = False) -> dict:
     """Lay the sheet out and prove it. `swap(editor, geom)` may first change parts whose
     wiring is by then names on their pins; it returns where the parts it moved were.
-    `blocks`, a list of {"title", "parts"}, says which titled frame each part goes in."""
+    `blocks`, a list of {"title", "parts"}, says which titled frame each part goes in.
+    `feed` puts a PWR_FLAG on every supply nothing feeds, on a project of one sheet."""
     check_blocks(blocks)
-    out = _layout(install, index, path, dry_run, swap, True, blocks)
+    out = _layout(install, index, path, dry_run, swap, True, blocks, feed)
     if out.get("power_symbols") and out.get("verification", "").startswith("failed"):
         # A supply symbol joins every sheet; where that would change the project, the names stay labels.
         why = out.get("changed_nets")
-        out = _layout(install, index, path, dry_run, swap, False, blocks)
+        out = _layout(install, index, path, dry_run, swap, False, blocks, feed)
         out["supplies_left_as_names"] = {"because": "a power symbol would join nets of other sheets or add an ERC "
                                                     "violation", "changed_nets": why}
     return out
 
 
-def _layout(install, index, path, dry_run: bool, swap, supplies_drawn: bool, blocks) -> dict:
+def _layout(install, index, path, dry_run: bool, swap, supplies_drawn: bool, blocks, feed: bool = False) -> dict:
     path = Path(path)
     editor = SchematicEditor.load(path)
     original = path.read_text(encoding="utf-8")
@@ -1199,6 +1415,7 @@ def _layout(install, index, path, dry_run: bool, swap, supplies_drawn: bool, blo
     net_before = wiring._netlist_of_text(install, original)
     geom_before = tidy.SheetGeometry.load(editor, index, net_before)
     audit_before = tidy.audit(geom_before)["totals"]
+    read_before = legibility.review(editor, index)["totals"]
     netlist, temporary, flags = detach(editor, index, geom_before, net_before)
     geom = tidy.SheetGeometry.load(editor, index, netlist)
     supplies = draw_supplies(editor, index, geom, netlist) if supplies_drawn else {}
@@ -1214,7 +1431,9 @@ def _layout(install, index, path, dry_run: bool, swap, supplies_drawn: bool, blo
 
     flags = {supplies[n][1] if n in supplies else n: supplies[n][0] if n in supplies else lib_id
              for n, lib_id in flags.items()}
-    flags = {**_undriven(items, supplies, geom), **flags}
+    drawn = {name: (lib_id, name) for item in items for name, lib_id in item.power.values()} \
+        if feed and len(project.sheets) == 1 else {}
+    flags = {**_undriven(items, {**drawn, **supplies}, geom), **flags}
     found = frames(editor.tree)
     if blocks is None:
         everything = stages(items, geom.power_nets, lambda i: _frame_of(i.home, found))
@@ -1232,16 +1451,13 @@ def _layout(install, index, path, dry_run: bool, swap, supplies_drawn: bool, blo
         return {"moves": [], "written": False, "message": problem}
 
     # Everything at once, the names and power symbols with their pins.
-    specs = [Move(i.old.reference, i.old.unit, (i.at.x, i.at.y), None, i.at.angle % 360, None) for i in items
-             if (i.at.x, i.at.y, i.at.angle % 360) != (i.old.x, i.old.y, i.old.angle % 360)]
+    specs = [Move(i.old.reference, i.old.unit, (i.at.x, i.at.y), None, i.at.angle % 360,
+                  i.at.mirror or "none") for i in items
+             if (i.at.x, i.at.y, i.at.angle % 360, i.at.mirror) != (i.old.x, i.old.y, i.old.angle % 360, i.old.mirror)]
     if specs:
         plan = moves_mod.plan_moves(editor, index, geom, specs)
         moves_mod.apply_moves(editor, index, geom, plan, specs)
-    for item in items:
-        if len(item.old.pins) == 2 and item.role != "hub":
-            _write_fields(item, _body(embedded, item, item.at))
-    _level_power_symbols(editor, index, items)
-    _share_power_symbols(editor, index, items)
+    _draw_around(editor, index, everything)
     _draw_flags(editor, index, flags, corner)
 
     routed, kept = _wire(editor, index, everything)
@@ -1256,7 +1472,8 @@ def _layout(install, index, path, dry_run: bool, swap, supplies_drawn: bool, blo
                        for role in ("up", "down", "decoupling")},
            "power_symbols": {text: name for text, (_, name) in supplies.items()}, "flagged": sorted(flags),
            "wired_nets": routed, "left_as_names": kept,
-           "audit_before": audit_before, "audit_after": tidy.audit(after)["totals"]}
+           "audit_before": audit_before, "audit_after": tidy.audit(after)["totals"],
+           "legibility_before": read_before, "legibility": legibility.review(editor, index, max_items=20)}
     if blocks is not None:
         out["blocks"] = {title: sorted({i.old.reference for i in items if of[i.old.reference] == k}, key=natural_key)
                          for k, title in enumerate(titles) if k in of.values()}

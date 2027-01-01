@@ -296,10 +296,10 @@ def test_library_fields_keeps_the_reference_where_the_library_draws_it(sch):
         block = re.search(r'\(property "Reference" "%s"\s*\(at ([-\d.]+) ([-\d.]+)' % ref, sch.read_text(encoding="utf-8"))
         return float(block.group(1)), float(block.group(2))
 
-    server.add_symbol_to_schematic(str(sch), "Device:R", {}, reference="R1", x=101.6, y=127.0)
-    server.add_symbol_to_schematic(str(sch), "Device:R", {}, reference="R2", x=127.0, y=127.0, library_fields=True)
-    assert reference_at("R1")[0] == 101.6, "default: centred over the pins"
-    assert reference_at("R2")[0] > 127.0, "library: beside the body"
+    server.add_symbol_to_schematic(str(sch), "Device:R", {}, reference="R1", x=101.6, y=127.0, library_fields=False)
+    server.add_symbol_to_schematic(str(sch), "Device:R", {}, reference="R2", x=127.0, y=127.0)
+    assert reference_at("R1")[0] == 101.6, "centred over the pins"
+    assert reference_at("R2")[0] > 127.0, "default for two pins: beside the body, as in the library"
 
 
 @pytest.mark.slow  # kicad-cli run: run with -m slow

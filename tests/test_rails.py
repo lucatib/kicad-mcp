@@ -423,9 +423,9 @@ def test_neighbouring_pins_on_one_supply_share_a_symbol(install, index, tmp_path
         assert result["applied"], result
         assert _connected(install, path) == before
         pins, geom = _pins(install, index, path)
-        on_pins = {pins["J1", n][0] for n in "123"}
-        assert len(on_pins & set(_symbols(path)["power:GND", "GND"])) == 1
-        assert len(geom.wires) == 2
+        ground, = _symbols(path)["power:GND", "GND"]
+        pieces = {frozenset(geom.pieces_at(p)) for p in (ground, *(pins["J1", n][0] for n in "123"))}
+        assert len(pieces) == 1 and pieces != {frozenset()}  # one symbol, all three pins wired to it
 
 
 def test_alike_stages_stand_in_one_column_and_lone_parts_in_a_row(install, index, tmp_path):  # noqa: F811

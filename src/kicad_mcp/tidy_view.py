@@ -1,17 +1,20 @@
 """A picture of part of a schematic, with the audit's findings marked.
 
-Drawn from the sheet geometry with Pillow, as `pcb_view` draws boards:
-wires, part outlines and pins, label names; crossings ringed in red, wires
-that detour or run long drawn over in orange.
+`kicad_image` is the sheet as KiCad plots it. `sheet_image` draws an edit not
+yet written from the sheet geometry with Pillow, as `pcb_view` draws boards:
+wires, part outlines and pins, label names. Crossings and overlaps are ringed
+in red, wires that detour or run long drawn over in orange.
 """
 
 from __future__ import annotations
 
+import tempfile
 from io import BytesIO
+from pathlib import Path
 
 from PIL import Image, ImageDraw
 
-from . import sexpr
+from . import cli, sexpr, svg
 from .editor import _bounds, _embedded_definitions, _local_points, _placed_unit
 from .tidy import Box, SheetGeometry
 
@@ -31,16 +34,40 @@ def marks(report: dict) -> list[dict]:
     """The audit's findings as picture marks."""
     out = [{"kind": "crossing", "at": c["at"]} for c in report.get("crossings", [])]
     out += [{"kind": "long", "runs": w["runs"]} for w in report.get("long_wires", []) if "runs" in w]
+    out += [{"kind": "overlap", "at": o["at"]} for o in report.get("legibility", {}).get("overlaps", [])]
     return out
+
+
+def _framed(box: Box) -> tuple[float, float, float, float, float]:
+    """The picture's edges on the sheet, and its pixels per mm."""
+    left, top, right, bottom = box[0] - PAD_MM, box[1] - PAD_MM, box[2] + PAD_MM, box[3] + PAD_MM
+    return left, top, right, bottom, min(PX_PER_MM, MAX_SIDE / max(right - left, bottom - top))
+
+
+def kicad_image(install, path, box: Box, marks: list[dict]) -> bytes | None:
+    """The sheet as KiCad draws it, cut to `box`; None if KiCad would not plot it."""
+    path = Path(path)
+    left, top, right, bottom, scale = _framed(box)
+    with tempfile.TemporaryDirectory(prefix="kicad-mcp-") as tmp:
+        cli.run_cli(install, ["sch", "export", "svg", "--no-background-color", "-o", tmp, str(path)])
+        plot = Path(tmp) / f"{path.stem}.svg"
+        if not plot.is_file():
+            return None
+        svg.to_png(plot, Path(tmp) / "sheet.png", dpi=scale * 25.4, crop_mm=(left, top, right, bottom))
+        with Image.open(Path(tmp) / "sheet.png") as drawn:
+            image = Image.new("RGB", drawn.size, PAPER)
+            image.paste(drawn, mask=drawn.getchannel("A") if drawn.mode == "RGBA" else None)
+    _mark(ImageDraw.Draw(image), marks, lambda p: ((p[0] - left) * scale, (p[1] - top) * scale), scale)
+    data = BytesIO()
+    image.save(data, format="PNG")
+    return data.getvalue()
 
 
 def sheet_image(geom: SheetGeometry, editor, index, box: Box | None, marks: list[dict]) -> bytes:
     if box is None:
         pts = [p for w in geom.wires for p in (w.a, w.b)] + [p for p, _ in geom.pins.values()]
         box = _bounds(pts) if pts else (0.0, 0.0, 100.0, 100.0)
-    left, top = box[0] - PAD_MM, box[1] - PAD_MM
-    right, bottom = box[2] + PAD_MM, box[3] + PAD_MM
-    scale = min(PX_PER_MM, MAX_SIDE / max(right - left, bottom - top))
+    left, top, right, bottom, scale = _framed(box)
     image = Image.new("RGB", (round((right - left) * scale), round((bottom - top) * scale)), PAPER)
     draw = ImageDraw.Draw(image)
 
@@ -75,17 +102,21 @@ def sheet_image(geom: SheetGeometry, editor, index, box: Box | None, marks: list
     for label in geom.labels:
         draw.text(px(label.at), label.text, fill=TEXT, anchor="lb")
 
+    _mark(draw, marks, px, scale)
+    data = BytesIO()
+    image.save(data, format="PNG")
+    return data.getvalue()
+
+
+def _mark(draw, marks: list[dict], px, scale: float) -> None:
+    line = max(1, round(0.25 * scale))
     for mark in marks:
         if mark["kind"] == "long":
             for a, b in mark["runs"]:
                 draw.line((px(a), px(b)), fill=LONG, width=line * 3)
-        elif mark["kind"] == "crossing":
+        else:
             c, r = px(mark["at"]), round(2.0 * scale)
             draw.ellipse((c[0] - r, c[1] - r, c[0] + r, c[1] + r), outline=CROSSING, width=line * 2)
-
-    data = BytesIO()
-    image.save(data, format="PNG")
-    return data.getvalue()
 
 
 def area_of(geoms: list[SheetGeometry], nets: set[str], pad: float = 10.0) -> Box | None:

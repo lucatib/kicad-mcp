@@ -52,7 +52,7 @@ from .library import create_symbol
 from .schematic import EDIT_LOCK as SCHEMATIC_EDIT_LOCK, Schematic, find_project_schematics, tool_writes
 from .session import SESSION, Session, translate
 from .symbols import SymbolIndex
-from . import pcb_view, sexpr, tidy, tidy_view, wiring
+from . import draw, legibility, pcb_view, sexpr, tidy, tidy_view, wiring
 from . import change as change_mod
 from . import moves as moves_mod
 
@@ -86,9 +86,11 @@ mcp = MCPServer(
         "price_bom; a part missing from KiCad's libraries comes in whole (symbol, "
         "footprint, 3D) with import_lcsc_part, and read_datasheet reads a part's "
         "datasheet (text, search, pages as pictures). Altium and OrCAD Capture designs convert with import_altium and import_orcad, Eagle and EasyEDA schematics with their board with import_eagle and import_easyeda, NI Multisim ones with import_multisim; boards without a schematic (Eagle, EasyEDA, PADS, Allegro) with import_board; a schematic that exists only as a PDF (from any CAD program) with import_pdf, and one that exists only as a picture or scanned PDF with import_image or import_pdf_image. "
+        "To draw a circuit: draw_circuit, all its parts in one call, each with its block (one per function). "
+        "A sheet is done when schematic_audit's legibility has no overlaps and nothing backwards, and its picture looks right. "
         "To tidy a drawn schematic sheet: schematic_audit, then redraw_nets or move_symbols. "
         "To re-place its parts: auto_layout_schematic mode='rails' (supplies up, ground down, also by hand), "
-        "with blocks, one per function, on a large sheet. Draw supplies and grounds as power symbols, not labels. "
+        "with blocks. Draw supplies and grounds as power symbols, not labels. "
         "To finish a routed board: add_teardrops, tune_length. To see what changed between "
         "two revisions (files or git revisions) use diff_revisions. "
         "New projects start with create_project. "
@@ -1887,7 +1889,7 @@ def create_project(directory: str, name: str, template: str | None = None, title
     the project. Otherwise blank, with `copper_layers` (2, 4, 6...) and, with
     `board_size` {"width", "height", "x", "y", "corner_radius"} mm, a
     rectangular outline. `title`, `company`, `revision` fill both title
-    blocks. Then: add_symbol_to_schematic, add_hierarchical_sheet,
+    blocks. Then: draw_circuit, add_hierarchical_sheet,
     update_board_from_schematic, place_footprints, route_board, export_manufacturing.
     """
     out = project.create_project(install(), directory, name, template=template, title=title, company=company,
@@ -2706,7 +2708,7 @@ def add_symbol_to_schematic(
     unit: int = 1,
     mirror: str | None = None,
     angle: int = 0,
-    library_fields: bool = False,
+    library_fields: bool | None = None,
     project_dir: str | None = None,
 ) -> dict:
     """Place a symbol into an existing .kicad_sch and wire named pins to nets.
@@ -2741,8 +2743,9 @@ def add_symbol_to_schematic(
     second triode of a long-tailed pair facing the first), "x" top/bottom.
     `angle` (0/90/180/270, counter-clockwise) with an explicit x/y turns it,
     e.g. 90 lays a resistor or capacitor in line with a horizontal wire.
-    `library_fields=True` puts Reference and Value where the library draws
-    them (beside the body) rather than above and below the outermost pins.
+    `library_fields` puts Reference and Value where the library draws them
+    (beside the body) rather than above and below the outermost pins; it is
+    the default for a part of two pins.
     """
     index = symbol_index(_project_dir_of(path, project_dir))
     editor = SchematicEditor.load(path)
@@ -2757,6 +2760,64 @@ def add_symbol_to_schematic(
         result["warnings"].append(warning)
     result["schematic"] = str(editor.path)
     return result
+
+
+@mcp.tool(annotations=EDIT)
+@schematic_edit
+@tool_result
+def draw_circuit(
+    path: str,
+    symbols: list[dict],
+    notes: list[dict] | None = None,
+    layout: bool = True,
+    global_nets: list[str] | None = None,
+    project_dir: str | None = None,
+) -> dict:
+    """Draw a whole circuit on a sheet in one call: every part with its nets, laid out to be read. Prefer it to add_symbol_to_schematic for more than a few parts.
+
+    `symbols`: [{"lib_id", "assignments": {pin name or number: net}, "value"?,
+    "reference"?, "footprint"?, "block"?, "dnp"?, "fields"?, "unit"?}], nets
+    joined as in add_symbol_to_schematic. `block` is the title of the frame the
+    part goes in, one per function; frames already on the sheet keep their
+    parts. `notes`: [{"text", "block"?, "size"?, "x"?, "y"?}].
+
+    The sheet is then laid out as auto_layout_schematic mode="rails" does
+    (supplies up, ground down, signal left to right, blocks in the order first
+    named, PWR_FLAGs added), on larger paper if it does not fit, and checked by KiCad: on any
+    error nothing is written. That re-places the parts already there too;
+    layout=False leaves them and puts the new ones in free spots.
+    `legibility` should come back with no overlaps and nothing backwards;
+    then look at it once with schematic_audit.
+    """
+    folder = _project_dir_of(path, project_dir)
+    result = draw.draw_circuit(install(), symbol_index(folder), path, symbols, notes=notes, layout=layout,
+                               global_nets=global_nets)
+    warnings = [w for w in (footprint_warning(footprint_index(folder), s.get("footprint") or "") for s in symbols) if w]
+    if warnings:
+        result["warnings"] = sorted(set(warnings))
+    return result
+
+
+@mcp.tool(annotations=SET)
+@schematic_edit
+@tool_result
+def set_title_block(
+    path: str,
+    title: str | None = None,
+    date: str | None = None,
+    revision: str | None = None,
+    company: str | None = None,
+    comments: dict[str, str] | None = None,
+) -> dict:
+    """Fill in the title block of a .kicad_sch sheet: title, date, revision, company and comments.
+
+    Only what is given changes; "" empties a field. `date` is written as
+    given, "today" as today's date. `comments` is {"1": text, ... "9": text}.
+    """
+    editor = SchematicEditor.load(path)
+    result = draw.set_title_block(editor, {"title": title, "date": date, "rev": revision, "company": company}, comments)
+    editor.save()
+    return {"schematic": str(editor.path), **result}
 
 
 @mcp.tool(annotations=EDIT)
@@ -2794,10 +2855,16 @@ def label_pins(
 def set_symbol_fields(
     path: str,
     reference: str,
-    fields: dict[str, str],
+    fields: dict[str, str] | None = None,
+    dnp: bool | None = None,
+    visible: dict[str, bool] | None = None,
     project_dir: str | None = None,
 ) -> dict:
     """Set fields of an already-placed symbol: Value, Footprint, Datasheet, or any custom field (MPN, ...).
+
+    `dnp` marks the part "do not populate" (KiCad crosses it out and leaves it
+    out of assembly), or takes the mark off. `visible` shows or hides fields,
+    e.g. {"Footprint": false, "MPN": true}.
 
     Applies to every unit of a multi-unit part. Fields the symbol lacks are
     added hidden. Renaming via {"Reference": "J5"} updates KiCad's annotation
@@ -2807,9 +2874,13 @@ def set_symbol_fields(
     warnings, with the same footprint under a library that does resolve.
     """
     editor = SchematicEditor.load(path)
+    if not fields and dnp is None and not visible:
+        raise ToolInputError("Nothing to set: give fields, dnp or visible.")
     result = editor.set_fields(
-        reference, fields, footprints=footprint_index(_project_dir_of(path, project_dir)),
+        reference, fields or {}, footprints=footprint_index(_project_dir_of(path, project_dir)),
     )
+    if dnp is not None or visible:
+        result.update(editor.set_shown(result["reference"], dnp=dnp, visible=visible))
     editor.save()
     result["schematic"] = str(editor.path)
     return result
@@ -2910,8 +2981,13 @@ def rename_labels(path: str, renames: dict[str, str], dry_run: bool = False) -> 
 @mcp.tool(annotations=EDIT)
 @schematic_edit
 @tool_result
-def edit_notes(path: str, replacements: dict[str, str], dry_run: bool = False) -> dict:
+def edit_notes(path: str, replacements: dict[str, str] | None = None, dry_run: bool = False,
+               add: list[dict] | None = None) -> dict:
     """Rewrite text in a sheet's notes -- free text and text boxes -- e.g. {"spare GPIO8, 9": "spare GPIO35-42"}.
+
+    `add` writes new notes: [{"text", "x"?, "y"?, "size"?, "block"?}], with
+    their upper left corner at x, y; without, in free room of the frame titled
+    `block`, or under the drawing.
 
     Each key is a fragment of one note (open_schematic lists them; line
     breaks are \\n), replaced by its value; the note keeps its uuid,
@@ -2923,7 +2999,11 @@ def edit_notes(path: str, replacements: dict[str, str], dry_run: bool = False) -
     are renamed with rename_labels. `dry_run` reports without writing.
     """
     editor = SchematicEditor.load(path)
-    result = editor.edit_notes(replacements)
+    if not replacements and not add:
+        raise ToolInputError("Nothing to do: give replacements, add, or both.")
+    result = editor.edit_notes(replacements) if replacements else {"edited": [], "removed": [], "warnings": []}
+    if add:
+        result["added"] = draw.add_notes(editor, symbol_index(_project_dir_of(path, None)), add)
     if not dry_run:
         editor.save()
     result["written"] = not dry_run
@@ -2968,16 +3048,19 @@ def schematic_audit(
     picture: bool = True,
     project_dir: str | None = None,
 ):
-    """Find where a drawn sheet reads badly, before tidying it.
+    """Find where a drawn sheet reads badly, before tidying it or calling it done.
 
-    Reports, worst first: crossings (wires of two nets crossing with no
+    `legibility` lists what cannot be read: overlaps (a text on another text,
+    a part or a wire, parts on each other, a wire through a part) with names
+    and position, and parts drawn backwards (signal right to left); a finished
+    sheet has none. Then, worst first: crossings (wires of two nets crossing with no
     connection), long_wires (a net's drawn wire against the shortest tree
     through its pins: detour above 1.5, or a run over 50 mm), label_joins
     (a net split into pieces joined by labels, the pieces within 40 mm:
     route_nets can draw them), far_parts (parts far from the other pins on
     their nets). `region` [x1, y1, x2, y2] in mm keeps the findings inside
-    it; totals cover the sheet. With `picture`, a PNG of the region with
-    crossings ringed and long wires marked. Reads only. Then fix with
+    it; totals cover the sheet. With `picture`, a PNG of the region as KiCad
+    draws it, crossings and overlaps ringed and long wires marked. Reads only. Then fix with
     redraw_nets, move_symbols or route_nets.
     """
     netlist = _read_schematic_netlist(path, None)
@@ -2988,10 +3071,13 @@ def schematic_audit(
     geom = tidy.SheetGeometry.load(editor, index, netlist)
     box = tuple(region) if region else None
     report = tidy.audit(geom, region=box, max_items=max_items)
+    report["legibility"] = legibility.review(editor, index, region=box, max_items=max_items)
     report["schematic"] = str(editor.path)
     if not picture:
         return report
-    png = tidy_view.sheet_image(geom, editor, index, box, tidy_view.marks(report))
+    marks, area = tidy_view.marks(report), box or legibility.extent(editor, index)
+    png = (tidy_view.kicad_image(install(), editor.path, area, marks) if area else None) or \
+        tidy_view.sheet_image(geom, editor, index, box, marks)
     return [report, Image(data=png, format="png")]
 
 
@@ -3059,10 +3145,11 @@ def move_symbols(
     """Move parts on a drawn sheet and keep every connection: for a tidier layout.
 
     `moves` is a list of {reference, unit?, to: [x, y] | by: [dx, dy],
-    angle?: 0|90|180|270, mirror?: "x"|"y"|null}; all of them are applied and
+    angle?: 0|90|180|270, mirror?: "x"|"y"|"none"}; without mirror it stays as
+    it is, "none" undoes one. All of them are applied and
     checked together, so two parts can swap places. Wiring that reaches only
-    moved pins (a GND symbol on a foot, the wire between two moved parts)
-    travels with them. A run into wiring that stays is cut back to where it
+    moved pins (a GND symbol on a foot, the wire between parts moved by the
+    same offset) travels with them; between parts moved apart it is drawn again. A run into wiring that stays is cut back to where it
     met the rest and drawn again from the moved pin to that same piece; a
     power net gets its own power symbol instead, and if no path is found a
     label with the net's name is used and reported in `fallbacks`. Refused,
@@ -3089,6 +3176,7 @@ def route_nets(
     nets: list[str] | None = None,
     max_length: float | None = None,
     dry_run: bool = False,
+    blocks: bool = False,
     project_dir: str | None = None,
 ) -> dict:
     """Replace net labels with drawn wires -- the LAST step, after placement, labelling and ERC are done.
@@ -3099,14 +3187,16 @@ def route_nets(
     wires and one label on them; its other labels (and wire left dangling
     without them) go, and new wires join the rest to the drawing, with
     junctions. Power nets and global/hierarchical labels are left alone. `nets` limits it to named nets;
-    `max_length` (mm) keeps longer routes as labels. The result is checked
+    `max_length` (mm) keeps longer routes as labels. `blocks` draws wires only
+    inside each frame (without frames, between pins near each other): a net
+    that goes on elsewhere keeps its name on them. The result is checked
     with kicad-cli before writing -- identical netlist, no new ERC
     violations -- and discarded otherwise, leaving the file untouched.
     `dry_run` runs the same checks without writing.
     """
     return wiring.route_and_verify(
         install(), symbol_index(_project_dir_of(path, project_dir)), path,
-        nets=nets, max_length=max_length, dry_run=dry_run,
+        nets=nets, max_length=max_length, dry_run=dry_run, blocks=blocks,
     )
 
 

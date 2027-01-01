@@ -58,8 +58,12 @@ def route_nets(
     nets: list[str] | None = None,
     max_length: float | None = None,
     bend_cost: int = 5,
+    blocks: bool = False,
 ) -> dict:
     """Rewire label-connected signal nets in `editor.tree`; see the module doc.
+
+    With `blocks`, only pins in one frame, or without frames near each other, are
+    wired together; the net keeps its name on each of those wires and on other pins.
 
     `netlist` is `cli.parse_kicadxml_netlist` output for the file as loaded.
     """
@@ -93,6 +97,16 @@ def route_nets(
             continue
         candidates.append(net)
 
+    if blocks:
+        whole, candidates = candidates, []
+        for net in whole:
+            if net.wires:
+                result["skipped"].append({"net": net.name, "reason": "already drawn in part; left as drawn"})
+            elif parts := _split(editor, net, max_length):
+                candidates += parts
+            else:
+                result["skipped"].append({"net": net.name, "reason": "no two of its pins are in one block"})
+
     # Fewest pins first: short, simple nets claim the direct paths, and the
     # big ones -- which can detour -- route around them.
     for net in sorted(candidates, key=lambda n: (len(n.pins), n.name)):
@@ -101,6 +115,32 @@ def route_nets(
         else:
             route_labelled(editor, index, net, max_length, bend_cost, result)
     return result
+
+
+NEARBY = 50.8  # mm between pins drawn as neighbours on a sheet without frames
+
+
+def _split(editor, net: _Net, max_length: float | None) -> list[_Net]:
+    """The net cut into what each block holds of it, where that is two pins or more."""
+    from .rails import _frame_of, frames  # noqa: PLC0415 - it builds on this module
+
+    found = frames(editor.tree)
+    groups: list[list] = []
+    for key in net.pins:
+        frame = _frame_of(key, found)
+        near = [g for g in groups if any(
+            frame == _frame_of(k, found) if frame is not None or _frame_of(k, found) is not None
+            else abs(k[0] - key[0]) + abs(k[1] - key[1]) <= (max_length or NEARBY) for k in g)]
+        groups = [g for g in groups if all(g is not n for n in near)] + [[key, *(k for g in near for k in g)]]
+    out = []
+    for group in groups:
+        if len(group) < 2:
+            continue
+        stubs = [w for w in net.stubs if any(_key(e) in group for e in _wire_ends(w))]
+        ends = {_key(e) for w in stubs for e in _wire_ends(w)} | set(group)
+        out.append(_Net(net.name, pins={k: net.pins[k] for k in group}, stubs=stubs,
+                        labels=[lab for lab in net.labels if _key(_at(lab)) in ends]))
+    return out
 
 
 def route_labelled(editor, index, net: _Net, max_length, bend_cost, result) -> None:
@@ -180,6 +220,7 @@ def route_and_verify(
     nets: list[str] | None = None,
     max_length: float | None = None,
     dry_run: bool = False,
+    blocks: bool = False,
 ) -> dict:
     """Route, then prove the result with kicad-cli before touching the file."""
     path = Path(path)
@@ -187,7 +228,7 @@ def route_and_verify(
     original = path.read_text(encoding="utf-8")
     project = begin_checks(install, path, original)
     net_before = _netlist_of_text(install, original)
-    result = route_nets(editor, index, net_before, nets=nets, max_length=max_length)
+    result = route_nets(editor, index, net_before, nets=nets, max_length=max_length, blocks=blocks)
     result["schematic"] = str(path)
     result["written"] = False
     if not result["routed"]:

@@ -27,7 +27,8 @@ from . import cli as kcli
 from .errors import ToolInputError
 
 _SHEETFILE = re.compile(r'\(property\s+"Sheetfile"\s+"((?:[^"\\]|\\.)*)"')
-_EXTRA = ("sym-lib-table",)
+_EXTRA = ("sym-lib-table", "fp-lib-table")
+_LIBS = "kicad-mcp-libraries.txt"  # beside the copy: when the project's own libraries last changed
 _POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="kicad-check")
 _CACHE: OrderedDict[tuple, Future] = OrderedDict()
 _LOCK = threading.Lock()
@@ -47,11 +48,19 @@ class Project:
         self.extras = [p for p in [self.root.with_suffix(".kicad_pro"), *(folder / n for n in _EXTRA)] if p.is_file()]
         self.base = Path(os.path.commonpath([str(p.parent) for p in self.sheets + self.extras]))
         self._texts = {p: p.read_text(encoding="utf-8") for p in self.sheets + self.extras if p != self.path}
+        # The copy is checked against the project's own libraries where they are: without
+        # them KiCad warns of every symbol from one.
+        for p in self.extras:
+            if p.name in _EXTRA:
+                self._texts[p] = self._texts[p].replace("${KIPRJMOD}", folder.as_posix())
+        stamps = [(p.name, p.stat().st_mtime_ns) for p in sorted(folder.glob("*.kicad_sym"))]
+        self._stamp = "\n".join(f"{name} {when}" for name, when in stamps)
 
     def files(self, edited_text: str) -> tuple[tuple[str, str], ...]:
         """(path relative to base, text) of every file, with the edited sheet's text in place."""
         texts = {**self._texts, self.path: edited_text}
-        return tuple(sorted((p.relative_to(self.base).as_posix(), t) for p, t in texts.items()))
+        files = [(p.relative_to(self.base).as_posix(), t) for p, t in texts.items()]
+        return tuple(sorted(files + ([(_LIBS, self._stamp)] if self._stamp else [])))
 
     @property
     def root_rel(self) -> str:

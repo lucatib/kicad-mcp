@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import functools
 import math
+import re
 from collections import defaultdict
+from dataclasses import replace
 from pathlib import Path
 
 from . import hierarchy, sexpr
@@ -108,13 +110,13 @@ class SchematicEditor:
         """Every reference in use in the project, on this sheet's every use included."""
         return hierarchy.symbol_references(self.tree, self.place.project) | self.place.taken_references()
 
-    def next_reference(self, prefix: str) -> str:
-        """First `prefix<N>` free across the project, so edits never collide."""
+    def next_reference(self, prefix: str, width: int = 0) -> str:
+        """First `prefix<N>` free across the project, so edits never collide; `width` pads it (#FLG001)."""
         existing = self.taken_references()
         n = 1
-        while f"{prefix}{n}" in existing:
+        while f"{prefix}{n:0{width}d}" in existing:
             n += 1
-        return f"{prefix}{n}"
+        return f"{prefix}{n:0{width}d}"
 
     def net_joins(self, index: SymbolIndex, nets, global_nets: list[str] | None = None) -> dict[str, Join]:
         """How each net joins its pins; see `generator.classify_net`."""
@@ -205,12 +207,16 @@ class SchematicEditor:
         wire, where a pin facing away from its partner counts as a detour
         around the part. The same page rules as `free_spot` apply.
         """
+        from .legibility import part_flow  # noqa: PLC0415 - it builds on this module
+
         best: tuple[float, int, float, float, str | None] | None = None
         partners = [pt for _, ps in links for pt, _ in ps]
         pxs, pys = [p[0] for p in partners], [p[1] for p in partners]
         for mirror in (None, "y"):
             rel, fits, anchors = self._fitter(index, lib_id, inflate, mirror, unit)
             probe = PlacedSymbol("", "", lib_id, x=0.0, y=0.0, angle=0.0, unit=unit, uuid="", mirror=mirror)
+            if mirror and part_flow(replace(probe, pins=[p for p in index.pins(lib_id) if p.unit in (0, unit)])) < 0:
+                continue  # shorter wires, but a part drawn backwards
             pins = [(probe.pin_point(p), probe.pin_outward(p), ps) for p, ps in links]
             y0 = sum(pys) / len(pys) - sum(pt[1] for pt, _, _ in pins) / len(pins)
             candidates = self._candidates(rel, anchors)
@@ -500,7 +506,7 @@ class SchematicEditor:
         unit: int = 1,
         mirror: str | None = None,
         angle: int = 0,
-        library_fields: bool = False,
+        library_fields: bool | None = None,
     ) -> dict:
         """Place a new symbol into this (already-existing) schematic and wire
         named pins to nets.
@@ -509,7 +515,7 @@ class SchematicEditor:
         mirrored at `at`; without `at` the placement picks its own mirroring.
         `angle` (0, 90, 180, 270, counter-clockwise as in KiCad) turns it at
         `at`, so a resistor can lie in line with the wire it sits in.
-        `library_fields` puts Reference and Value where the library draws
+        `library_fields` (by default, for a two-pin part) puts Reference and Value where the library draws
         them (beside a resistor, at a valve's shoulder) instead of centred
         above and below the outermost pins, where pin labels also go.
 
@@ -529,7 +535,7 @@ class SchematicEditor:
         floating.
         """
         joins = self.net_joins(index, assignments.values(), global_nets)
-        prefix = "".join(c for c in lib_id.split(":")[-1] if c.isalpha())[:1] or "U"
+        prefix = _reference_prefix(index, lib_id)
         warnings = []
         units = sorted({p.unit for p in index.pins(lib_id)} - {0}) or [1]
         if unit not in units:
@@ -559,7 +565,7 @@ class SchematicEditor:
         elif reference and reference in self.taken_references():
             warnings.append(f"{reference} is already used in project {self.place.project}; "
                             "rename one of them with set_symbol_fields.")
-        reference = reference or self.next_reference(prefix)
+        reference = reference or self.next_reference(prefix, 3 if prefix.startswith("#") else 0)
         value = value if value is not None else lib_id.split(":")[-1]
         if mirror not in (None, "x", "y"):
             raise ToolInputError(f"mirror must be 'x' or 'y', not {mirror!r}.", remedy="Use 'x' (top/bottom) or 'y' (left/right).")
@@ -586,8 +592,9 @@ class SchematicEditor:
 
         builder = self._builder()
         placed = builder.add_symbol(index, lib_id, reference, value, x=x, y=y, angle=angle, unit=unit,
-                                    footprint=footprint, mirror=mirror, instance_references=instance_refs)
-        if library_fields:
+                                    footprint=footprint, mirror=mirror, instance_references=instance_refs,
+                                    hide_reference=reference.startswith("#"))
+        if library_fields or library_fields is None and (len(placed.pins) == 2 or reference.startswith("#")):
             builder.use_library_fields(placed)
 
         matched, unmatched = _match_pins([placed], assignments)
@@ -725,6 +732,45 @@ class SchematicEditor:
             "added": added,
             "warnings": warnings,
         }
+
+    def set_shown(self, reference: str, dnp: bool | None = None, visible: dict[str, bool] | None = None) -> dict:
+        """Mark a placed symbol as not fitted (or fitted), and show or hide its fields, on every unit."""
+        nodes = [s for s in sexpr.children(self.tree, "symbol") if _reference(s) == reference]
+        if not nodes:
+            raise ToolInputError(f"No symbol with reference {reference!r} in {self.path.name}.",
+                                 remedy="Call list_schematic_symbols to see what's placed.")
+        from .wiring import _hidden  # noqa: PLC0415 - it builds on this module
+
+        for node in nodes:
+            if dnp is not None:
+                flag = sexpr.child(node, "dnp")
+                if flag is None:
+                    node.insert(node.index(sexpr.child(node, "uuid")), sexpr.make("dnp", Sym("yes" if dnp else "no")))
+                else:
+                    flag[1] = Sym("yes" if dnp else "no")
+            props = {str(p[1]): p for p in sexpr.children(node, "property") if len(p) > 2}
+            if missing := sorted(set(visible or {}) - set(props)):
+                raise ToolInputError(f"{reference} has no field {', '.join(missing)}.",
+                                     remedy=f"Its fields: {', '.join(props)}.")
+            for name, show in (visible or {}).items():
+                prop = props[name]
+                if bool(show) != _hidden(prop):
+                    continue
+                seen = [p for p in props.values() if not _hidden(p)]
+                for holder in (prop, sexpr.child(prop, "effects") or []):
+                    holder[:] = [n for n in holder if not (n == Sym("hide") or isinstance(n, list) and n and n[0] == Sym("hide"))]
+                if not show:
+                    (sexpr.child(prop, "effects") or prop).append(sexpr.make("hide", Sym("yes")))
+                elif seen:  # it was hidden on top of the part: read it under the lowest of the others
+                    low = max(seen, key=lambda p: float(sexpr.values(p, "at")[1]))
+                    at = sexpr.values(low, "at")
+                    sexpr.child(prop, "at")[1:] = [at[0], round(float(at[1]) + 2.54, 4), *at[2:]]
+                    side, effects = sexpr.child(sexpr.child(low, "effects") or [], "justify"), sexpr.child(prop, "effects")
+                    if effects is not None:
+                        effects[:] = [n for n in effects if not (isinstance(n, list) and n and n[0] == Sym("justify"))]
+                        effects += [list(side)] if side else []
+        return {"reference": reference, **({"dnp": dnp} if dnp is not None else {}),
+                **({"visible": {k: bool(v) for k, v in visible.items()}} if visible else {})}
 
     def move_fields(self, reference: str, fields: dict[str, dict], unit: int | None = None) -> dict:
         """Move fields of a placed symbol: Reference, Value, or any other.
@@ -1225,8 +1271,8 @@ class SchematicEditor:
                 remedy="Use a two-terminal symbol such as Device:C or Device:R.",
             )
 
-        prefix = "".join(c for c in lib_id.split(":")[-1] if c.isalpha())[:1] or "U"
-        reference = reference or self.next_reference(prefix)
+        prefix = _reference_prefix(index, lib_id)
+        reference = reference or self.next_reference(prefix, 3 if prefix.startswith("#") else 0)
         if at:
             x, y = _snap(at[0]), _snap(at[1])
         else:
@@ -1406,6 +1452,11 @@ def _wire_cost(pins, x: float, y: float) -> float:
 def _snap_up(v: float) -> float:
     """Snap to the grid without moving closer to what we are clearing."""
     return round(math.ceil(round(v / GRID, 6)) * GRID, 4)
+
+
+def _reference_prefix(index: SymbolIndex, lib_id: str) -> str:
+    """The letters the library gives the part's reference: J for a connector, #FLG for a PWR_FLAG."""
+    return re.sub(r"[\d?*]+$", "", _property_text(index.definition(lib_id), "Reference")) or "U"
 
 
 def _reference(symbol: sexpr.SExpr) -> str | None:
