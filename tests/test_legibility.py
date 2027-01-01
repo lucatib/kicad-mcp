@@ -344,3 +344,34 @@ def test_nets_are_wired_inside_each_block_only(install, index, tmp_path):  # noq
     wires = sexpr.children(SchematicEditor.load(path).tree, "wire")
     assert all(max(float(p[1]) for p in sexpr.children(sexpr.child(w, "pts"), "xy")) < 91.44
                or min(float(p[1]) for p in sexpr.children(sexpr.child(w, "pts"), "xy")) > 132.08 for w in wires)
+
+
+@pytest.mark.parametrize("wired", [True, False])
+def test_a_flag_on_a_global_name_is_drawn_again(install, index, tmp_path, wired):  # noqa: F811
+    """Alone with its label, and hanging on the wiring of a part."""
+    path = blank(install, tmp_path / "g.kicad_sch")
+    at = (50.8, 50.8)
+    place(index, path, "R1", at)
+    editor = SchematicEditor.load(path)
+    builder = editor._builder()
+    top, flag = pin1(at), (101.6, 76.2)
+    if wired:
+        flag = (76.2, top[1])
+        builder.add_wire(top, flag)
+    else:
+        builder.add_global_label("HEATER", top)
+    builder.add_global_label("HEATER", flag)
+    builder.add_power_symbol(index, "power:PWR_FLAG", flag, (0, -1))
+    editor._merge(builder)
+    editor.save()
+    before = _nets(install, path)
+
+    for _ in range(2):  # and again, from the flag it drew
+        result = server.auto_layout_schematic(str(path), mode="rails", apply=True)
+        assert result["applied"], result
+        assert result["verification"]["flagged"] == ["HEATER"]
+        assert result["verification"]["legibility"]["totals"]["overlaps"] == 0
+        assert _nets(install, path) == before
+    tree = SchematicEditor.load(path).tree
+    assert len([s for s in sexpr.children(tree, "symbol") if (_reference(s) or "").startswith("#FLG")]) == 1
+    assert [str(n[1]) for n in sexpr.children(tree, "global_label")] == ["HEATER"] * 2

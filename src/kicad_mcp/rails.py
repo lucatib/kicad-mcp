@@ -73,6 +73,7 @@ TITLE_SIZE = 3.0    # the text of a block's title
 TITLE_CHAR = 2.8    # and its width per character
 OTHER = "Other parts"
 TEMP = "LAYOUT_TMP_"
+GLOBAL = "global_label"  # what names a flag's net, where a power symbol's library id would stand
 CONNECTOR = re.compile(r"^(J|P|CN|CON|X)\d", re.I)
 CRYSTAL = re.compile(r"crystal|resonator|oscillator", re.I)  # often X1 too
 
@@ -686,11 +687,18 @@ def _value(symbol) -> str | None:
     return next((str(p[2]) for p in sexpr.children(symbol, "property") if p[1] == "Value"), None)
 
 
+def _flag_name(symbols: list, labels: list) -> tuple[str, str | None] | None:
+    """The one name a flag stands on, and what draws it; None if there is none, or more than one to keep joined."""
+    names = {(_value(s), str(sexpr.value(s, "lib_id"))) for s in symbols}
+    names |= {(lab.text, None if lab.kind == "label" else lab.kind) for lab in labels}
+    return names.pop() if len(names) == 1 and not any(lab.kind == "hierarchical_label" for lab in labels) else None
+
+
 def detach(editor, index, geom: tidy.SheetGeometry, netlist: dict) -> tuple[dict, set[str], dict]:
     """Turn every drawn piece of wiring into its name on each pin it reaches.
 
     Returns the netlist with a name for the nets that had none, those names, and
-    the PWR_FLAGs taken off: net name -> library symbol, None for a label.
+    the PWR_FLAGs taken off: net name -> library symbol, None for a label, GLOBAL for a global one.
     """
     tree = editor.tree
     embedded = _embedded_definitions(tree)
@@ -724,10 +732,9 @@ def detach(editor, index, geom: tidy.SheetGeometry, netlist: dict) -> tuple[dict
         if p in on_parts or geom.pieces_at(p):
             continue
         partners = power.get(p, [])
-        names_here = [lab for lab in geom.labels if lab.at == p and lab.kind == "label"]
-        flagged.update({_value(s): str(sexpr.value(s, "lib_id")) for s in partners})
-        flagged.update({lab.text: None for lab in names_here})
-        if partners or names_here:
+        names_here = [lab for lab in geom.labels if lab.at == p]
+        if name := _flag_name(partners, names_here):
+            flagged[name[0]] = name[1]
             gone |= {id(n) for n in nodes + partners} | {id(lab.node) for lab in names_here}
     for wires in pieces.values():
         def on(p, wires=wires) -> bool:
@@ -738,8 +745,8 @@ def detach(editor, index, geom: tidy.SheetGeometry, netlist: dict) -> tuple[dict
         labels = [lab for lab in geom.labels if on(lab.at)]
         if not pins:  # no part on it: a flag wired to its own supply symbol or label, or something to leave alone
             own = [s for p, nodes in flags.items() if on(p) for s in nodes]
-            if own and (symbols or labels) and all(lab.kind == "label" for lab in labels):
-                flagged.update({_value(s): str(sexpr.value(s, "lib_id")) for s in symbols} or {labels[0].text: None})
+            if own and (name := _flag_name(symbols, labels)):
+                flagged[name[0]] = name[1]
                 gone |= {id(n) for n in own + symbols} | {id(w.node) for w in wires} | {id(lab.node) for lab in labels}
                 gone |= {id(j) for p, j in junctions.items() if on(p)}
             continue
@@ -754,9 +761,10 @@ def detach(editor, index, geom: tidy.SheetGeometry, netlist: dict) -> tuple[dict
         hanging = [s for p, nodes in flags.items() if on(p) for s in nodes]
         if hanging:
             name = next(((value, lib_id) for lib_id, value in values), None) or \
-                next(((text, None) for kind, text in texts if kind == "label"), None)
+                next(((text, None) for kind, text in texts if kind == "label"), None) or \
+                next(((text, GLOBAL) for kind, text in texts if kind == GLOBAL), None)
             if name is None:
-                raise ToolInputError("A PWR_FLAG hangs on a net without a local name, which mode='rails' cannot redraw.",
+                raise ToolInputError("A PWR_FLAG hangs on a net without a name of this sheet, which mode='rails' cannot redraw.",
                                      remedy="Name the net with a label or a power symbol, or use move_symbols.")
             flagged[name[0]] = name[1]
             gone |= {id(s) for s in hanging}
@@ -830,10 +838,14 @@ def _draw_flags(editor, index, flags: dict[str, str | None], corner) -> None:
     builder = editor._builder()
     x, y = corner[0], corner[1] + FLAG_UP
     for name, lib_id in sorted(flags.items(), key=lambda f: natural_key(f[0])):
-        half = _flag_width(name) / 2
-        at = (_grid(x + half), _grid(y))
+        half = _flag_width(name, lib_id) / 2
+        at = (_grid(x + (2.54 if lib_id == GLOBAL else half)), _grid(y))
         way = (0, 1) if lib_id and rail(name) == "down" else (0, -1)
-        if lib_id:
+        if lib_id == GLOBAL:  # its outline beside the flag, not under it
+            builder.add_wire(at, (_grid(at[0] + 2.54), at[1]))
+            builder.add_global_label(name, (_grid(at[0] + 2.54), at[1]))
+            way = (0, 1)
+        elif lib_id:
             builder.add_power_symbol(index, lib_id, at, way, value=name, level_value=True)
         else:
             builder.add_label(name, at)
@@ -843,8 +855,8 @@ def _draw_flags(editor, index, flags: dict[str, str | None], corner) -> None:
     editor._merge(builder)
 
 
-def _flag_width(name: str) -> float:
-    return _up_to_grid((len(name) * CHAR + 2.54) / 2) * 2
+def _flag_width(name: str, lib_id: str | None) -> float:
+    return _up_to_grid((len(name) * CHAR + (10.16 if lib_id == GLOBAL else 2.54)) / 2) * 2
 
 
 def frames(tree) -> list[tuple[list, Box]]:
@@ -1200,7 +1212,7 @@ def _place_blocks(editor, everything: list[Stage], titles: list[str], found,
 
     most_wide, most_high = right - left - 2 * GRID, bottom - top - 2 * GRID
     shapes = [_shapes(sorted((s for s in everything if s.frame == k), key=_order),
-                      sum(map(_flag_width, flags)) if k == with_flags else 0.0, titles[k], most_wide)
+                      sum(_flag_width(*f) for f in flags.items()) if k == with_flags else 0.0, titles[k], most_wide)
               for k in blocks]
 
     over = sum(_text_size(t)[1] + 1.27 for t in above)
@@ -1444,7 +1456,7 @@ def _layout(install, index, path, dry_run: bool, swap, supplies_drawn: bool, blo
         arrange(embedded, stage, geom.power_nets)
     if blocks is None:
         problem, corner = _place(editor, everything, found,
-                                 (sum(map(_flag_width, flags)), FLAG_UP + FLAG_DOWN) if flags else (0.0, 0.0))
+                                 (sum(_flag_width(*f) for f in flags.items()), FLAG_UP + FLAG_DOWN) if flags else (0.0, 0.0))
     else:
         problem, corner = _place_blocks(editor, everything, titles, found, flags)
     if problem:
