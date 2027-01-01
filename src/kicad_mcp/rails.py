@@ -258,6 +258,29 @@ def _write_fields(item: Item, spots) -> None:
             old[:] = side
 
 
+def clear_fields(editor, index) -> None:
+    """Move the fields something else is drawn on beside their parts, and hide the PWR_FLAGs' name."""
+    embedded = _embedded_definitions(editor.tree)
+    for symbol in sexpr.children(editor.tree, "symbol"):
+        if str(sexpr.value(symbol, "lib_id")) == "power:PWR_FLAG":
+            for prop in sexpr.children(symbol, "property"):
+                if prop[1] == "Value" and not wiring._hidden(prop):
+                    (sexpr.child(prop, "effects") or prop).append(sexpr.make("hide", sexpr.sym("yes")))
+    things = legibility._things(editor, index)[0]
+    for symbol in sexpr.children(editor.tree, "symbol"):
+        placed = _placed_unit(index, embedded, symbol)
+        if (_reference(symbol) or "#").startswith("#") or placed is None or not placed.pins:
+            continue
+        mine = [t for t in things if t.kind == "text" and t.owner == id(symbol)]
+        others = [t for t in things if all(t is not m for m in mine)]
+        if not any(legibility._clash(m, t) for m in mine for t in others):
+            continue
+        item = Item(symbol, placed, {}, at=placed)
+        spots = _field_spots(item, placed, _body(embedded, item, placed), [t.box for t in others])
+        _write_fields(item, spots)
+        things = others + [legibility._Thing("text", m.name, box, id(symbol)) for m, (_, _, box) in zip(mine, spots)]
+
+
 # --- room ------------------------------------------------------------------
 
 
@@ -707,7 +730,7 @@ def detach(editor, index, geom: tidy.SheetGeometry, netlist: dict) -> tuple[dict
                              remedy="Use move_symbols, or mode='grid'.")
     if sexpr.child(tree, "sheet"):
         raise ToolInputError("This sheet has sub-sheets, which mode='rails' does not lay out.",
-                             remedy="Run it on the sub-sheets, or use move_symbols here.")
+                             remedy="Run it on the sub-sheets; here use mode='grid' or move_symbols.")
     power: dict[tuple, list] = {}
     flags: dict[tuple, list] = {}
     for symbol in sexpr.children(tree, "symbol"):

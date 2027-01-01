@@ -699,8 +699,10 @@ def _alike(editor, index, moves: list[Move]) -> list[list[Move]]:
 
 
 def move_and_verify(install, index, path, moves: list[dict], dry_run: bool = False,
-                    pictures: bool = False) -> dict:
-    """Plan, apply, rejoin, then prove with kicad-cli (wiring.verify_and_write)."""
+                    pictures: bool = False, finish=None) -> dict:
+    """Plan, apply, rejoin, then prove with kicad-cli (wiring.verify_and_write).
+
+    `finish(editor)` may still change texts before the proof."""
     path = Path(path)
     editor = SchematicEditor.load(path)
     original = path.read_text(encoding="utf-8")
@@ -736,6 +738,8 @@ def move_and_verify(install, index, path, moves: list[dict], dry_run: bool = Fal
             step([m for group in left for m in group])
             break
         waiting = left
+    if finish:
+        finish(editor)
     geom_after = tidy.SheetGeometry.load(editor, index, net_before)
     out["audit_after"] = tidy.audit(geom_after)["totals"]
     if pictures:

@@ -150,7 +150,7 @@ def test_spec_and_erc(tmp_path):
     assert Path(sch).read_bytes() == before
     assert s.auto_fix_erc(sch, {"R1": ["2"]}, True)["applied"]
     assert "R1" in s.generate_documentation(sch)["markdown"]
-    assert s.auto_layout_schematic(sch)["moves"]
+    assert s.auto_layout_schematic(sch, mode="grid")["moves"]
 
 
 

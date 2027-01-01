@@ -91,13 +91,14 @@ def register(s):
 
     @tool(s.EDIT)
     def auto_layout_schematic(path: str, columns: int = 4, spacing_mm: float = 45,
-                              apply: bool = False, mode: str = "grid",
+                              apply: bool = False, mode: str = "rails",
                               blocks: list[dict] | None = None) -> dict:
         """Arrange one sheet; KiCad checks netlist and ERC. Saves only with `apply`.
 
-        mode: "grid" (by shared nets), "functional" (power stages in rows) or "rails" (to read a
-        circuit: supplies up, ground down, rewired; supply labels become power symbols, so then
-        update the board). blocks (rails): [{"title", "parts": [refs or globs]}], a titled frame
+        mode: "rails" (to read a circuit: supplies up, ground down, rewired; supply labels become
+        power symbols, so then update the board), or, moving the parts only, "grid" (by shared nets)
+        and "functional" (power stages in rows), also for sheets with buses or sub-sheets; columns
+        and spacing_mm are for these two. blocks (rails): [{"title", "parts": [refs or globs]}], a titled frame
         per function; other parts go to "Other parts".
         """
         if columns < 1 or not math.isfinite(spacing_mm) or spacing_mm <= 0:
@@ -162,7 +163,21 @@ def register(s):
                         "inside the drawing area. Change columns or use larger paper.")
         for move, (row, col, _) in zip(moves, cells):
             move["to"] = [xs[col], ys[row]]
-        check = s.move_symbols(path, moves, dry_run=not apply, picture=False)
+        from . import legibility, moves as moves_mod, rails
+        index = s.symbol_index(s._project_dir_of(path, None))
+        read = {}
+
+        def finish(drawn):
+            rails.clear_fields(drawn, index)
+            read["legibility"] = legibility.review(drawn, index, max_items=20)
+
+        before = legibility.review(editor, index)["totals"]
+        with s.SCHEMATIC_EDIT_LOCK:
+            try:
+                check = moves_mod.move_and_verify(s.install(), index, path, moves, dry_run=not apply, finish=finish)
+            except ToolInputError as exc:  # drawn wiring in the way
+                check = {"error": "ToolInputError", "message": f"{exc} mode='rails' draws the wiring again instead."}
+        check.update(legibility_before=before, **read)
         result = dict(moves=moves, verification=check, applied=bool(check.get("written")))
         if "error" in check or not check.get("verification", "").startswith("passed"):
             result["reason"] = check.get("verification") or check.get("message") or check.get("error")

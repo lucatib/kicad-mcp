@@ -375,3 +375,40 @@ def test_a_flag_on_a_global_name_is_drawn_again(install, index, tmp_path, wired)
     tree = SchematicEditor.load(path).tree
     assert len([s for s in sexpr.children(tree, "symbol") if (_reference(s) or "").startswith("#FLG")]) == 1
     assert [str(n[1]) for n in sexpr.children(tree, "global_label")] == ["HEATER"] * 2
+
+
+def test_rails_is_the_default_layout(install, index, tmp_path):  # noqa: F811
+    path = blank(install, tmp_path / "d.kicad_sch")
+    place(index, path, "R1", (50.8, 50.8), assignments={"1": "A", "2": "GND"})
+    assert "upright" in server.auto_layout_schematic(str(path))["verification"]
+
+
+@pytest.mark.parametrize("mode", ["grid", "functional"])
+def test_moving_parts_to_a_grid_takes_texts_off_the_wiring(install, index, tmp_path, mode):  # noqa: F811
+    path = blank(install, tmp_path / "g.kicad_sch")
+    for k, (lib, nets) in enumerate([("Device:R", {"1": "A", "2": "GND"}), ("Device:C", {"1": "VIN", "2": "GND"}),
+                                     ("Transistor_BJT:BC817", {"B": "A", "E": "GND", "C": "OUT"})]):
+        server.add_symbol_to_schematic(str(path), lib, nets, x=50.8 + 38.1 * k, y=76.2, library_fields=False)
+    server.add_symbol_to_schematic(str(path), "power:PWR_FLAG", {"1": "GND"})
+    before = _nets(install, path)
+    assert _review(index, path)["totals"]["overlaps"] > 2
+
+    result = server.auto_layout_schematic(str(path), mode=mode, apply=True)
+
+    assert result["applied"], result
+    assert result["verification"]["legibility"]["totals"]["overlaps"] == 0, result["verification"]["legibility"]
+    assert _review(index, path)["totals"]["overlaps"] == 0
+    assert _nets(install, path) == before
+
+
+def test_a_grid_that_cannot_keep_the_wiring_says_what_can(install, index, tmp_path, monkeypatch):  # noqa: F811
+    from kicad_mcp.errors import ToolInputError
+    path = blank(install, tmp_path / "x.kicad_sch")
+    place(index, path, "R1", (50.8, 50.8))
+
+    def refuse(*a, **k):
+        raise ToolInputError("In the way.")
+
+    monkeypatch.setattr("kicad_mcp.moves.move_and_verify", refuse)
+    result = server.auto_layout_schematic(str(path), mode="grid", apply=True)
+    assert result["applied"] is False and "rails" in result["reason"]

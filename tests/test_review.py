@@ -40,8 +40,8 @@ def test_sheet_grid_and_refusal(tmp_path, monkeypatch):
     symbols = [SimpleNamespace(reference=f"R{i}", unit=1, uuid=str(i)) for i in range(60)]
     monkeypatch.setattr(s, "_read_schematic_netlist", lambda *_: {"nets": []})
     monkeypatch.setattr(s.Schematic, "symbols", lambda *_: symbols)
-    monkeypatch.setattr(s, "move_symbols", lambda *a, **k: {"written": False, "verification": "failed: ERC"})
-    result = s.auto_layout_schematic(str(p), apply=True)
+    monkeypatch.setattr("kicad_mcp.moves.move_and_verify", lambda *a, **k: {"written": False, "verification": "failed: ERC"})
+    result = s.auto_layout_schematic(str(p), apply=True, mode="grid")
     assert len(result["moves"]) == 60
     assert all(0 < x < 297 and 0 < y < 210 for x, y in (m["to"] for m in result["moves"]))
     assert not result["applied"] and "ERC" in result["reason"]
@@ -134,6 +134,6 @@ def test_layout_uses_embedded_symbol_size(tmp_path, monkeypatch):
     p = project["schematic"]
     s.add_symbol_to_schematic(p, lib_id="Device:R", reference="R1", assignments={}, x=80, y=80)
     monkeypatch.setattr(editor, "_local_points", lambda *a, **k: [(-22, -22), (22, 22)])
-    monkeypatch.setattr(s, "move_symbols", lambda *a, **k: {"written": False, "verification": "passed"})
-    result = s.auto_layout_schematic(p)
+    monkeypatch.setattr("kicad_mcp.moves.move_and_verify", lambda *a, **k: {"written": False, "verification": "passed"})
+    result = s.auto_layout_schematic(p, mode="grid")
     assert result.get("moves") and min(result["moves"][0]["to"]) >= 22 + editor.PAGE_INSET, result

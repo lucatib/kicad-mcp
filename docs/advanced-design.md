@@ -54,13 +54,11 @@ Creation runs in a temporary directory. Unknown pin assignments identify the
 part and pin. Missing footprints also stop creation before any design files
 are published. Correct the specifications and retry with the same name.
 
-`auto_layout_schematic` orders symbols by shared nets and fits the grid to
-their extents, the page margins and the title block. If the rows or columns
-do not fit, adjust `columns` or the paper size. Check `applied`, `reason` and
-`verification`. A changed netlist or an increased ERC count prevents saving.
-Previewing a valid arrangement also leaves the sheet unchanged.
+`auto_layout_schematic` lays a sheet out and saves it with `apply=True`. Check
+`applied`, `reason` and `verification`: a changed netlist or an increased ERC
+count prevents saving.
 
-To make a sheet read as a circuit use `mode="rails"`. It works stage by stage
+The default, `mode="rails"`, makes a sheet read as a circuit. It works stage by stage
 (parts joined by signal nets, cut at connectors and large ICs): signal parts in
 line, parts to a supply upright above them with the supply pin on top, parts to
 ground upright below with ground at the foot, decoupling upright on its own.
@@ -104,9 +102,11 @@ them in one row. `power_symbols` lists the new names: run
 power symbol would join nets of other sheets the labels stay, and
 `supplies_left_as_names` says so.
 
-The default is `mode="grid"`. Preview a supply sheet with
-`auto_layout_schematic(path, mode="functional")`. Repeat with `apply=True`
-after reviewing the moves and verification. Connected groups ignore common
+The other modes only move the parts, with their wiring, and then take texts off
+what they cover; they also work on sheets with buses or sub-sheets.
+`mode="grid"` orders symbols by shared nets and fits the grid to their extents,
+the page margins and the title block; if it does not fit, adjust `columns` or
+the paper size. `mode="functional"` draws supplies in rows. Connected groups ignore common
 ground names. Each supply row orders connectors, protection, filters,
 regulators and loads. Capacitors sit below their supply near the input
 or output side when pin names identify it. Rows stay intact even if longer

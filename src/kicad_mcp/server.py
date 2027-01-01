@@ -89,7 +89,7 @@ mcp = MCPServer(
         "To draw a circuit: draw_circuit, all its parts in one call, each with its block (one per function). "
         "A sheet is done when schematic_audit's legibility has no overlaps and nothing backwards, and its picture looks right. "
         "To tidy a drawn schematic sheet: schematic_audit, then redraw_nets or move_symbols. "
-        "To re-place its parts: auto_layout_schematic mode='rails' (supplies up, ground down, also by hand), "
+        "To re-place its parts: auto_layout_schematic (supplies up, ground down, also by hand), "
         "with blocks. Draw supplies and grounds as power symbols, not labels. "
         "To finish a routed board: add_teardrops, tune_length. To see what changed between "
         "two revisions (files or git revisions) use diff_revisions. "
